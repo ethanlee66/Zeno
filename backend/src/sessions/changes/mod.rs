@@ -106,7 +106,7 @@ fn removed(root: &Path, repo: &Path, origin: &Origin, head_sha: Option<&str>, ou
 pub fn get_api(root: &Path, domain: &str, todo_id: &str, proposal_id: &str) -> Result<Http> {
     let scope = match Scope::resolve(root, domain, todo_id, proposal_id)? { Ok(scope) => scope, Err(http) => return Ok(http) };
     let repos: Vec<RepoChanges> = places::of_scope(root, &scope).iter().filter_map(|p| examine(root, p)).collect();
-    Ok((200, json!({"ok": true, "repos": repos, "apps": open_in::installed()})))
+    Ok((200, json!({"ok": true, "running": scope.active(root).is_some(), "repos": repos, "apps": open_in::installed()})))
 }
 
 /// What `GET /api/sessions/changes/file` asks for, as the list gave it.

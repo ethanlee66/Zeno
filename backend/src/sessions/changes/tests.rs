@@ -54,6 +54,19 @@ fn entry(repo: &Value, path: &str) -> Value { repo["files"].as_array().unwrap().
 fn code(h: Http) -> (u16, String) { (h.0, s(&h.1["code"])) }
 
 #[test]
+fn the_answer_says_whether_a_turn_is_at_work() {
+    let e = Env::new();
+    let id = e.worktree_session("main");
+    let running = |todo: &str, card: &str| get_api(e.r(), "personal", todo, card).unwrap().1["running"].clone();
+    assert_eq!((running(&e.todo, ""), running("", &id)), (json!(false), json!(false)));
+    let path = proposals::design_plan_path(e.r(), "personal", &id).with_file_name(format!("{id}.json"));
+    let mut doc = util::read_json(&path);
+    doc["status"] = json!("executing");
+    util::write_json(&path, &doc).unwrap();
+    assert_eq!((running(&e.todo, ""), running("", &id)), (json!(true), json!(true)));
+}
+
+#[test]
 fn a_branch_that_merged_main_shows_only_its_own_files() {
     let e = Env::new();
     e.worktree_session("main");

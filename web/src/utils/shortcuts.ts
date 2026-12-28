@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Messages } from "../i18n";
 
 const KEY_SINGLE_KEY = "zeno.pref.singleKeyShortcuts";
@@ -43,6 +43,17 @@ export function useSingleKeyShortcuts(): [boolean, (enabled: boolean) => void] {
 
   const update = useCallback((next: boolean) => setSingleKeyShortcuts(next), []);
   return [enabled, update];
+}
+
+/** Every key press in the window, wherever the focus is. `onKey` need not be memoized. */
+export function useWindowKeydown(onKey: (e: KeyboardEvent) => void): void {
+  const latest = useRef(onKey);
+  latest.current = onKey;
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => latest.current(e);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
 }
 
 export function isMacPlatform(desktopPlatform?: string | null): boolean {

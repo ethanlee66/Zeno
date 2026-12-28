@@ -119,6 +119,7 @@ export function initAppearance(): void {
 export function rereadAppearance(): void {
   currentPrefs = readAppearancePrefs();
   applyAppearancePrefs(currentPrefs);
+  for (const fn of listeners) fn(currentPrefs);
 }
 
 export function useAppearance() {

@@ -325,6 +325,8 @@ export interface ZenoDesktopBridge {
   checkForUpdates?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
   downloadUpdate?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
   installUpdate?: () => Promise<{ ok: boolean; error?: string }>;
+  /** `query`: which session, as `/changes.html` takes it. */
+  openChangesWindow?: (page: { query: string; title: string }) => Promise<{ ok: boolean }>;
   openUpdateWindow?: () => Promise<{ ok: boolean }>;
   closeUpdateWindow?: () => Promise<{ ok: boolean }>;
   skipUpdateVersion?: () => Promise<{ ok: boolean }>;
@@ -756,6 +758,8 @@ export interface ChangesApp {
 
 export interface CodeChangesResponse {
   ok: boolean;
+  /** A turn of the session is at work. */
+  running: boolean;
   repos: ChangedRepo[];
   apps: ChangesApp[];
 }

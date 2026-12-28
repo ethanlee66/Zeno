@@ -4,7 +4,9 @@ import { load } from "./load.mjs";
 
 globalThis.window ??= { localStorage: { getItem: () => null, setItem() {} } };
 globalThis.document ??= { documentElement: {} };
-const { changesTotals, diffRows, fileKey, openAtFirst, pickApp, splitPath } = await load("src/components/changes/codeChanges.ts");
+const { diffRows, filterFiles, openRows, pickApp, splitPath, treeRows } = await load("src/changes/files.ts");
+const { changesTotals } = await load("src/components/changes/totals.ts");
+const { openChangesWindow, scopeFromQuery, scopeQuery } = await load("src/components/changes/changesWindow.ts");
 const api = await load("src/api.ts");
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -17,12 +19,44 @@ test("totals count every file, also those that are not listed", () => {
   assert.deepEqual(changesTotals([]), { files: 0, additions: 0, deletions: 0 });
 });
 
-test("the first readable file starts open unless it is long", () => {
-  const image = file("a.png", { view: "binary", additions: null, deletions: null });
-  const a = repo("a", [image]), b = repo("b", [file("x", { additions: 150, deletions: 50 }), file("y")]);
-  assert.deepEqual(openAtFirst([a, b]), [fileKey("b", b.files[0])]);
-  assert.deepEqual(openAtFirst([repo("a", [file("x", { additions: 151, deletions: 50 }), file("y")])]), []);
-  assert.deepEqual(openAtFirst([a]), []);
+/** Rows as text: folders end with a slash, two spaces per level. */
+const drawn = (rows) => rows.map((r) => `${"  ".repeat(r.depth)}${r.name}${r.kind === "folder" ? "/" : ""}`);
+
+test("files are listed by folder, and a folder that only holds another one shares its row", () => {
+  const files = ["README.md", "a/b/c/one.rs", "a/b/c/two.rs", "a/b/d/e/three.rs", "z.txt"].map((path) => file(path));
+  assert.deepEqual(drawn(treeRows(files)), ["a/b/", "  c/", "    one.rs", "    two.rs", "  d/e/", "    three.rs", "README.md", "z.txt"]);
+  assert.deepEqual(treeRows(files).filter((r) => r.kind === "folder").map((r) => r.path), ["a/b/", "a/b/c/", "a/b/d/e/"]);
+  const closing = (...folders) => drawn(openRows(treeRows(files), (folder) => folders.includes(folder)));
+  assert.deepEqual(closing("a/b/c/"), ["a/b/", "  c/", "  d/e/", "    three.rs", "README.md", "z.txt"]);
+  assert.deepEqual(closing("a/b/", "a/b/d/e/"), ["a/b/", "README.md", "z.txt"]);
+  assert.deepEqual(closing(), drawn(treeRows(files)));
+  assert.deepEqual(treeRows([]), []);
+});
+
+test("the filter takes every word anywhere in the path, also in the old one", () => {
+  const files = [file("web/src/App.tsx"), file("backend/src/app.rs"), file("new.rs", { old_path: "backend/old.rs" })];
+  const found = (query) => filterFiles(files, query).map((f) => f.path);
+  assert.deepEqual(found("APP"), ["web/src/App.tsx", "backend/src/app.rs"]);
+  assert.deepEqual(found("app back"), ["backend/src/app.rs"]);
+  assert.deepEqual(found("old"), ["new.rs"]);
+  assert.equal(filterFiles(files, "  "), files);
+});
+
+test("the changes window gets the session in its address and nothing else", async () => {
+  const todo = { domain: "work", todoId: "t 1&x" }, topic = { domain: "work", proposalId: "p1" };
+  assert.deepEqual([todo, topic].map((scope) => scopeFromQuery(scopeQuery(scope))), [todo, topic]);
+  assert.equal(scopeFromQuery(""), null);
+  assert.equal(scopeFromQuery("domain=work"), null);
+
+  const opened = [];
+  window.zenoDesktop = { openChangesWindow: async (page) => { opened.push(page); return { ok: true }; } };
+  assert.equal(await openChangesWindow(topic, "Fix 100%"), true);
+  window.zenoDesktop.openChangesWindow = async () => { throw new Error("no handler"); };
+  assert.equal(await openChangesWindow(topic, "Fix"), false);
+  delete window.zenoDesktop;
+  window.open = (url, name) => { opened.push([url, name]); return null; };
+  assert.equal(await openChangesWindow(topic, "Fix 100%"), false, "blocked by the browser");
+  assert.deepEqual(opened, [{ query: "domain=work&proposal_id=p1", title: "Fix 100%" }, ["/changes.html?domain=work&proposal_id=p1#Fix%20100%25", "zeno-changes"]]);
 });
 
 test("a path splits into its folder and its name", () => {

@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **Code changes open in a window of their own**: **Changes** at the top of a to-do or child thread, and **View changes** at the end of the conversation, now open a separate window with the files as a folder tree on the left and the diff on the right, so you can read the code next to the conversation. Filter the files, move through them with `J` / `K`, and open the folder in your editor from there. The window follows the agent while it works, keeps its size and place, and moves on to the next session you open. In a browser it opens as a pop-up.
+
 ## [0.10.2] - 2026-12-28
 
 ### Added

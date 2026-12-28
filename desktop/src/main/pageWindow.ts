@@ -1,39 +1,42 @@
 import { BrowserWindow, nativeTheme } from "electron";
 import { guardServicePage } from "./servicePage";
 import { resolveWindowThemeVisuals } from "./theme";
-import type { UpdateState } from "./updaterRules";
 
-const WIDTH = 480;
-const HEIGHT = 460;
-const MIN_WIDTH = 420;
-const MIN_HEIGHT = 360;
 /** A page that loaded but never reports its first paint is shown anyway. */
 const FIRST_SHOW_MS = 1_200;
 /** A service that accepts the connection but never answers. */
 const LOAD_TIMEOUT_MS = 10_000;
 
-export interface UpdateWindowOptions {
+export interface PageWindowOptions {
+  /** Another page than the one on screen replaces it in the same window. A change after `#` alone does not. */
   getUrl: () => string;
   getTitle: () => string;
+  /** Size, place and what the window can do, read when it is created. */
+  getFrame: () => Electron.BrowserWindowConstructorOptions;
   webPreferences: Electron.WebPreferences;
   isInternalUrl: (url: string) => boolean;
+  /** The owner closes it; the window is still there. */
+  onClose?: (win: BrowserWindow) => void;
   /** The owner closed it. */
-  onClosed: () => void;
+  onClosed?: () => void;
 }
 
-export interface UpdateWindow {
+export interface PageWindow {
   /** `focus: false` leaves the keyboard where it is. Resolves to false when the page could not be shown. */
   open: (opts?: { focus?: boolean }) => Promise<boolean>;
   close: () => void;
-  sendState: (state: UpdateState) => void;
+  send: (channel: string, value: unknown) => void;
   current: () => BrowserWindow | null;
   isShown: () => boolean;
   destroy: () => void;
 }
 
-/** The Software Update window: a page of the local service, independent of the console window. */
-export function createUpdateWindow(opts: UpdateWindowOptions): UpdateWindow {
+const withoutHash = (url: string) => url.split("#", 1)[0];
+
+/** A window of its own for one page of the local service, independent of the console window. At most one is open. */
+export function createPageWindow(opts: PageWindowOptions): PageWindow {
   let win: BrowserWindow | null = null;
+  let loadedUrl = "";
   /** Until the page is there or has failed. */
   let opening: { focus: boolean; shown: Promise<boolean>; settle: (ok: boolean) => void } | null = null;
   let timer: NodeJS.Timeout | null = null;
@@ -60,6 +63,12 @@ export function createUpdateWindow(opts: UpdateWindowOptions): UpdateWindow {
     settle(false);
   };
 
+  const load = (w: BrowserWindow) => {
+    loadedUrl = opts.getUrl();
+    // A failure is reported by `guardServicePage`.
+    w.loadURL(loadedUrl).catch(() => {});
+  };
+
   const create = (): BrowserWindow => {
     const visuals = resolveWindowThemeVisuals(nativeTheme.shouldUseDarkColors);
     const titlebarOpts: Electron.BrowserWindowConstructorOptions =
@@ -69,8 +78,7 @@ export function createUpdateWindow(opts: UpdateWindowOptions): UpdateWindow {
           ? { titleBarStyle: "hidden", titleBarOverlay: visuals.titleBarOverlay }
           : { frame: true };
     const w = new BrowserWindow({
-      title: opts.getTitle(), width: WIDTH, height: HEIGHT, minWidth: MIN_WIDTH, minHeight: MIN_HEIGHT, show: false,
-      maximizable: false, fullscreenable: false, backgroundColor: visuals.backgroundColor,
+      ...opts.getFrame(), title: opts.getTitle(), show: false, backgroundColor: visuals.backgroundColor,
       ...titlebarOpts, webPreferences: opts.webPreferences,
     });
     w.setMenuBarVisibility(false);
@@ -91,27 +99,30 @@ export function createUpdateWindow(opts: UpdateWindowOptions): UpdateWindow {
       loaded = true;
       startTimer(firstShow, FIRST_SHOW_MS);
     });
+    w.on("close", () => { if (win === w) opts.onClose?.(w); });
     w.on("closed", () => {
       if (win !== w) return;
       win = null;
       settle(false);
-      opts.onClosed();
+      opts.onClosed?.();
     });
     guardServicePage(w.webContents, { isInternalUrl: opts.isInternalUrl, onFailed: failed });
     startTimer(failed, LOAD_TIMEOUT_MS);
-    // A failure is handled above.
-    w.loadURL(opts.getUrl()).catch(() => {});
+    load(w);
     return w;
   };
 
   return {
     open: ({ focus = true } = {}) => {
+      if (win && !win.isDestroyed()) {
+        win.setTitle(opts.getTitle());
+        if (withoutHash(opts.getUrl()) !== withoutHash(loadedUrl)) load(win);
+      }
       if (opening) {
         opening.focus ||= focus;
         return opening.shown;
       }
       if (win && !win.isDestroyed()) {
-        win.setTitle(opts.getTitle());
         reveal(win, focus);
         return Promise.resolve(true);
       }
@@ -122,7 +133,7 @@ export function createUpdateWindow(opts: UpdateWindowOptions): UpdateWindow {
       return shown;
     },
     close: () => { if (win && !win.isDestroyed()) win.close(); },
-    sendState: (state) => { if (win && !win.isDestroyed()) win.webContents.send("zeno:update-state", state); },
+    send: (channel, value) => { if (win && !win.isDestroyed()) win.webContents.send(channel, value); },
     current: () => win,
     isShown: () => Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()),
     destroy,

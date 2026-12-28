@@ -1,18 +1,18 @@
 import { useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
-import { openChangedRepo } from "../../api";
-import { useT } from "../../i18n";
-import type { ChangesApp } from "../../types";
-import { errMsg, readJsonStorage, writeJsonStorage } from "../../utils/common";
-import type { SessionScope } from "../../utils/sessionScope";
-import type { ToastFn } from "../../utils/useTodoActions";
-import { Button, Popover, PopoverContent, PopoverTrigger } from "../ui";
-import { pickApp } from "./codeChanges";
+import { toast } from "sonner";
+import { openChangedRepo } from "../api";
+import { Button, Popover, PopoverContent, PopoverTrigger } from "../components/ui";
+import { useT } from "../i18n";
+import type { ChangesApp } from "../types";
+import { errMsg, readJsonStorage, writeJsonStorage } from "../utils/common";
+import type { SessionScope } from "../utils/sessionScope";
+import { pickApp } from "./files";
 
 const LAST_APP_KEY = "zeno.changes.openApp";
 
 /** Opens the folder of a repository in the app used last, or in another one from the menu. */
-export function OpenInApp({ scope, repo, apps, onToast }: { scope: SessionScope; repo: string; apps: ChangesApp[]; onToast?: ToastFn }) {
+export function OpenInApp({ scope, repo, apps }: { scope: SessionScope; repo: string; apps: ChangesApp[] }) {
   const t = useT().changes;
   const [menuOpen, setMenuOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -26,7 +26,7 @@ export function OpenInApp({ scope, repo, apps, onToast }: { scope: SessionScope;
     try {
       await openChangedRepo(scope, repo, next.id);
     } catch (err) {
-      onToast?.(errMsg(err, t.openFailed), { tone: "error" });
+      toast.error(errMsg(err, t.openFailed));
     } finally {
       setBusy(false);
     }

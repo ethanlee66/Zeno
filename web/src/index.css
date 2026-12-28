@@ -113,6 +113,8 @@
 }
 
 .zeno-animate-fade { animation: zeno-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1); }
+/* For placeholders of what usually arrives at once: they would only flash. */
+.zeno-animate-late { animation: zeno-fade-in 150ms 200ms both; }
 .zeno-animate-fade[data-state="closed"] { animation: zeno-fade-out 110ms ease-in forwards; }
 .zeno-animate-zoom { animation: zeno-zoom-in 150ms cubic-bezier(0.16, 1, 0.3, 1); }
 .zeno-animate-zoom[data-state="closed"] { animation: zeno-zoom-out 105ms ease-in forwards; }

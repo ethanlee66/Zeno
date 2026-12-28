@@ -20,7 +20,7 @@ import type { ToastFn } from "../../utils/useTodoActions";
 import { QuestionPanel } from "../ask/QuestionPanel";
 import type { PlanTopic } from "../ask/usePlanApproval";
 import { usePlanDock } from "../ask/usePlanDock";
-import { ChangesRow, ChangesStage, ChangesSwitch } from "../changes/ChangesParts";
+import { ChangesButton, ChangesRow } from "../changes/ChangesParts";
 import { useCodeChanges } from "../changes/useCodeChanges";
 import { DetailTopBar, SourceEvidence } from "../DetailPane";
 import {
@@ -199,7 +199,7 @@ export function TodoWorkbenchPane({
   );
   const onPlanAnswered = useCallback(() => { session.handleTurnSettled(); }, [session.handleTurnSettled]);
   const { dock, controller, placeholder } = usePlanDock({ session, plan, onAnswered: onPlanAnswered, onToast });
-  const changes = useCodeChanges({ scope: { domain, todoId: todo.id }, session, controller, placeholder });
+  const changes = useCodeChanges({ scope: { domain, todoId: todo.id }, title: plainTitle, session, onToast });
 
   const results = useMemo(() => todoResults(session.sessionProposals, draft), [session.sessionProposals, draft]);
   /** False when the panel was not on screen, so Esc can go on to close the to-do. */
@@ -376,7 +376,7 @@ export function TodoWorkbenchPane({
         onStepSelect={onStepSelect}
         actions={
           <>
-            <ChangesSwitch changes={changes} />
+            <ChangesButton changes={changes} />
             <TodoResultsToggle entityKey={entity.key} results={results} open={resultsOpen} onToggle={() => setResultsOpen((v) => !v)} />
             {topActions}
           </>
@@ -400,145 +400,143 @@ export function TodoWorkbenchPane({
         />
       </TodoResultsPanel>
 
-      <ChangesStage changes={changes} onToast={onToast}>
-        <div
-          ref={detailRef}
-          onScroll={handleDetailScroll}
-          onWheel={(e) => { if (e.deltaY < 0) endOpening(); }}
-          onTouchMove={endOpening}
-          onPointerDown={endOpening}
-          onKeyDown={endOpening}
-          tabIndex={-1}
-          className="beautiful-ui relative min-h-0 flex-1 overflow-y-auto px-6 py-6 focus-visible:outline-none sm:px-8 sm:py-7"
+      <div
+        ref={detailRef}
+        onScroll={handleDetailScroll}
+        onWheel={(e) => { if (e.deltaY < 0) endOpening(); }}
+        onTouchMove={endOpening}
+        onPointerDown={endOpening}
+        onKeyDown={endOpening}
+        tabIndex={-1}
+        className="beautiful-ui relative min-h-0 flex-1 overflow-y-auto px-6 py-6 focus-visible:outline-none sm:px-8 sm:py-7"
+      >
+        <motion.div
+          ref={contentRef}
+          key={entity.key}
+          initial={{ opacity: 0, y: 5 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={FAST_EASE}
+          className="mx-auto max-w-[680px] space-y-5"
         >
-          <motion.div
-            ref={contentRef}
-            key={entity.key}
-            initial={{ opacity: 0, y: 5 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={FAST_EASE}
-            className="mx-auto max-w-[680px] space-y-5"
-          >
-            <h2 className="text-xl font-bold leading-[1.35] tracking-[-0.02em] text-ink">
-              {renderInlineRich(titleRaw, onMsg)}
-              {todo.tags?.map((tag) => <span key={tag} className="ml-1.5 inline-block -translate-y-0.5"><TagChip tag={tag} /></span>)}
-            </h2>
+          <h2 className="text-xl font-bold leading-[1.35] tracking-[-0.02em] text-ink">
+            {renderInlineRich(titleRaw, onMsg)}
+            {todo.tags?.map((tag) => <span key={tag} className="ml-1.5 inline-block -translate-y-0.5"><TagChip tag={tag} /></span>)}
+          </h2>
 
-            {mergeHint && mergeHint.commits.length > 0 && <MergeHintCard hint={mergeHint} busy={busyTodo} onDone={onToggleTodo ? () => onToggleTodo(todo) : undefined} />}
+          {mergeHint && mergeHint.commits.length > 0 && <MergeHintCard hint={mergeHint} busy={busyTodo} onDone={onToggleTodo ? () => onToggleTodo(todo) : undefined} />}
 
-            {sections.links.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {sections.links.map((u) => (
-                  <Tooltip key={u.url} content={u.url}>
-                    <a
-                      href={u.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex max-w-full items-center gap-1 rounded-lg border border-line bg-inset px-2.5 py-1 text-xs font-medium text-ink-2 transition hover:bg-hover hover:text-ink"
-                    >
-                      <span className="truncate">{u.label}</span>
-                      <ArrowUpRight className="h-3 w-3 shrink-0 text-ink-3" />
-                    </a>
-                  </Tooltip>
-                ))}
+          {sections.links.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {sections.links.map((u) => (
+                <Tooltip key={u.url} content={u.url}>
+                  <a
+                    href={u.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex max-w-full items-center gap-1 rounded-lg border border-line bg-inset px-2.5 py-1 text-xs font-medium text-ink-2 transition hover:bg-hover hover:text-ink"
+                  >
+                    <span className="truncate">{u.label}</span>
+                    <ArrowUpRight className="h-3 w-3 shrink-0 text-ink-3" />
+                  </a>
+                </Tooltip>
+              ))}
+            </div>
+          )}
+
+          {sourceIds.length > 0 && (
+            <SourceEvidence
+              domain={domain}
+              sourceIds={sourceIds}
+              cleanSources={cleanSources}
+            />
+          )}
+
+          {hasBriefing && (
+            <article className="flex items-start gap-2.5 sm:gap-3">
+              <div className="shrink-0 pt-0.5">
+                <ZenoLogo size={28} trackCursor={false} />
               </div>
-            )}
-
-            {sourceIds.length > 0 && (
-              <SourceEvidence
-                domain={domain}
-                sourceIds={sourceIds}
-                cleanSources={cleanSources}
-              />
-            )}
-
-            {hasBriefing && (
-              <article className="flex items-start gap-2.5 sm:gap-3">
-                <div className="shrink-0 pt-0.5">
-                  <ZenoLogo size={28} trackCursor={false} />
-                </div>
-                <div className="min-w-0 flex-1 space-y-2.5 rounded-2xl rounded-tl-sm border border-line bg-page px-4 py-3">
-                  {parsedBg.mode === "timeline" ? (
-                    <ol className="space-y-0">
-                      {parsedBg.entries.map((entry, idx) => (
-                        <li key={idx} className="relative flex gap-3 pb-2.5 last:pb-0">
-                          {idx < parsedBg.entries.length - 1 && (
-                            <span aria-hidden="true" className="absolute top-[13px] bottom-0 left-[5px] w-px bg-line-strong" />
+              <div className="min-w-0 flex-1 space-y-2.5 rounded-2xl rounded-tl-sm border border-line bg-page px-4 py-3">
+                {parsedBg.mode === "timeline" ? (
+                  <ol className="space-y-0">
+                    {parsedBg.entries.map((entry, idx) => (
+                      <li key={idx} className="relative flex gap-3 pb-2.5 last:pb-0">
+                        {idx < parsedBg.entries.length - 1 && (
+                          <span aria-hidden="true" className="absolute top-[13px] bottom-0 left-[5px] w-px bg-line-strong" />
+                        )}
+                        <span
+                          aria-hidden="true"
+                          className={`relative mt-[7px] h-[11px] w-[11px] shrink-0 rounded-full border-2 border-surface ${
+                            entry.emphasis ? "bg-brand" : "bg-stone-300"
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          {entry.time && (
+                            <div className={`text-xs tabular-nums leading-none ${entry.emphasis ? "font-semibold text-accent-ink" : "text-ink-3"}`}>
+                              {entry.time}
+                            </div>
                           )}
-                          <span
-                            aria-hidden="true"
-                            className={`relative mt-[7px] h-[11px] w-[11px] shrink-0 rounded-full border-2 border-surface ${
-                              entry.emphasis ? "bg-brand" : "bg-stone-300"
-                            }`}
-                          />
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            {entry.time && (
-                              <div className={`text-xs tabular-nums leading-none ${entry.emphasis ? "font-semibold text-accent-ink" : "text-ink-3"}`}>
-                                {entry.time}
-                              </div>
-                            )}
-                            <p className={`text-sm leading-[1.68] break-words ${entry.emphasis ? "font-medium text-ink" : "text-ink-2"}`}>
-                              {renderInlineRich(entry.body, onMsg)}
-                            </p>
-                          </div>
-                        </li>
-                      ))}
-                    </ol>
-                  ) : parsedBg.paragraphs.length === 1 ? (
-                    <p className="text-sm leading-[1.7] text-ink break-words">
-                      {singleProseMatch && (
-                        <span className="mr-2 font-mono text-xs tabular-nums text-ink-3">{singleProseMatch[1]}</span>
-                      )}
-                      {renderInlineRich(singleProseMatch ? singleProseMatch[2] : parsedBg.paragraphs[0], onMsg)}
-                    </p>
-                  ) : parsedBg.paragraphs.length > 1 ? (
-                    <ul className="space-y-1.5 text-sm leading-[1.7] text-ink">
-                      {parsedBg.paragraphs.map((b, i) => (
-                        <li key={i} className="flex items-start gap-2.5">
-                          <span className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-stone-300" aria-hidden="true" />
-                          <span className="min-w-0 break-words">{renderInlineRich(b, onMsg)}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </div>
-              </article>
-            )}
+                          <p className={`text-sm leading-[1.68] break-words ${entry.emphasis ? "font-medium text-ink" : "text-ink-2"}`}>
+                            {renderInlineRich(entry.body, onMsg)}
+                          </p>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                ) : parsedBg.paragraphs.length === 1 ? (
+                  <p className="text-sm leading-[1.7] text-ink break-words">
+                    {singleProseMatch && (
+                      <span className="mr-2 font-mono text-xs tabular-nums text-ink-3">{singleProseMatch[1]}</span>
+                    )}
+                    {renderInlineRich(singleProseMatch ? singleProseMatch[2] : parsedBg.paragraphs[0], onMsg)}
+                  </p>
+                ) : parsedBg.paragraphs.length > 1 ? (
+                  <ul className="space-y-1.5 text-sm leading-[1.7] text-ink">
+                    {parsedBg.paragraphs.map((b, i) => (
+                      <li key={i} className="flex items-start gap-2.5">
+                        <span className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-stone-300" aria-hidden="true" />
+                        <span className="min-w-0 break-words">{renderInlineRich(b, onMsg)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            </article>
+          )}
 
-            {sourceIds.length === 0 && cleanSources.length > 0 && (
-              <SourceEvidence
-                domain={domain}
-                sourceIds={sourceIds}
-                cleanSources={cleanSources}
-              />
-            )}
+          {sourceIds.length === 0 && cleanSources.length > 0 && (
+            <SourceEvidence
+              domain={domain}
+              sourceIds={sourceIds}
+              cleanSources={cleanSources}
+            />
+          )}
 
-            {session.sessionProposals.length > 0 && (
-              <ZenoSessionThread
-                domain={domain}
-                proposals={session.sessionProposals}
-                runners={session.runnerModels?.runners}
-                reloadSignal={session.reloadSignal}
-                onMessageId={onMsg}
-                onActiveChange={session.setSessionRunning}
-                onLiveBranchChange={session.setLiveBranch}
-                onNextInputChange={session.reportNextInput}
-                onTurnSettled={changes.onTurnSettled}
-                onDraftSaved={bumpDraftRefresh}
-                onApplyDraft={handleApplyDraftFromTurn}
-                onRetry={session.effectiveRunning || session.sending || session.stopping ? undefined : session.resend}
-                onPickReply={session.draftReply}
-                onToast={onToast}
-              />
-            )}
-            <ChangesRow changes={changes} onShown={keepAtBottom} />
-          </motion.div>
-        </div>
-      </ChangesStage>
+          {session.sessionProposals.length > 0 && (
+            <ZenoSessionThread
+              domain={domain}
+              proposals={session.sessionProposals}
+              runners={session.runnerModels?.runners}
+              reloadSignal={session.reloadSignal}
+              onMessageId={onMsg}
+              onActiveChange={session.setSessionRunning}
+              onLiveBranchChange={session.setLiveBranch}
+              onNextInputChange={session.reportNextInput}
+              onTurnSettled={changes.onTurnSettled}
+              onDraftSaved={bumpDraftRefresh}
+              onApplyDraft={handleApplyDraftFromTurn}
+              onRetry={session.effectiveRunning || session.sending || session.stopping ? undefined : session.resend}
+              onPickReply={session.draftReply}
+              onToast={onToast}
+            />
+          )}
+          <ChangesRow changes={changes} onShown={keepAtBottom} />
+        </motion.div>
+      </div>
 
       <div className="relative shrink-0">
         <AnimatePresence>
-          {showScrollBottom && hasSessionTurns && !changes.open && (
+          {showScrollBottom && hasSessionTurns && (
             <motion.div
               initial={{ opacity: 0, y: 10, scale: 0.9 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -562,8 +560,8 @@ export function TodoWorkbenchPane({
         <SessionComposer
           ref={composerRef}
           domain={domain}
-          controller={changes.controller}
-          placeholder={changes.placeholder}
+          controller={controller}
+          placeholder={placeholder}
           onToast={onToast}
         />
       </div>

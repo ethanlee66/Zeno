@@ -8,8 +8,10 @@ import type { DesktopAction } from "./attention";
 import { AttentionWatcher } from "./attentionWatcher";
 import { startBridge, type SupervisorBridge } from "./bridge";
 import { requestCalendarAccess } from "./calendar";
+import { createChangesWindow, type ChangesWindow } from "./changesWindow";
 import { loadDesktopConfig, saveDesktopConfig, type DesktopConfig, type WindowBounds } from "./config";
 import { buildLoadingDataUrl, installApplicationMenu } from "./menu";
+import { createPageWindow, type PageWindow } from "./pageWindow";
 import {
   adoptExistingDefaultRoot, buildChildPath, checkDataRootChoice, defaultDataRoot, expandTilde, isInitializedDataRoot, isValidWorkspaceDir, resolveAssetPath,
   resolveBackendDir, resolveDataRoot, resolveLocalFileCandidate, resolveWorkspace, runInitRootCommand, tildifyPath, type WorkspaceLocation,
@@ -20,7 +22,6 @@ import { updateGlobalShortcut } from "./shortcut";
 import { createZenoTray, type TrayController } from "./tray";
 import { createTrayPanel, type TrayPanel } from "./trayPanel";
 import { UpdatePrompter } from "./updatePrompt";
-import { createUpdateWindow, type UpdateWindow } from "./updateWindow";
 import { ZenoUpdater, isLocalBuild } from "./updater";
 import { currentLocale, t, type Locale } from "./i18n";
 import { parseDesktopTheme, resolveWindowThemeVisuals, type DesktopTheme } from "./theme";
@@ -51,7 +52,8 @@ if (!gotSingleInstanceLock) app.quit();
 let mainWindow: BrowserWindow | null = null;
 let tray: TrayController | null = null;
 let panel: TrayPanel | null = null;
-let updateWin: UpdateWindow | null = null;
+let updateWin: PageWindow | null = null;
+let changesWin: ChangesWindow | null = null;
 let updatePrompter: UpdatePrompter | null = null;
 let attention: AttentionWatcher | null = null;
 let webWasRunning = false;
@@ -217,10 +219,15 @@ function cancelHideReleaseTimer(): void {
   if (hideReleaseTimer) { clearTimeout(hideReleaseTimer); hideReleaseTimer = null; }
 }
 
+/** The console went away: the app stays in the menu bar only, unless the changes are still open and need ⌘Tab. */
+function leaveDock(): void {
+  if (process.platform === "darwin" && !changesWin?.current()) app.dock?.hide();
+}
+
 function hideMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.hide();
-  if (process.platform === "darwin") app.dock?.hide();
+  leaveDock();
   cancelHideReleaseTimer();
   if (!desktopConfig.releaseWindowOnHide) return;
   hideReleaseTimer = setTimeout(() => {
@@ -244,6 +251,7 @@ function applyWindowTheme(win: BrowserWindow | null): void {
 function applyWindowThemes(): void {
   applyWindowTheme(mainWindow);
   applyWindowTheme(updateWin?.current() ?? null);
+  applyWindowTheme(changesWin?.current() ?? null);
 }
 
 function setDesktopTheme(raw: unknown): { ok: boolean; theme: DesktopTheme; isDark: boolean } {
@@ -475,6 +483,7 @@ function registerIpc(): void {
   ipcMain.handle("zeno:update-install", () => updater ? updater.installUpdate() : { ok: false, error: "updater not ready" });
   ipcMain.handle("zeno:update-open-window", () => { void openUpdatesWindow(); return { ok: true }; });
   ipcMain.handle("zeno:update-close-window", () => { updateWin?.close(); return { ok: true }; });
+  ipcMain.handle("zeno:changes-open-window", async (_e, page: unknown) => ({ ok: await changesWin?.open(page) ?? false }));
   ipcMain.handle("zeno:update-skip-version", () => {
     updater?.skipVersion();
     updateWin?.close();
@@ -590,6 +599,7 @@ async function switchDataRoot(root: string): Promise<void> {
   if (!workspace) return;
   try { await supervisor?.stopAll(); } catch { /* ignore */ }
   panel?.destroy();
+  changesWin?.destroy();
   workspace = { ...workspace, zenoRoot: root, rootSource: "config" };
   startSupervisor(workspace);
   stopLocaleWatch?.();
@@ -654,12 +664,27 @@ async function bootstrap(): Promise<void> {
   });
 
   startSupervisor(workspace);
-  updateWin = createUpdateWindow({
+  updateWin = createPageWindow({
     getUrl: () => servicePageUrl("update.html"),
     getTitle: () => tr("update_win.title"),
+    getFrame: () => ({ width: 480, height: 460, minWidth: 420, minHeight: 360, maximizable: false, fullscreenable: false }),
     webPreferences: pageWebPreferences,
     isInternalUrl: isAllowedInternalUrl,
     onClosed: () => updatePrompter?.seen(),
+  });
+  changesWin = createChangesWindow({
+    pageUrl: servicePageUrl,
+    getTitle: () => tr("changes_win.title"),
+    getBounds: () => sanitizeBounds(desktopConfig.changesBounds),
+    saveBounds: (bounds) => {
+      desktopConfig.changesBounds = bounds;
+      persistConfig();
+    },
+    webPreferences: pageWebPreferences,
+    isInternalUrl: isAllowedInternalUrl,
+    onClosed: () => {
+      if (!mainWindow || mainWindow.isDestroyed() || !(mainWindow.isVisible() || mainWindow.isMinimized())) leaveDock();
+    },
   });
   const appUpdater = new ZenoUpdater({
     currentVersion: app.getVersion(),
@@ -673,7 +698,7 @@ async function bootstrap(): Promise<void> {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("zeno:update-state", state);
       }
-      updateWin?.sendState(state);
+      updateWin?.send("zeno:update-state", state);
       if (activeUpdateVersion() !== appMenuUpdateVer) {
         refreshTray();
         setupApplicationMenu();
@@ -771,6 +796,7 @@ if (gotSingleInstanceLock) {
     globalShortcut.unregisterAll();
     attention?.stop();
     updateWin?.destroy();
+    changesWin?.destroy();
     panel?.destroy();
     tray?.destroy();
     tray = null;

@@ -1,18 +1,6 @@
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import "../index.css";
-import { TooltipProvider } from "../components/ui";
-import { I18nProvider, rereadLocale } from "../i18n";
-import { initAppearance, rereadAppearance } from "../utils/appearance";
+import { mountPage } from "../mountPage";
 import { getUpdateWindowState, setUpdateWindowState } from "./store";
 import { UpdateWindowApp } from "./UpdateWindowApp";
-
-initAppearance();
-// Sync locale and appearance changes made in the main console window.
-window.addEventListener("storage", ({ key }) => {
-  if (key === "zeno.locale") rereadLocale();
-  else if (key?.startsWith("zeno.pref.")) rereadAppearance();
-});
 
 const bridge = window.zenoDesktop;
 void bridge?.getUpdateState?.().then((st) => {
@@ -28,12 +16,4 @@ window.addEventListener("keydown", (e) => {
   else window.close();
 });
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <I18nProvider>
-      <TooltipProvider>
-        <UpdateWindowApp />
-      </TooltipProvider>
-    </I18nProvider>
-  </StrictMode>,
-);
+mountPage(<UpdateWindowApp />);

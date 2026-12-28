@@ -14,7 +14,7 @@ import { SPRING_SNAPPY } from "../utils/motion";
 import { useReplySeen } from "../utils/replySeen";
 import {
   hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isImeComposing,
-  isMacPlatform, isModShift, isPlainSingleKey, isPrimaryMod, shortcutHint, useSingleKeyShortcuts,
+  isMacPlatform, isModShift, isPlainSingleKey, isPrimaryMod, shortcutHint, useSingleKeyShortcuts, useWindowKeydown,
 } from "../utils/shortcuts";
 import { sameTag } from "../utils/tags";
 import { attentionCounts, snoozePreset, type AttentionKind } from "../utils/todoMeta";
@@ -260,8 +260,7 @@ export const TodayCockpit = memo(function TodayCockpit({
     if (!movedSelection && next && selectedKey === fromKey && (segment === "queue" || snooze === null)) select(next);
   }
 
-  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
-  keyHandlerRef.current = (e: KeyboardEvent) => {
+  useWindowKeydown((e) => {
     if (!keyboardEnabled || e.defaultPrevented || isImeComposing(e) || hasOpenOverlay()) return;
     // `⌘⇧C` / `Ctrl+Shift+C` works anywhere on the selected todo (except when copying selected text): copies reply draft & marks done.
     if (isModShift(e) && e.code === "KeyC" && !e.repeat && !hasTextSelection() && selected?.kind === "todo") {
@@ -331,8 +330,7 @@ export const TodayCockpit = memo(function TodayCockpit({
       if (e.code === "KeyX") { e.preventDefault(); void toggleTodo(selected.todo, selected.key); }
       else if (e.code === "KeyL" && !selected.todo.done) { e.preventDefault(); void snoozeTodo(selected.todo, snoozePreset("tomorrow"), selected.key); }
     }
-  };
-  useEffect(() => { const h = (e: KeyboardEvent) => keyHandlerRef.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
+  });
 
   const showDetailSheet = !isWide && selected !== null;
   const showDomainAll = domainScope === "all" && !single;

@@ -46,7 +46,7 @@ Only the button approves; typing "OK" does not. If the plan changed since you op
 
 ## See the changes
 
-When a session changed code, **Session / Changes** appears at the top of the to-do or child thread. Changes lists the files with added and deleted lines; click one to read its diff. The message box stays below, so you can ask for a change or for the merge while you read.
+When a session changed code, **Changes** appears at the top of the to-do or child thread. It opens a separate window: the files with added and deleted lines on the left, the diff of the selected file on the right (`J` / `K` for the next and previous file). The conversation stays in the main window, so you can ask for a change or for the merge while you read.
 
 - The comparison starts where the branch left the branch it goes into, and includes work that is not committed yet. Once everything is in that branch, only a line says so. A branch that was squash-merged still shows its changes until its worktree is removed.
 - The button at the right opens the worktree in an editor or terminal found on your Mac, or in the file manager. On Windows and Linux it opens the folder.

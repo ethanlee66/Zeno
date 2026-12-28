@@ -134,6 +134,7 @@ const DICT = {
   "notify.update_ready_title": ["Zeno 更新已下载就绪", "Zeno update ready to install"],
   "notify.update_ready_body": ["v{version} 已下载，点击打开更新窗口重启安装。", "v{version} is downloaded. Click to open the Software Update window and restart."],
   "update_win.title": ["软件更新", "Software Update"],
+  "changes_win.title": ["代码变更", "Code changes"],
   "file.empty": ["文件路径不能为空", "File path is empty"],
   "file.invalid_chars": ["文件路径包含非法字符", "File path contains invalid characters"],
   "file.not_absolute": ["仅支持打开本地绝对路径", "Only absolute local paths can be opened"],

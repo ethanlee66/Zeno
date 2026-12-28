@@ -1,23 +1,24 @@
 # 代码变更面板
 
-> **English summary:** Shows what a to-do's session or a child topic changed in code, next to the conversation, so the owner can read the diff before asking for a merge or push. Read-only: git is only queried, never written. The document below is in Chinese.
+> **English summary:** Shows what a to-do's session or a child topic changed in code, in a window next to the conversation, so the owner can read the diff before asking for a merge or push. Read-only: git is only queried, never written. The document below is in Chinese.
 
-> 状态：已实现（2026-12-26）。主人已认可界面示意。
+> 状态：已实现（2026-12-26）；2026-12-28 从会话页里的切换视图改为独立窗口。
 
 ## 1. 主人看到什么
 
-- 待办详情和子话题的顶栏多一个「会话 / 变更 N」切换；没改代码时不出现。
-- 会话末尾有一行「改了 N 个文件 +a −b · 查看变更」，点了切过去。
-- 变更页：每个仓库一组，写明分支、对比对象、未提交文件数，右侧「用 Cursor 打开 ▾」；下面是文件列表，点开看差异。
-- 输入框一直在。在变更页发出消息后自动回到会话。
+- 待办详情和子话题的顶栏多一个「变更 N」按钮；没改代码时不出现。
+- 会话末尾有一行「改了 N 个文件 +a −b · 查看变更」。两处都打开变更窗口。
+- 变更窗口左边是文件树：每个仓库一组，写明分支、对比对象、未提交文件数；只有一个子目录的目录并成一行；可以按路径筛选。右边是选中文件的差异，上方有路径、第几个文件、上一个 / 下一个（`K` / `J`，焦点在文件树时也可用方向键）和「用 Cursor 打开 ▾」。
+- 会话留在主窗口，边看边说。变更窗口只有一个：看另一个会话时换成它，再点同一个会话只是把窗口带到前面，不丢正在看的文件。窗口记住大小和位置；主窗口隐藏后它还在。
+- 浏览器里用弹出窗口打开同一个页面（`/changes.html?domain=…&todo_id=…`，标题放在 `#` 后面，不进请求）。
 - 不放合并、推送按钮：仍由主人在会话里亲口放行（[owner-habits.md](owner-habits.md)）。
 
 | 情况 | 显示 |
 |---|---|
-| 直接在原仓库里改 | 文件列表上方固定提示「直接在原仓库里改的，可能混有你自己的改动」 |
+| 直接在原仓库里改 | 仓库名下方固定提示「直接在原仓库里改的，可能混有你自己的改动」 |
 | 改了多个仓库 | 按仓库分组 |
 | 已全部合入 | 只留一句「改动都已在 main 里」（工作树已清理时补一句） |
-| 二进制、锁文件、超大文件 | 只列名字和行数，不展开 |
+| 二进制、锁文件、超大文件 | 只列名字和行数，选中后说明不显示的原因 |
 
 第一版不做：行内评论、逐块撤销、手机端。手机的远程接口默认拒绝未登记的路径，不需要额外处理。
 
@@ -50,6 +51,7 @@
 ```jsonc
 {
   "ok": true,
+  "running": false,            // 会话有一轮正在跑
   "repos": [{
     "id": "3f0c…",            // 工作树真实路径的 sha256 前 16 位
     "name": "report-service", "path": "/…/worktree", "branch": "zeno/fix-export" /* 或 null */,
@@ -94,7 +96,8 @@
 ## 4. 安全和开销
 
 - 代码在 `backend/src/sessions/changes/`：`places`（会话在哪些目录干过活）、`compare`（和什么比）、`files`（改动文件和单个差异）、`mod`（接口）。打开应用在 `backend/src/open_in.rs`。
+- 窗口页面在 `web/src/changes/`，会话里的入口和两边共用的在 `web/src/components/changes/`（窗口引用它，反过来不行）。桌面端在 `desktop/src/main/changesWindow.ts`，和更新窗口共用 `pageWindow.ts`。
 - git 只读：`GIT_OPTIONAL_LOCKS=0`（已在 `git_env`），不和正在干活的 Agent 抢锁；加 `--no-ext-diff --no-textconv --literal-pathspecs`，并关掉 `core.fsmonitor`，不执行仓库里配置的这些外部程序。例外是内容过滤器（如 LFS），git 比较文件时仍会用到。
 - 未跟踪文件只读工作树内的普通文件，不跟随符号链接（`git_snap::safe_regular_file`）。
 - 差异正文不写日志。
-- 前端只在打开待办、一轮结束、切到变更页、窗口重新获得焦点时查；变更页开着且 Agent 在跑时每 5 秒查一次。单个文件的差异点开才取，之后只有 `stamp` 或起止提交变了才重取。
+- 主窗口只在打开待办、一轮结束、窗口重新获得焦点时查。变更窗口看得见时，会话在跑（`running`）每 5 秒查一次，空闲时每 15 秒（只为发现下一轮开工）；被完全挡住或最小化时不查。一次查询要跑好几条 git（约 470 个改动文件时 0.1 秒 CPU），所以空闲时放慢。单个文件的差异选中才取，之后只有 `stamp` 或起止提交变了才重取。

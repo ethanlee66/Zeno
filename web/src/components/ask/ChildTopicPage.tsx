@@ -9,7 +9,7 @@ import { errMsg, useDomainRepos } from "../../utils/common";
 import { todoEntityKey } from "../../utils/cockpit";
 import { stripMarkdownToPlain } from "../../utils/richText";
 import type { ToastFn } from "../../utils/useTodoActions";
-import { ChangesRow, ChangesStage, ChangesSwitch } from "../changes/ChangesParts";
+import { ChangesButton, ChangesRow } from "../changes/ChangesParts";
 import { useCodeChanges } from "../changes/useCodeChanges";
 import { SessionComposer, useAgentSession, ZenoSessionThread } from "../session";
 import { Badge, Button, Skeleton, Tooltip } from "../ui";
@@ -103,6 +103,7 @@ function BackLink({ label, onClick }: { label: string; onClick: () => void }) {
 }
 
 interface SessionViewProps {
+  title: string;
   domain: DomainId;
   todoId?: string;
   proposalId?: string;
@@ -113,11 +114,11 @@ interface SessionViewProps {
   onOpenMessage: ChildTopicPageProps["onOpenMessage"];
   onChanged: () => void;
   onToast: ToastFn;
-  frame: (session: { running: boolean; stop: () => void; latest: ActionProposal | null; changesSwitch: ReactNode }, body: ReactNode) => ReactNode;
+  frame: (session: { running: boolean; stop: () => void; latest: ActionProposal | null; changesButton: ReactNode }, body: ReactNode) => ReactNode;
 }
 
 /** The agent session of a child topic: the same thread and message box as in the to-do workbench. */
-function SessionView({ domain, todoId, proposalId, sig, pending, plan, onOpenMessage, onChanged, onToast, frame }: SessionViewProps) {
+function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, onOpenMessage, onChanged, onToast, frame }: SessionViewProps) {
   const t = useT().ask.topics;
   const { repos } = useDomainRepos(todoId ? domain : undefined);
   const session = useAgentSession({
@@ -127,39 +128,37 @@ function SessionView({ domain, todoId, proposalId, sig, pending, plan, onOpenMes
     onChanged, onToast,
   });
   const { dock, controller, placeholder } = usePlanDock({ session, plan, onAnswered: onChanged, onToast });
-  const changes = useCodeChanges({ scope: todoId ? { domain, todoId } : { domain, proposalId: proposalId ?? "" }, session, controller, placeholder });
+  const changes = useCodeChanges({ scope: todoId ? { domain, todoId } : { domain, proposalId: proposalId ?? "" }, title, session, onToast });
   const { scrollRef, contentRef, onScroll } = useStickToBottom();
   const latest = session.activeProposal;
   const hasSession = session.sessionProposals.length > 0;
   const reclaimed = !todoId && Boolean(latest?.receipt?.workspace_reclaimed_at);
   const idle = !session.effectiveRunning && !session.sending && !session.stopping;
 
-  return frame({ running: session.effectiveRunning, stop: () => void session.handleStop(), latest, changesSwitch: changes.available && <ChangesSwitch changes={changes} /> }, (
+  return frame({ running: session.effectiveRunning, stop: () => void session.handleStop(), latest, changesButton: changes.available && <ChangesButton changes={changes} /> }, (
     <>
-      <ChangesStage changes={changes} onToast={onToast}>
-        <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6">
-          <div ref={contentRef} className={cn("mx-auto space-y-5", WIDTH)}>
-            {!session.proposalsLoaded && <div role="status" aria-label={t.loading} className="space-y-2"><Skeleton className="h-4 w-2/3" /><Skeleton className="h-4 w-1/2" /></div>}
-            {hasSession && (
-              <ZenoSessionThread
-                domain={domain} proposals={session.sessionProposals} runners={session.runnerModels?.runners} reloadSignal={session.reloadSignal}
-                onMessageId={(id) => onOpenMessage(domain, id)}
-                onActiveChange={session.setSessionRunning} onLiveBranchChange={session.setLiveBranch}
-                onNextInputChange={session.reportNextInput} onTurnSettled={changes.onTurnSettled}
-                onRetry={idle && session.hasBoundSession ? session.resend : undefined} onPickReply={session.draftReply} onToast={onToast}
-              />
-            )}
-            <ChangesRow changes={changes} />
-            {session.proposalsLoaded && !hasSession && pending.length === 0 && <Notice>{t.neverRan}</Notice>}
-            {pending.map((d) => <PendingDispatch key={d.id} dispatch={d} />)}
-          </div>
+      <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6">
+        <div ref={contentRef} className={cn("mx-auto space-y-5", WIDTH)}>
+          {!session.proposalsLoaded && <div role="status" aria-label={t.loading} className="space-y-2"><Skeleton className="h-4 w-2/3" /><Skeleton className="h-4 w-1/2" /></div>}
+          {hasSession && (
+            <ZenoSessionThread
+              domain={domain} proposals={session.sessionProposals} runners={session.runnerModels?.runners} reloadSignal={session.reloadSignal}
+              onMessageId={(id) => onOpenMessage(domain, id)}
+              onActiveChange={session.setSessionRunning} onLiveBranchChange={session.setLiveBranch}
+              onNextInputChange={session.reportNextInput} onTurnSettled={changes.onTurnSettled}
+              onRetry={idle && session.hasBoundSession ? session.resend : undefined} onPickReply={session.draftReply} onToast={onToast}
+            />
+          )}
+          <ChangesRow changes={changes} />
+          {session.proposalsLoaded && !hasSession && pending.length === 0 && <Notice>{t.neverRan}</Notice>}
+          {pending.map((d) => <PendingDispatch key={d.id} dispatch={d} />)}
         </div>
-      </ChangesStage>
+      </div>
       {reclaimed && <p className="shrink-0 border-t border-line px-4 py-3 text-center text-xs text-ink-3">{t.viewOnly}</p>}
       {(todoId || session.hasBoundSession) && (
         <div className="shrink-0">
           {dock.step && <div className="px-6 sm:px-8"><div className={cn("mx-auto", WIDTH)}><QuestionPanel dock={dock} /></div></div>}
-          <SessionComposer domain={domain} controller={changes.controller} placeholder={changes.placeholder} onToast={onToast} />
+          <SessionComposer domain={domain} controller={controller} placeholder={placeholder} onToast={onToast} />
         </div>
       )}
     </>
@@ -209,7 +208,7 @@ function ChildTopicView({ id, topics, sourceTitle, onOpenSource, onOpenTodo, onO
     }
   };
 
-  const frame: SessionViewProps["frame"] = ({ running, stop, latest, changesSwitch }, body) => {
+  const frame: SessionViewProps["frame"] = ({ running, stop, latest, changesButton }, body) => {
     // The running turn first; what only waits is taken back when nothing runs.
     const newestFirst = [...dispatches].reverse();
     const live = newestFirst.find((d) => d.state === "running" || d.state === "sending");
@@ -228,7 +227,7 @@ function ChildTopicView({ id, topics, sourceTitle, onOpenSource, onOpenTodo, onO
         back={<BackLink label={t.from(sourceTitle(child.parent_chat))} onClick={() => onOpenSource(child.parent_chat)} />}
         actions={(
           <>
-            {changesSwitch}
+            {changesButton}
             {(target || running) && (
               <Button variant="danger-ghost" size="sm" loading={busy === "stop"} disabled={busy !== null} onClick={() => (target ? void act("stop", target.id) : stop())}>
                 <Square className="h-3 w-3" aria-hidden="true" />{t.stop}
@@ -261,7 +260,7 @@ function ChildTopicView({ id, topics, sourceTitle, onOpenSource, onOpenTodo, onO
   // A dispatch that waits for a free place, or never started, is not part of the session.
   const pending = dispatches.filter((d) => d.state === "waiting" || (d === last && (d.state === "not_started" || (!child.proposal_id && d.state !== "completed"))));
   if (child.kind === "session" && !child.proposal_id) {
-    return frame({ running: false, stop: () => {}, latest: null, changesSwitch: null }, (
+    return frame({ running: false, stop: () => {}, latest: null, changesButton: null }, (
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6">
         <div className={cn("mx-auto space-y-5", WIDTH)}>
           {pending.map((d) => <PendingDispatch key={d.id} dispatch={d} />)}
@@ -272,7 +271,7 @@ function ChildTopicView({ id, topics, sourceTitle, onOpenSource, onOpenTodo, onO
   }
   return (
     <SessionView
-      domain={child.domain} todoId={child.kind === "todo" ? child.todo_id ?? undefined : undefined} proposalId={child.kind === "todo" ? undefined : child.proposal_id ?? undefined}
+      title={child.title} domain={child.domain} todoId={child.kind === "todo" ? child.todo_id ?? undefined : undefined} proposalId={child.kind === "todo" ? undefined : child.proposal_id ?? undefined}
       sig={sessionSig(child)} pending={pending} plan={plan}
       onOpenMessage={onOpenMessage} onChanged={changed} onToast={onToast} frame={frame}
     />
@@ -288,10 +287,10 @@ export function ChildTopicPage({ topic, ...rest }: ChildTopicPageProps) {
   const { onOpenSource, onOpenMessage, onChanged, onToast } = rest;
   return (
     <SessionView
-      key={topic.proposalId} domain={topic.domain} proposalId={topic.proposalId} sig="" pending={[]} plan={null}
+      key={topic.proposalId} title={topic.title} domain={topic.domain} proposalId={topic.proposalId} sig="" pending={[]} plan={null}
       onOpenMessage={onOpenMessage} onChanged={onChanged} onToast={onToast}
-      frame={({ changesSwitch }, body) => (
-        <PageFrame title={topic.title} meta={<Badge tone="neutral">{t.topics.oldTask}</Badge>} back={<BackLink label={t.topics.backTip} onClick={() => onOpenSource()} />} actions={changesSwitch}>
+      frame={({ changesButton }, body) => (
+        <PageFrame title={topic.title} meta={<Badge tone="neutral">{t.topics.oldTask}</Badge>} back={<BackLink label={t.topics.backTip} onClick={() => onOpenSource()} />} actions={changesButton}>
           {body}
         </PageFrame>
       )}

@@ -6,8 +6,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
     rollupOptions: {
-      /** The console, the menu bar panel, and the standalone Software Update window. */
-      input: ["index.html", "tray.html", "update.html"],
+      /** The console, the menu bar panel, and the windows for software updates and code changes. */
+      input: ["index.html", "tray.html", "update.html", "changes.html"],
       output: {
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;

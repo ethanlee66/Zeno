@@ -11,7 +11,7 @@ export interface DesktopConfig {
   stateDir?: string;
   port: number; shortcut: string; launchAtLogin: boolean; closeToTray: boolean;
   releaseWindowOnHide: boolean; hideReleaseDelayMs: number; autoCheckUpdates: boolean;
-  skippedUpdateVersion?: string; updateReminder?: UpdateReminder; windowBounds?: WindowBounds; theme?: DesktopTheme;
+  skippedUpdateVersion?: string; updateReminder?: UpdateReminder; windowBounds?: WindowBounds; changesBounds?: WindowBounds; theme?: DesktopTheme;
 }
 
 export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
@@ -36,9 +36,10 @@ export function loadDesktopConfig(configPath: string): DesktopConfig {
       if (typeof raw[k] === "boolean") cfg[k] = raw[k];
     }
     if (typeof raw.hideReleaseDelayMs === "number" && raw.hideReleaseDelayMs >= 5000) cfg.hideReleaseDelayMs = Math.trunc(raw.hideReleaseDelayMs);
-    if (raw.windowBounds && typeof raw.windowBounds === "object") {
-      const wb = raw.windowBounds;
-      cfg.windowBounds = {
+    for (const k of ["windowBounds", "changesBounds"] as const) {
+      const wb = raw[k];
+      if (!wb || typeof wb !== "object") continue;
+      cfg[k] = {
         width: typeof wb.width === "number" && wb.width >= 600 ? Math.trunc(wb.width) : 1280,
         height: typeof wb.height === "number" && wb.height >= 480 ? Math.trunc(wb.height) : 840,
         ...(typeof wb.x === "number" ? { x: Math.trunc(wb.x) } : {}),
