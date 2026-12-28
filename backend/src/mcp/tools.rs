@@ -924,13 +924,16 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
     let only_unreviewed = args["only_unreviewed"] == true && crate::triage_ledger::enabled();
     let converted = if args["only_unconverted"] == true || args["only_unreviewed"] == true { overview::converted(api)? } else { BTreeSet::new() };
     let reviewed = if only_unreviewed { crate::triage_ledger::reviewed_ids(&api.root, domain) } else { Default::default() };
+    let all_todos = api.todos.list(domain, true)?;
+    let open_chats = crate::signals::OpenChats::new(&all_todos);
     let self_aliases = if only_unreviewed { crate::triage_ledger::self_aliases(&api.root) } else { Vec::new() };
     let excluded_reviewed = std::cell::Cell::new(0usize);
-    let filter = |rows: Vec<Value>| -> (Vec<Value>, usize) {
+    let filter = |rows: Vec<Value>, channel: &str| -> (Vec<Value>, usize) {
         let eligible: Vec<Value> = rows.into_iter().filter(|r| {
             let id = s(&r["id"]);
             if converted.contains(&id) { return false; }
-            if reviewed.contains(&id) && !crate::triage_ledger::is_protected(r, &self_aliases) {
+            let key = open_chats.reply_review_key(r, channel);
+            if reviewed.contains(key.as_ref().unwrap_or(&id)) && !crate::triage_ledger::is_protected(r, &self_aliases) {
                 excluded_reviewed.set(excluded_reviewed.get() + 1);
                 return false;
             }
@@ -950,7 +953,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
                 let latest = overview::feishu(&api.root, &d.inbox, 2);
                 let mut rows = array(&latest["window_messages"]).to_vec();
                 rows.reverse();
-                let (msgs, rem) = filter(rows);
+                let (msgs, rem) = filter(rows, "feishu");
                 feishu_remaining = rem;
                 let (errs, warns) = (array(&latest["errors"]), array(&latest["warnings"]));
                 let tasks = tracker.ingest_feishu(&col.config, &latest);
@@ -959,7 +962,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
             "wecom" => {
                 let doc = util::read_json(&base.join("wecom_api.json"));
                 let (wc_todos, wc_approvals) = tracker.ingest_wecom(&col.config, &doc);
-                let (wc_events, wc_rem) = filter(array(&doc["events"]).to_vec());
+                let (wc_events, wc_rem) = filter(array(&doc["events"]).to_vec(), "wecom");
                 collectors["wecom"] = json!({
                     "api_status": s(&doc["api_status"]), "stale": doc["stale"] == true, "errors": array(&doc["errors"]),
                     "warnings": array(&doc["warnings"]), "stream_enabled": doc["stream_enabled"] == true,
@@ -981,7 +984,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
                 let (msgs, rem) = filter(recent.into_iter().filter(|m| m["is_bulk"] != true).map(|mut m| {
                     for k in ["subject", "snippet"] { m[k] = json!(crate::untrusted::line_full(&s(&m[k]))); }
                     m
-                }).collect());
+                }).collect(), "mail");
                 mail_remaining += rem;
                 if !collectors["mail"].is_object() { collectors["mail"] = json!({}); }
                 collectors["mail"][col.account.as_deref().unwrap_or("")] = json!({
@@ -1003,7 +1006,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
             }
             kind if chat_rows::of_kind(kind).is_some() => {
                 let doc = util::read_json(&base.join("latest.json"));
-                let (msgs, rem) = filter(chat_rows::rows(&base, hours as i64).into_iter().filter(|r| !chat_rows::is_context(r)).collect());
+                let (msgs, rem) = filter(chat_rows::rows(&base, hours as i64).into_iter().filter(|r| !chat_rows::is_context(r)).collect(), kind);
                 rows_remaining += rem;
                 rows_served.extend(msgs.iter().map(|r| s(&r["id"])));
                 put_collector(&mut collectors, col, json!({"messages": msgs, "remaining": rem, "truncated": rem > 0, "api_status": s(&doc["api_status"]), "errors": array(&doc["errors"]), "warnings": array(&doc["warnings"]), "synced_at": s(&doc["synced_at"])}));
@@ -1014,21 +1017,34 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
     let wechat = overview::wechat_rows(&api.root, hours as i64, 1000).into_iter()
         .filter(|r| message_domain(&reg, &r["domain"]).is_some_and(|dom| dom == domain))
         .map(|mut r| { r.as_object_mut().map(|o| o.remove("attachment")); r }).collect();
-    let (wechat_messages, wechat_remaining) = filter(wechat);
+    let (wechat_messages, wechat_remaining) = filter(wechat, "wechat");
+    let summaries = crate::proposals::todo_session_summaries(&api.root, domain);
+    let mut open_todos = todos_from_list(&all_todos, &summaries, false);
+    let domain_cols: Vec<_> = cols.iter().filter(|c| c.domain == domain && c.enabled()).collect();
+    if is_background_run(api) && !api.mcp_actor.is_chat() && !api.mcp_binding.is_todo_ade() {
+        let history = domain_cols.iter().filter(|c| c.kind == "feishu")
+            .flat_map(|col| crate::sync::feishu::history::pending(&api.root, col, &all_todos))
+            .filter(|c| !reviewed.contains(&c.key) && !converted.contains(&s(&c.row["id"])));
+        for c in history.take(limit.min(20)) {
+            let Some(todo) = open_todos.iter_mut().find(|t| t["id"] == c.todo_id) else { continue };
+            if !todo["feishu_closure_evidence"].is_array() { todo["feishu_closure_evidence"] = json!([]); }
+            todo["feishu_closure_rule"] = json!(crate::prompts::text(crate::runtime::locale(&api.root), "triage.feishu_history_mcp"));
+            todo["feishu_closure_evidence"].as_array_mut().unwrap().push(c.row.clone());
+            rows_served.extend([c.key, s(&c.row["id"])]);
+        }
+    }
     if only_unreviewed && !api.mcp_actor.is_chat() {
         if let Some(event) = triage_event(api, domain, args) {
             let mail_served: Vec<Value> = collectors["mail"].as_object().into_iter().flat_map(|m| m.values()).flat_map(|a| array(&a["messages"]).to_vec()).collect();
-            let served: Vec<(String, String)> = wechat_messages.iter().chain(array(&collectors["feishu"]["messages"]).iter()).chain(array(&collectors["wecom"]["events"]).iter()).chain(mail_served.iter())
-                .map(|r| s(&r["id"])).chain(rows_served).filter(|id| !id.is_empty()).map(|id| (id, domain.to_string())).collect();
+            let feishu = array(&collectors["feishu"]["messages"]);
+            let reply_keys = feishu.iter().filter_map(|r| open_chats.reply_review_key(r, "feishu"));
+            let served: Vec<(String, String)> = wechat_messages.iter().chain(feishu).chain(array(&collectors["wecom"]["events"]).iter()).chain(mail_served.iter())
+                .map(|r| s(&r["id"])).chain(reply_keys).chain(rows_served).filter(|id| !id.is_empty()).map(|id| (id, domain.to_string())).collect();
             if let Err(e) = crate::triage_ledger::record_served(&api.root, &event, &served) {
                 crate::events::log_error(&api.root, &format!("Triage ledger: recording served ids failed: {e}"));
             }
         }
     }
-    let all_todos = api.todos.list(domain, true)?;
-    let summaries = crate::proposals::todo_session_summaries(&api.root, domain);
-    let mut open_todos = todos_from_list(&all_todos, &summaries, false);
-    let domain_cols: Vec<_> = cols.iter().filter(|c| c.domain == domain && c.enabled()).collect();
     let statuses = tracker.statuses(&api.root, &domain_cols, &all_todos);
     for (todo, raw) in open_todos.iter_mut().zip(all_todos.iter().filter(|t| !t.done)) {
         if !raw.external_refs.is_empty() {

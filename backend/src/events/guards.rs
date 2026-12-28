@@ -1,5 +1,5 @@
 use super::*;
-use crate::{chat_rows, external_refs::{collector_doc, snapshot_items}, overview, signals::Signals, sources, todos::Todos, triage_ledger};
+use crate::{chat_rows, external_refs::{collector_doc, snapshot_items}, overview, signals::{OpenChats, Signals}, sources, todos::Todos, triage_ledger};
 use indexmap::IndexSet;
 use std::collections::{BTreeMap, HashSet};
 
@@ -18,6 +18,8 @@ pub(super) fn read_state(root: &Path) -> Result<Value> {
 /// One new message waiting for triage.
 #[derive(Clone, Default)]
 pub(super) struct Held {
+    /// Original message ID for the dispatch summary. `id` is the internal review key.
+    pub message_id: String,
     pub id: String, pub channel: &'static str, pub signal: String, pub chat: String,
     /// Channel + chat id (or name): messages of one conversation.
     pub chat_key: String,
@@ -42,39 +44,43 @@ fn event_time(raw: &Value, now: i64) -> i64 {
 /// Reads the same windows as `brain::triage`, so a held message stays visible until it is triaged.
 pub(super) fn scan(root: &Path, reg: &Domains, collectors: &[sources::Collector], seen: &IndexSet<String>, now: i64) -> Scan {
     let (store, signals) = (Todos::new(root), Signals::load(root));
-    let open_blobs: BTreeMap<String, String> = reg.domains.iter().filter_map(|d| {
-        let mut blob = String::new();
-        for t in store.list(&d.id, false).ok()?.into_iter().filter(|t| !t.done && !t.rejected) {
-            blob.push_str(&t.text); blob.push('\n');
-            for det in &t.details { blob.push_str(det); blob.push('\n'); }
-        }
-        Some((d.id.clone(), blob))
+    let open_chats: BTreeMap<_, _> = reg.domains.iter().filter_map(|d| {
+        Some((d.id.clone(), OpenChats::new(&store.list(&d.id, false).ok()?)))
     }).collect();
-    let mut handled = triage_ledger::reviewed_by_domain(root);
-    for d in &reg.domains {
-        handled.entry(d.id.clone()).or_default().extend(overview::converted_for_domain(root, &d.id).unwrap_or_default());
-    }
+    let reviewed = triage_ledger::reviewed_by_domain(root);
+    let converted: BTreeMap<_, _> = reg.domains.iter().map(|d| {
+        (&d.id, overview::converted_for_domain(root, &d.id).unwrap_or_default())
+    }).collect();
     let mut out = Scan::default();
     let mut add = |row: &Value, ch: &'static str, ts_key: &str, domain: Option<String>| {
-        let id = s(&row["id"]);
-        if id.is_empty() { return; }
-        out.all.push(id.clone());
-        if seen.contains(&id) || !signals.actionable(row, ch) { return; }
-        let Some(domain) = domain.filter(|d| !handled.get(d).is_some_and(|ids| ids.contains(&id))) else { return };
+        let message_id = s(&row["id"]);
+        if message_id.is_empty() { return; }
+        out.all.push(message_id.clone());
+        let Some(domain) = domain else { return };
+        if converted.get(&domain).is_some_and(|ids| ids.contains(&message_id)) { return; }
+        let chats = open_chats.get(&domain);
+        let key = chats.and_then(|c| c.reply_review_key(row, ch));
+        if let Some(key) = &key { out.all.push(key.clone()); }
+        let id = key.unwrap_or_else(|| message_id.clone());
+        if seen.contains(&id) || reviewed.get(&domain).is_some_and(|ids| ids.contains(&id)) || !signals.actionable(row, ch) { return; }
         let chat = s(&row["chat_name"]);
-        let has_open = !chat.trim().is_empty() && open_blobs.get(&domain).is_some_and(|b| b.contains(chat.trim()));
+        let has_open = chats.is_some_and(|chats| chats.has_open(row, ch));
         if signals.is_noise_for_chat(row, ch, has_open) { out.noise += 1; return; }
         let signal = signals.classify(row, ch);
         let own = if ch == "feishu" { signals.is_self(row) } else { row["direction"] == "out" };
         out.held.entry(domain).or_default().push(Held {
-            id, channel: ch, signal: signal.map_or_else(|| format!("{ch}_delta"), str::to_string),
+            id, message_id, channel: ch, signal: signal.map_or_else(|| format!("{ch}_delta"), str::to_string),
             chat_key: format!("{ch}|{}", first_str(row, &["chat_id", "chat_username", "chat_name"])), chat,
             at: event_time(&row[ts_key], now), fast: !own && signal.is_some_and(is_fast),
         });
     };
     for col in collectors.iter().filter(|c| c.enabled()) {
         match col.kind.as_str() {
-            "feishu" => for row in array(&overview::feishu(root, &col.inbox, 2)["window_messages"]).iter().rev() { add(row, "feishu", "create_time", Some(col.domain.clone())); },
+            "feishu" => {
+                for row in array(&overview::feishu(root, &col.inbox, 2)["window_messages"]).iter().rev() {
+                    add(row, "feishu", "create_time", Some(col.domain.clone()));
+                }
+            }
             "wecom" => for row in overview::wecom_rows(root, &col.out_rel(), 24) { add(&row, "wecom", "received_at", Some(col.domain.clone())); },
             "mail" => {
                 let doc = util::read_json(&root.join(col.out_rel()).join("latest.json"));
@@ -92,6 +98,23 @@ pub(super) fn scan(root: &Path, reg: &Domains, collectors: &[sources::Collector]
         }
     }
     for row in overview::wechat_rows(root, 24, 1000) { add(&row, "wechat", "timestamp", message_domain(reg, &row["domain"])); }
+    // Old timestamps must not shorten the quiet period of a live conversation.
+    // Defer the whole history batch, including its prescreen acknowledgement.
+    for col in collectors.iter().filter(|c| c.enabled() && c.kind == "feishu") {
+        if out.held.contains_key(&col.domain) { continue; }
+        let todos = store.list(&col.domain, false).unwrap_or_default();
+        for evidence in crate::sync::feishu::history::pending(root, col, &todos) {
+            let id = evidence.key;
+            let message_id = s(&evidence.row["id"]);
+            out.all.push(id.clone());
+            if seen.contains(&id) || reviewed.get(&col.domain).is_some_and(|ids| ids.contains(&id))
+                || converted.get(&col.domain).is_some_and(|ids| ids.contains(&message_id)) { continue; }
+            out.held.entry(col.domain.clone()).or_default().push(Held {
+                id, message_id, channel: "feishu", signal: "feishu_history".into(),
+                chat: s(&evidence.row["chat_name"]), ..Default::default()
+            });
+        }
+    }
     out
 }
 
@@ -111,13 +134,15 @@ pub(super) fn send_batch(root: &Path, domain: &str, items: &[Held], manual: bool
     let id = event_id(if manual { "manual_triage" } else { "prescreen" }, domain, items.iter().map(|h| h.id.clone()));
     let sent = send(
         domain, if manual { "manual_console_triage" } else { "prescreen_guard" },
-        &json!({"candidate_count": items.len(), "channels": uniq(|h| h.channel), "signals": uniq(|h| &h.signal), "chats": uniq(|h| &h.chat).into_iter().take(6).collect::<Vec<_>>(), "message_ids": items.iter().map(|h| &h.id).take(40).collect::<Vec<_>>()}),
+        &json!({"candidate_count": items.len(), "channels": uniq(|h| h.channel), "signals": uniq(|h| &h.signal), "chats": uniq(|h| &h.chat).into_iter().take(6).collect::<Vec<_>>(), "message_ids": items.iter().map(|h| &h.message_id).take(40).collect::<Vec<_>>()}),
         Some(&id),
     );
     let mut left: HashSet<String> = items.iter().map(|h| h.id.clone()).collect();
     if sent && let Some(reviewed) = triage_ledger::reviewed_after_commit(root, &id, domain) {
         let converted = overview::converted_for_domain(root, domain).unwrap_or_default();
-        left.retain(|m| !reviewed.contains(m) && !converted.contains(m));
+        for h in items {
+            if reviewed.contains(&h.id) || converted.contains(&h.message_id) { left.remove(&h.id); }
+        }
     } else if sent { left.clear(); }
     (sent, left)
 }
@@ -566,6 +591,25 @@ mod tests {
         assert!(run(true).is_none_or(|refs| refs.is_empty()), "no repeats");
         snap(&[1, 2, 3, 4, 5, 6, 7], true);
         assert_eq!(run(true), Some(vec!["7".into()]));
+    }
+
+    #[test]
+    fn feishu_short_reply_follows_its_open_source_when_the_chat_name_changes() {
+        let fx = GuardFixture::new(json!([{"id":"work","is_default":true}]), json!({"version":2,"connections":[
+            {"id":"fs","kind":"feishu","enabled":true,"config":{"profile":"p"}}
+        ]}));
+        util::atomic_write(&fx.path().join("todos/work.md"), b"- [ ] Confirm schedule `om_ask`\n- [x] Done `om_done`\n").unwrap();
+        let raw = json!({"messages":[
+            {"message_id":"om_yes","reply_to":"om_ask","sender":{"id":"ou_me"},"content":"可以"},
+            {"message_id":"om_other","reply_to":"om_ask2","sender":{"id":"ou_me"},"content":"可以"},
+            {"message_id":"om_old","reply_to":"om_done","sender":{"id":"ou_me"},"content":"可以"}
+        ]});
+        let rows = crate::sync::feishu::normalize(&raw, "p2p", "New name", "p2p", Some("ou_me"));
+        fx.write("inbox/work/feishu/latest.json", &json!({"window_messages":rows}));
+        let opts = Options { force: true, skip_sync: true, ..Default::default() };
+        let mut batch = Value::Null;
+        fx.prescreen(&opts, &mut |_, _, summary, _| { batch = summary.clone(); true });
+        assert_eq!(batch["message_ids"], json!(["om_yes"]));
     }
 
     #[test]

@@ -1,7 +1,54 @@
 //! Objective structural signals only; semantic triage remains the AI's responsibility.
 use crate::{chat_rows::{self, TAG_P2P}, util::{read_json, s}, wechat_policy::text_mentions};
 use serde_json::Value;
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
+
+/// Shared by the event scan and the triage batch. A quoted Feishu reply can
+/// identify its to-do even when the chat is unnamed or has since been renamed.
+#[derive(Default)]
+pub struct OpenChats {
+    text: String,
+    feishu_sources: HashMap<String, Vec<String>>,
+}
+
+impl OpenChats {
+    pub fn new(todos: &[crate::todos::Todo]) -> Self {
+        let mut chats = Self::default();
+        for todo in todos.iter().filter(|t| !t.done && !t.rejected) {
+            for line in std::iter::once(&todo.text).chain(&todo.details) {
+                chats.text.push_str(line);
+                chats.text.push('\n');
+            }
+            if todo.snoozed { continue; }
+            for id in todo.source_ids.iter().filter(|id| id.starts_with("om_")) {
+                chats.feishu_sources.entry(id.clone()).or_default().push(todo.id.clone());
+            }
+        }
+        chats
+    }
+
+    pub fn reply_todos(&self, msg: &Value, channel: &str) -> &[String] {
+        if channel != "feishu" { return &[]; }
+        msg["reply_to"].as_str().and_then(|id| self.feishu_sources.get(id)).map_or(&[], Vec::as_slice)
+    }
+
+    /// An earlier scan may have seen the owner's reply without its parent or before
+    /// a to-do existed. Review that link once, keeping the real message ID as evidence.
+    pub fn reply_review_key(&self, msg: &Value, channel: &str) -> Option<String> {
+        if msg["direction"] != "out" || self.reply_todos(msg, channel).is_empty() { return None; }
+        feishu_reply_key(msg)
+    }
+
+    pub fn has_open(&self, msg: &Value, channel: &str) -> bool {
+        let chat = msg["chat_name"].as_str().unwrap_or("").trim();
+        !self.reply_todos(msg, channel).is_empty() || (!chat.is_empty() && self.text.contains(chat))
+    }
+}
+
+pub(crate) fn feishu_reply_key(msg: &Value) -> Option<String> {
+    let id = msg["id"].as_str().filter(|id| id.starts_with("om_"))?;
+    Some(format!("feishu-reply:{}:{id}", msg["reply_to"].as_str()?))
+}
 
 fn has_invites(msg: &Value) -> bool { msg["invites"].as_array().is_some_and(|a| !a.is_empty()) }
 

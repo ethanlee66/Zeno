@@ -3,7 +3,9 @@ use crate::{feishu_ids::{P2P_PEER_CACHE, SELF_CACHE, cached_p2p_peers, is_human_
 use chrono::{DateTime, Duration, FixedOffset, Local, SecondsFormat, Utc};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
-use std::{collections::{HashMap, HashSet}, fs, path::Path};
+use std::{collections::{HashMap, HashSet}, fs, path::Path, time::{Duration as Wait, Instant}};
+
+pub(crate) mod history;
 
 /// `--profile` arguments for `lark-cli`. Empty and `default` pass nothing, so the CLI uses its current profile:
 /// `default` is only Zeno's name for that, and an app set up without a name is not called `default` in the CLI.
@@ -28,6 +30,19 @@ pub fn call(root: &Path, profile: &str, args: &[String], timeout: u64) -> Result
         ("", o) => o.chars().take(200).collect(),
         (e, _) => e.chars().take(200).collect(),
     })
+}
+
+/// The whole `zeno-sync` process is stopped after 120 s, which would lose everything it fetched. Reply lookups are
+/// repeated by the next sync, so they get only the time left over, counted from the start of this connection's sync.
+const THREADS_BUDGET: (Wait, Wait) = (Wait::from_secs(30), Wait::from_secs(75));
+const HISTORY_BUDGET: (Wait, Wait) = (Wait::from_secs(20), Wait::from_secs(95));
+
+/// Runs `fetch` with at most `cap` seconds, and not at all after `deadline`.
+fn before(deadline: Instant, cap: u64, fetch: impl FnOnce(u64) -> Result<Value>) -> Result<Value> {
+    match deadline.saturating_duration_since(Instant::now()).as_secs() {
+        0 => Err("out of time, continued by the next sync".into()),
+        left => fetch(left.min(cap)),
+    }
 }
 
 const SELF_REFRESH_SECS: i64 = 86_400;
@@ -141,24 +156,91 @@ pub fn self_open_id(root: &Path, profile: &str, now: DateTime<FixedOffset>, fetc
     got.or(cached)
 }
 
-/// Flatten lark-cli `data.messages[]`. Search results carry `chat_name`/`chat_type`;
-/// `+chat-messages-list` rows do not, so the caller supplies them for followed chats.
-/// `direction` is decided here from the raw sender id, never by a model: `out` only when it equals `self_id`.
+/// Search supplies chat metadata. Chat history can omit it, especially on expanded replies.
+fn normalize_message(m: &Value, tag: &str, chat_name: &str, chat_type: &str, self_id: Option<&str>) -> Value {
+    let or = |v: &Value, fallback: &str| v.as_str().filter(|v| !v.is_empty()).unwrap_or(fallback).to_owned();
+    let chat_id = tag.strip_prefix("watch:").or_else(|| tag.strip_prefix("todo_followup:")).unwrap_or("");
+    let cid = or(&m["chat_id"], chat_id);
+    let sender_id = s(&m["sender"]["id"]);
+    let direction = if self_id == Some(sender_id.as_str()) { "out" } else { "in" };
+    let mut row = json!({
+        "id": s(&m["message_id"]), "source_tag": tag,
+        "chat_name": or(&m["chat_name"], if chat_name.is_empty() { &cid } else { chat_name }),
+        "chat_id": cid, "chat_type": or(&m["chat_type"], chat_type),
+        "sender": or(&m["sender"]["name"], &sender_id),
+        "sender_type": s(&m["sender"]["sender_type"]), "create_time": m["create_time"],
+        "content": s(&m["content"]), "sender_id": sender_id, "direction": direction,
+    });
+    if util::present(&m["reply_to"]) { row["reply_to"] = m["reply_to"].clone(); }
+    row
+}
+
+/// The CLI lists thread roots only, attaching replies to each root. Every reply has
+/// its own id, sender and timestamp and must survive even when its root was already seen.
+fn replies(items: &Value, root: &Value, self_id: Option<&str>) -> Vec<Value> {
+    let mut rows = Vec::new();
+    let tag = s(&root["source_tag"]);
+    let reply_tag = if tag == "at_me" { "thread" } else { &tag };
+    let (name, kind) = (s(&root["chat_name"]), s(&root["chat_type"]));
+    for reply in items.as_array().into_iter().flatten() {
+        if !util::present(&reply["message_id"]) || reply["message_id"] == root["id"] { continue; }
+        if util::present(&reply["chat_id"]) && util::present(&root["chat_id"]) && reply["chat_id"] != root["chat_id"] { continue; }
+        let mut row = normalize_message(reply, reply_tag, &name, &kind, self_id);
+        if !util::present(&row["chat_id"]) { row["chat_id"] = root["chat_id"].clone(); }
+        if !util::present(&row["reply_to"]) { row["reply_to"] = root["id"].clone(); }
+        rows.push(row);
+    }
+    rows
+}
+
 pub fn normalize(data: &Value, tag: &str, chat_name: &str, chat_type: &str, self_id: Option<&str>) -> Vec<Value> {
-    let or = |v: &Value, fb: &str| { let t = s(v); if t.is_empty() { fb.to_string() } else { t } };
-    arr(&data["messages"]).into_iter().filter(|m| util::present(&m["message_id"])).map(|m| {
-        let (cid, sender_id) = (s(&m["chat_id"]), s(&m["sender"]["id"]));
-        let direction = if self_id == Some(sender_id.as_str()) { "out" } else { "in" };
-        json!({
-            "id": s(&m["message_id"]), "source_tag": tag,
-            "chat_name": or(&m["chat_name"], &or(&json!(chat_name), &cid)),
-            "chat_id": cid, "chat_type": or(&m["chat_type"], chat_type),
-            "sender": or(&m["sender"]["name"], &s(&m["sender"]["id"])),
-            "sender_type": s(&m["sender"]["sender_type"]), "create_time": m["create_time"],
-            "content": s(&m["content"]),
-            "sender_id": sender_id, "direction": direction,
-        })
-    }).collect()
+    let mut rows = Vec::new();
+    for host in data["messages"].as_array().into_iter().flatten().filter(|m| util::present(&m["message_id"])) {
+        let root = normalize_message(host, tag, chat_name, chat_type, self_id);
+        rows.extend(replies(&host["thread_replies"], &root, self_id));
+        rows.push(root);
+    }
+    rows
+}
+
+fn insert_message(messages: &mut IndexMap<String, Value>, msg: Value) {
+    // A search hit can also occur inside a thread. Keep the search tag and add the missing link.
+    messages.entry(s(&msg["id"])).and_modify(|prev| {
+        if !util::present(&prev["reply_to"]) && util::present(&msg["reply_to"]) {
+            prev["reply_to"] = msg["reply_to"].clone();
+        }
+    }).or_insert(msg);
+}
+
+/// Feishu rejects a whole batch over a single unknown ID, but names all of them ("Invalid ids: [om_x, om_y]").
+/// Leave those out, so that a mistyped source cannot hide the replies to the others.
+fn fetch_by_id(mut ids: Vec<&str>, fetch: &mut impl FnMut(Vec<String>) -> Result<Value>) -> Result<Vec<Value>> {
+    while !ids.is_empty() {
+        let e = match fetch(runtime::strings(&["im", "+messages-mget", "--message-ids", &ids.join(",")])) {
+            Ok(data) => return Ok(arr(&data["messages"])),
+            Err(e) => e,
+        };
+        let (asked, invalid) = (ids.len(), e.split_once("Invalid ids:").map_or("", |(_, named)| named));
+        ids.retain(|id| !invalid.contains(id));
+        if ids.len() == asked { return Err(e); }
+    }
+    Ok(vec![])
+}
+
+/// The replies that came after `host`, which can itself be a reply inside the thread. Times have minute precision, so
+/// the position in the thread decides within the same minute.
+fn later_replies(items: &Value, host: &Value, root: &Value, self_id: Option<&str>) -> Vec<Value> {
+    let position = |m: &Value| s(&m["thread_message_position"]).parse::<i64>().ok();
+    let (asked, place) = (time(&host["create_time"]), position(host));
+    let later = arr(items).into_iter().filter(|m| time(&m["create_time"]).is_some_and(|at| asked.is_none_or(|asked| {
+        at > asked || (at == asked && position(m).zip(place).is_none_or(|(m, host)| m > host))
+    })));
+    replies(&later.collect(), root, self_id)
+}
+
+fn incomplete_thread(host: &Value) -> bool {
+    host["thread_replies_error"] == true || host["thread_has_more"] == true
+        || (util::present(&host["thread_id"]) && !host["thread_replies"].is_array())
 }
 
 fn time(raw: &Value) -> Option<DateTime<FixedOffset>> {
@@ -167,9 +249,9 @@ fn time(raw: &Value) -> Option<DateTime<FixedOffset>> {
         .or_else(|| DateTime::<Utc>::from_timestamp_micros(ts.micros).map(|t| t.with_timezone(&Local).fixed_offset()))
 }
 
-struct Followup { name: String, kind: String, earliest: Option<DateTime<FixedOffset>>, has_open: bool }
+struct Followup { name: String, kind: String, earliest: Option<DateTime<FixedOffset>>, open_sources: Vec<String> }
 
-fn discover(root: &Path, domain: &str, out: &Path, exclude: &HashSet<String>, max: usize, completed_days: i64) -> Result<IndexMap<String, Followup>> {
+fn discover(root: &Path, domain: &str, out: &Path, watched: &HashSet<String>, max: usize, completed_days: i64) -> Result<IndexMap<String, Followup>> {
     if max == 0 { return Ok(IndexMap::new()); }
     let (mut open_ids, mut dated_ids, mut undated_ids) = (HashSet::new(), HashSet::new(), HashSet::new());
     let (cutoff_date, cutoff_dt) = (Local::now().date_naive() - Duration::days(completed_days), Local::now().fixed_offset() - Duration::days(completed_days));
@@ -187,7 +269,34 @@ fn discover(root: &Path, domain: &str, out: &Path, exclude: &HashSet<String>, ma
     for oid in &open_ids { dated_ids.remove(oid); undated_ids.remove(oid); }
     let ids: HashSet<String> = open_ids.iter().chain(&dated_ids).chain(&undated_ids).cloned().collect();
     if ids.is_empty() { return Ok(IndexMap::new()); }
+    let matched = source_info(out, &ids);
+    let mut chats: IndexMap<String, Followup> = IndexMap::new();
+    for (msg_id, info) in &matched {
+        let is_open = open_ids.contains(msg_id);
+        if !is_open && undated_ids.contains(msg_id) && time(&info["time"]).is_none_or(|t| t < cutoff_dt) { continue; }
+        let (cid, kind) = (s(&info["chat_id"]), s(&info["chat_type"]));
+        if kind.eq_ignore_ascii_case("p2p") { continue; }
+        let stamp = time(&info["time"]);
+        let entry = chats.entry(cid).or_insert_with(|| Followup {
+            name: s(&info["chat_name"]), kind: if kind.is_empty() { "group".into() } else { kind }, earliest: stamp, open_sources: vec![],
+        });
+        if is_open { entry.open_sources.push(msg_id.clone()); }
+        if entry.name.is_empty() { entry.name = s(&info["chat_name"]); }
+        if stamp.is_some() && (entry.earliest.is_none() || stamp < entry.earliest) { entry.earliest = stamp; }
+    }
+    // Watched chats are already fetched independently of the follow-up limit.
+    let limit = max.saturating_add(chats.keys().filter(|id| watched.contains(*id)).count());
+    if chats.len() > limit {
+        chats.sort_by(|a, aa, b, bb| (watched.contains(b), !bb.open_sources.is_empty(), bb.earliest, b)
+            .cmp(&(watched.contains(a), !aa.open_sources.is_empty(), aa.earliest, a)));
+        chats.truncate(limit);
+    }
+    Ok(chats)
+}
+
+fn source_info(out: &Path, ids: &HashSet<String>) -> IndexMap<String, Value> {
     let mut matched: IndexMap<String, Value> = IndexMap::new();
+    if ids.is_empty() { return matched; }
     let consume = |row: &Value, matched: &mut IndexMap<String, Value>| {
         let id = s(&first_present(&[&row["id"], &row["message_id"], &row["item_id"]]));
         if ids.contains(&id) && !matched.contains_key(&id) && util::present(&row["chat_id"]) {
@@ -208,25 +317,61 @@ fn discover(root: &Path, domain: &str, out: &Path, exclude: &HashSet<String>, ma
             if matched.len() >= ids.len() { break; }
         }
     }
-    let mut chats: IndexMap<String, Followup> = IndexMap::new();
-    for (msg_id, info) in &matched {
-        let is_open = open_ids.contains(msg_id);
-        if !is_open && undated_ids.contains(msg_id) && time(&info["time"]).is_none_or(|t| t < cutoff_dt) { continue; }
-        let (cid, kind) = (s(&info["chat_id"]), s(&info["chat_type"]));
-        if exclude.contains(&cid) || kind.eq_ignore_ascii_case("p2p") { continue; }
-        let stamp = time(&info["time"]);
-        let entry = chats.entry(cid).or_insert_with(|| Followup {
-            name: s(&info["chat_name"]), kind: if kind.is_empty() { "group".into() } else { kind }, earliest: stamp, has_open: is_open,
-        });
-        entry.has_open |= is_open;
-        if entry.name.is_empty() { entry.name = s(&info["chat_name"]); }
-        if stamp.is_some() && (entry.earliest.is_none() || stamp < entry.earliest) { entry.earliest = stamp; }
+    matched
+}
+
+#[derive(Default)]
+struct LateReplies {
+    /// Replies by the message ID of the question, oldest question first; the replies of each in order.
+    rows: IndexMap<String, Vec<Value>>,
+    /// Questions whose replies could not be read, with the reason.
+    failed: Vec<(String, String)>,
+}
+
+/// History is filtered by root creation time. Recheck open questions missing
+/// from that window without replaying the questions or unrelated history.
+fn late_replies(
+    chats: &IndexMap<String, Followup>, watched: &HashSet<String>, listed: &HashSet<String>,
+    self_id: Option<&str>,
+    paging: &[String], mut fetch: impl FnMut(Vec<String>) -> Result<Value>,
+) -> LateReplies {
+    let mut missing = IndexMap::new();
+    for (cid, info) in chats {
+        for mid in &info.open_sources {
+            if !listed.contains(mid) { missing.insert(mid.as_str(), (cid, info)); }
+        }
     }
-    if chats.len() > max {
-        chats.sort_by(|a, aa, b, bb| (bb.has_open, bb.earliest, b).cmp(&(aa.has_open, aa.earliest, a)));
-        chats.truncate(max);
+    let (mut found, mut failed) = (vec![], vec![]);
+    let ids: Vec<_> = missing.keys().copied().collect();
+    for batch in ids.chunks(50) {
+        let hosts = match fetch_by_id(batch.to_vec(), &mut fetch) {
+            Ok(hosts) => hosts,
+            Err(e) => { failed.extend(batch.iter().map(|id| (id.to_string(), e.clone()))); continue }
+        };
+        for host in &hosts {
+            let mid = s(&host["message_id"]);
+            let Some(&(cid, info)) = missing.get(mid.as_str()) else { continue };
+            if util::present(&host["chat_id"]) && host["chat_id"] != *cid { continue; }
+            let tag = if watched.contains(cid) { format!("watch:{cid}") } else { format!("todo_followup:{cid}") };
+            let root = normalize_message(host, &tag, &info.name, &info.kind, self_id);
+            let mut rows = later_replies(&host["thread_replies"], host, &root, self_id);
+            // Auto-expansion starts with the oldest replies. Get the newest page(s) if truncated.
+            if incomplete_thread(host) {
+                let thread_id = host["thread_id"].as_str().filter(|id| !id.is_empty()).unwrap_or(&mid);
+                let mut args = runtime::strings(&["im", "+threads-messages-list", "--thread", thread_id, "--order", "desc"]);
+                args.extend_from_slice(paging);
+                match fetch(args) {
+                    Ok(thread) => rows.extend(later_replies(&thread["messages"], host, &root, self_id).into_iter().rev()),
+                    Err(e) => { failed.push((mid, e)); continue }
+                }
+            }
+            rows.sort_by_key(|row| time(&row["create_time"]));
+            let place = s(&host["thread_message_position"]).parse::<i64>().ok();
+            found.push(((time(&host["create_time"]), place), mid, rows));
+        }
     }
-    Ok(chats)
+    found.sort_by_key(|(asked, ..)| *asked);
+    LateReplies { rows: found.into_iter().map(|(_, mid, rows)| (mid, rows)).collect(), failed }
 }
 
 pub fn sync(root: &Path, col: &Collector, seen: &mut Value, cursor: &Value) -> Result<Value> {
@@ -240,6 +385,8 @@ pub fn sync_with(
     let cfg = &col.config;
     if !col.enabled() { return Ok(json!({"status": "disabled", "new_count": 0})); }
     let (out, profile, now) = (root.join(&col.inbox).join("feishu"), s(&cfg["profile"]), Local::now().fixed_offset());
+    let started = Instant::now();
+    let deadline = |(own, total): (Wait, Wait)| (Instant::now() + own).min(started + total);
     let (mut warnings, mut errors) = (vec![], vec![]);
     let max_hours = cfg_i64(cfg, "max_lookback_hours", 48);
     let floor = now - Duration::hours(max_hours);
@@ -272,8 +419,16 @@ pub fn sync_with(
             }
         }
     };
+    let mut listed_roots = HashSet::new();
     let mut ingest = |data: &Value, tag: &str, name: &str, kind: &str| {
-        for msg in normalize(data, tag, name, kind, self_id) { messages.entry(s(&msg["id"])).or_insert(msg); }
+        if tag.starts_with("watch:") || tag.starts_with("todo_followup:") {
+            for host in data["messages"].as_array().into_iter().flatten() {
+                if !incomplete_thread(host) {
+                    listed_roots.insert(s(&host["message_id"]));
+                }
+            }
+        }
+        for msg in normalize(data, tag, name, kind, self_id) { insert_message(&mut messages, msg); }
     };
 
     if cfg_bool(cfg, "collect_recent_messages", true) {
@@ -291,14 +446,31 @@ pub fn sync_with(
         if let Some((data, _)) = fetch_paged(&tag, &chat_args(id, &start), chat_timeout, &chat_page_limit, older, false, &mut window_incomplete) { ingest(&data, &tag, "", ""); }
     }
     let mut completed_tracked = 0usize;
+    let mut late = LateReplies::default();
     if cfg_bool(cfg, "follow_open_todo_chats", true) {
         let watch_set: HashSet<String> = watch_ids.into_iter().collect();
-        for (id, info) in discover(root, &col.domain, &out, &watch_set, cfg_i64(cfg, "max_followup_chats", 10).max(0) as usize, cfg_i64(cfg, "followup_completed_days", 7).max(0))? {
-            let cs = if !previous_follow.contains(&id) { info.earliest.map(|t| since.min((t - Duration::minutes(1)).max(floor))).unwrap_or(since) } else { since };
+        let chats = discover(root, &col.domain, &out, &watch_set, cfg_i64(cfg, "max_followup_chats", 10).max(0) as usize, cfg_i64(cfg, "followup_completed_days", 7).max(0))?;
+        for (id, info) in &chats {
+            if watch_set.contains(id) { continue; }
+            let cs = if !previous_follow.contains(id) { info.earliest.map(|t| since.min((t - Duration::minutes(1)).max(floor))).unwrap_or(since) } else { since };
             let tag = format!("todo_followup:{id}");
-            if let Some((data, more)) = fetch_paged(&tag, &chat_args(&id, &iso(cs)), chat_timeout, &chat_page_limit, older, true, &mut window_incomplete) {
-                if !more { tracked.push(id); if !info.has_open { completed_tracked += 1; } }
+            if let Some((data, more)) = fetch_paged(&tag, &chat_args(id, &iso(cs)), chat_timeout, &chat_page_limit, older, true, &mut window_incomplete) {
+                if !more { tracked.push(id.clone()); if info.open_sources.is_empty() { completed_tracked += 1; } }
                 ingest(&data, &tag, &info.name, &info.kind);
+            }
+        }
+
+        let paging = runtime::strings(&["--page-size", &page_size, "--page-all", "--page-limit", &chat_page_limit]);
+        let until = deadline(THREADS_BUDGET);
+        late = late_replies(&chats, &watch_set, &listed_roots, self_id, &paging, |mut args| {
+            args.extend(runtime::strings(&["--no-reactions", "--format", "json"]));
+            before(until, chat_timeout, |secs| call(&profile, &args, secs))
+        });
+        // Replies in a thread do not say what they answer, and the listing above linked them to the thread's first
+        // message. Link each to the latest open question before it.
+        for row in late.rows.values().flatten() {
+            if time(&row["create_time"]).is_some_and(|t| (floor..=now).contains(&t)) {
+                messages.entry(s(&row["id"])).and_modify(|prev| prev["reply_to"] = row["reply_to"].clone()).or_insert_with(|| row.clone());
             }
         }
     }
@@ -338,6 +510,20 @@ pub fn sync_with(
         }
     }
 
+    // Both lookups are repeated until they work and say nothing about flags or tasks, so a failure is no more than a
+    // warning: `incomplete` would keep the catch-up from noticing finished tasks.
+    let reasons: IndexSet<&String> = late.failed.iter().map(|(_, e)| e).collect();
+    warnings.extend(reasons.into_iter().map(|e| format!("todo_threads: {e}")));
+    let until = deadline(HISTORY_BUDGET);
+    if let Some(me) = self_id.filter(|s| !s.is_empty()) && until > Instant::now() + Wait::from_secs(5) {
+        let scan = history::Scan { root, col, me, now, healthy: errors.is_empty(), threads: &late.rows, live: &messages };
+        if let Err(e) = scan.step(|mut args| {
+            args.extend(runtime::strings(&["--no-reactions", "--format", "json"]));
+            before(until, chat_timeout, |secs| call(&profile, &args, secs))
+        }) {
+            warnings.push(format!("todo_reply_backfill: {e}"));
+        }
+    }
     let mut messages: Vec<_> = messages.into_values().collect();
     let mut peers = cached_p2p_peers(root);
     let mut peers_dirty = false;
@@ -422,6 +608,70 @@ mod tests {
         assert_eq!(s(&jsonl[0]["direction"]), "out");
         sync_with(root.path(), &c, &mut json!({}), &Value::Null, &fetch, None).unwrap();
         assert!(dirs(&latest).iter().all(|(_, _, d)| d == "in"), "unknown self must default to inbound");
+    }
+
+    #[test]
+    fn late_thread_replies_are_scoped_to_open_sources_and_deduplicated() {
+        let root = util::test_root();
+        let r = root.path();
+        let c = col(json!({"enabled":true,"profile":"p","collect_flags":false,"watch_chat_ids":["oc_watched"],"max_followup_chats":1}));
+        util::atomic_write(&r.join("todos/personal.md"), b"- [ ] One `om_a`\n- [ ] Two `om_b`\n- [x] Done `om_c`\n").unwrap();
+        let now = Local::now().fixed_offset();
+        let old = (now - Duration::days(5)).to_rfc3339();
+        let recent = (now - Duration::minutes(1)).to_rfc3339();
+        let dir = r.join("inbox/personal/feishu");
+        util::append_jsonl(&dir.join("2026-01-01.jsonl"), &[
+            json!({"id":"om_a","chat_id":"oc_one","chat_name":"One","chat_type":"group","create_time":old}),
+            json!({"id":"om_b","chat_id":"oc_watched","chat_name":"Two","chat_type":"group","create_time":old}),
+            json!({"id":"om_c","chat_id":"oc_one","chat_type":"group","create_time":old}),
+        ]).unwrap();
+        let answer = json!({"message_id":"om_answer","sender":{"id":"ou_me"},"content":"已办结","create_time":recent});
+        let fetch = |_: &str, args: &[String], _: u64| Ok(match args[1].as_str() {
+            "+messages-mget" => {
+                assert_eq!(args[3], "om_a,om_b");
+                json!({"messages":[
+                    {"message_id":"om_a","thread_id":"omt_a","thread_has_more":true,"thread_replies":[{"message_id":"om_expired","create_time":old}]},
+                    {"message_id":"om_b","thread_replies":[{"message_id":"om_ok","create_time":recent,"content":"已解决"}]},
+                    {"message_id":"om_c","thread_replies":[{"message_id":"om_ignore","create_time":recent}]}
+                ]})
+            }
+            "+threads-messages-list" => {
+                assert_eq!(args[3], "omt_a");
+                assert!(args.contains(&"desc".into()));
+                json!({"messages":[answer,answer]})
+            }
+            _ => json!({"messages":[]}),
+        });
+        let mut seen = json!({});
+        let run = |seen: &mut Value| sync_with(r, &c, seen, &json!(recent), &fetch, Some("ou_me")).unwrap();
+        assert_eq!(run(&mut seen)["new_count"], 2);
+        let latest = util::read_json(&dir.join("latest.json"));
+        let rows = &latest["new_messages"];
+        assert_eq!((&rows[0]["id"], &rows[0]["reply_to"], &rows[0]["direction"]), (&json!("om_answer"), &json!("om_a"), &json!("out")));
+        assert_eq!((&rows[1]["id"], &rows[1]["source_tag"]), (&json!("om_ok"), &json!("watch:oc_watched")));
+        assert_eq!(run(&mut seen)["new_count"], 0);
+    }
+
+    #[test]
+    fn unknown_ids_leave_the_batch_and_other_errors_are_reported() {
+        let mut asked = vec![];
+        let mut fetch = |args: Vec<String>| {
+            asked.push(args[3].clone());
+            if args[3].contains("om_x") { Err("Not a valid id, example om_a. Invalid ids: [om_x, om_y] . See docs".into()) } else { Ok(json!({"messages":[{"message_id":"om_a"}]})) }
+        };
+        assert_eq!(fetch_by_id(vec!["om_x", "om_a", "om_y"], &mut fetch).unwrap().len(), 1);
+        assert_eq!(asked, ["om_x,om_a,om_y", "om_a"]);
+        assert!(fetch_by_id(vec!["om_x"], &mut |_| Err("Invalid ids: [om_x]".into())).unwrap().is_empty());
+        assert_eq!(fetch_by_id(vec!["om_a"], &mut |_| Err("timeout reading om_a".into())).unwrap_err(), "timeout reading om_a");
+    }
+
+    #[test]
+    fn reply_lookups_stop_at_their_deadline() {
+        let now = Instant::now();
+        assert!(before(now, 45, |_| panic!("no time left")).is_err());
+        for (left, cap, exp) in [(30, 45, 29..=30), (30, 5, 5..=5)] {
+            before(now + Wait::from_secs(left), cap, |secs| { assert!(exp.contains(&secs), "{secs}"); Ok(Value::Null) }).unwrap();
+        }
     }
 
     #[test]

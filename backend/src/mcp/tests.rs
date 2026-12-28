@@ -508,6 +508,23 @@ fn get_inbox_unreviewed_ledger_and_tagged_journal() {
 }
 
 #[test]
+fn feishu_reviewed_reply_is_served_once_more_with_its_open_parent() {
+    use crate::triage_ledger as tl;
+    let root = root_work_personal();
+    let r = root.path();
+    wjson(r, "config/sources.json", json!({"version":2,"connections":[{"id":"fs","kind":"feishu","workspace":"work","enabled":true,"config":{"profile":"p"}}]}));
+    wjson(r, "inbox/work/feishu/latest.json", json!({"window_messages":[{"id":"om_answer","direction":"out","reply_to":"om_ask","content":"周五上线"}]}));
+    tl::commit_direct(r, "before", "work", &["om_answer".into()]).unwrap();
+    let mut api = Api::new(r);
+    api.todos.add("work", "active", "P1", "确认日期", &json!({"children":["来源：`om_ask`"]})).unwrap();
+    api.mcp_actor.triage_event = "linked".into();
+    let args = json!({"domain":"work","only_unreviewed":true});
+    assert_eq!(call(&mut api, "zeno_get_inbox", args.clone())["collectors"]["feishu"]["messages"][0]["id"], "om_answer");
+    tl::commit_served(r, "linked").unwrap();
+    assert_eq!(call(&mut api, "zeno_get_inbox", args)["collectors"]["feishu"]["messages"], json!([]));
+}
+
+#[test]
 fn inbox_serves_extra_connections_without_clobbering_the_primary() {
     let root = root_work_only();
     let r = root.path();
