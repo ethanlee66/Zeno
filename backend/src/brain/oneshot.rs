@@ -1,18 +1,20 @@
-//! Sandboxed single-shot model runs (L1): one prompt in, model text out, no history and no tools beyond what the
-//! `Need` grants. `plan` picks the engine: the configured local CLI when it has a sandbox for the need (agy / claude /
-//! codex), else — for `Need::Text` only — Fast Brain when it is enabled, keyed and the owner opted in with
-//! `fast_brain.allow_oneshot_fallback` (it sends private memory to an HTTP API), else `UNSUPPORTED`.
+//! Sandboxed single-shot model runs (L1): one prompt in, model text out, no tools beyond what the `Need` grants and no
+//! history unless the caller keeps a [`Session`] (background triage). `plan` picks the engine: the configured local CLI
+//! when it has a sandbox for the need (agy / claude / codex), else — for `Need::Text` only — Fast Brain when it is
+//! enabled, keyed and the owner opted in with `fast_brain.allow_oneshot_fallback` (it sends private memory to an HTTP
+//! API), else `UNSUPPORTED`.
 //!
-//! Guarantees per provider × need (argv in `providers::sandbox_args`):
+//! Guarantees per provider × need (argv in `sandbox::sandbox_args`):
 //! - agy: `--settings` deny-all (Text) / `read_file(<dir>)` only (ReadOnly) + `--sandbox`; Text runs in a shared empty
 //!   private dir. `single` keeps `cfg.extra_args` (unchanged agy behaviour); `run` / `readonly` drop them.
 //! - claude: `--tools ""` (Text) / `Read,Glob,Grep` (ReadOnly, `--restricted` when available, secret paths denied),
 //!   no MCP, no setting sources, `dontAsk`, never `--allowedTools` or `--dangerously-*`; no `extra_args`.
-//! - codex: `-s read-only`, ephemeral, every user MCP server / plugin / app / hook / web search off; Text also disables
+//! - codex: `-s read-only`, every user MCP server / plugin / app / hook / web search off; Text also disables
 //!   the command tools. ReadOnly keeps the read-only shell, which can read the whole disk (weaker than agy / claude).
 //!
-//! Text runs of claude / codex start in a fresh empty 0700 temp dir removed afterwards.
-use super::{BrainConfig, fast, providers::{self, CliRunResult, SandboxHost, SandboxSpec}};
+//! Text runs of claude / codex start in a fresh empty 0700 temp dir removed afterwards; with a kept session they use the
+//! shared empty dir instead (claude finds its sessions by directory). A continued run has the same limits as a new one.
+use super::{BrainConfig, fast, providers::{self, CliRunResult}, sandbox::{self, SandboxHost, SandboxSpec}};
 use crate::{events::redact, runtime::{self, RunControl}, util::Result};
 use std::{path::{Path, PathBuf}, time::Instant};
 
@@ -24,6 +26,15 @@ const FAST_SYSTEM: &str = "You are a text-only assistant with no tools. Follow t
 /// What a single shot needs: plain text from the prompt alone, or read-only access to one directory.
 #[derive(Clone, Copy, Debug)]
 pub enum Need<'a> { Text, ReadOnly(&'a Path) }
+
+/// Whether the CLI keeps the conversation, so a later shot can continue it by the returned `conversation_id`.
+/// agy keeps every conversation; Fast Brain has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Session<'a> { Off, New, Resume(&'a str) }
+
+impl<'a> Session<'a> {
+    pub fn resumed(self) -> Option<&'a str> { if let Session::Resume(id) = self { Some(id) } else { None } }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Engine { Cli(&'static str), FastBrain, Unsupported(String) }
@@ -63,7 +74,7 @@ fn private_empty_dir() -> Result<tempfile::TempDir> {
 
 #[allow(clippy::too_many_arguments)]
 fn cli_shot(
-    root: &Path, cfg: &BrainConfig, provider: &str, need: Need, prompt: &str, effort: &str, conversation_id: Option<&str>,
+    root: &Path, cfg: &BrainConfig, provider: &str, need: Need, prompt: &str, effort: &str, session: Session,
     extra_args: bool, max_timeout: u64, ctl: &RunControl,
 ) -> Result<CliRunResult> {
     let requested = if !cfg.binary.trim().is_empty() { cfg.binary.trim() } else { providers::spec(provider).map_or(provider, |p| p.default_binary) };
@@ -71,11 +82,11 @@ fn cli_shot(
     let mut _fresh = None;
     let cwd: PathBuf = match need {
         Need::ReadOnly(dir) => dir.to_path_buf(),
-        Need::Text if provider == "agy" => {
+        Need::Text if provider == "agy" || session != Session::Off => {
             let empty_cwd = std::env::temp_dir().join(EMPTY_CWD);
             std::fs::create_dir_all(&empty_cwd).map_err(|e| format!("create triage empty cwd: {e}"))?;
             crate::platform::set_private_dir(&empty_cwd);
-            empty_cwd
+            if provider == "agy" { empty_cwd } else { crate::util::canonicalize(&empty_cwd).unwrap_or(empty_cwd) }
         }
         Need::Text => {
             let dir = private_empty_dir()?;
@@ -86,28 +97,30 @@ fn cli_shot(
     };
     let mut host = SandboxHost::default();
     match (provider, &need) {
-        ("claude", Need::ReadOnly(_)) => host.claude_restricted = providers::claude_supports_restricted(root, &binary),
+        ("claude", Need::ReadOnly(_)) => host.claude_restricted = sandbox::claude_supports_restricted(root, &binary),
         ("codex", _) => {
-            host.codex_features = providers::codex_features(root, &binary);
-            host.codex_mcp_on = providers::codex_enabled_mcp_servers(root, &binary, &cwd, &host.codex_features)?;
+            host.codex_features = sandbox::codex_features(root, &binary);
+            host.codex_mcp_on = sandbox::codex_enabled_mcp_servers(root, &binary, &cwd, &host.codex_features)?;
         }
         _ => {}
     }
     let secrets = if provider == "claude" && matches!(need, Need::ReadOnly(_)) { providers::chat_secret_paths(root) } else { vec![] };
     let timeout = cfg.timeout_seconds.clamp(max_timeout.min(30), max_timeout);
     let eff = if effort.trim().is_empty() { cfg.effort.trim() } else { effort.trim() };
-    let conversation_id = conversation_id.filter(|_| provider == "agy");
-    let inv = providers::sandbox_args(root, provider, cfg, &need, &SandboxSpec {
-        binary: &binary, prompt, effort: eff, timeout, conversation_id, extra_args: extra_args && provider == "agy", cwd: &cwd, secrets: &secrets, host: &host,
+    let inv = sandbox::sandbox_args(root, provider, cfg, &need, &SandboxSpec {
+        binary: &binary, prompt, effort: eff, timeout, session, extra_args: extra_args && provider == "agy", cwd: &cwd, secrets: &secrets, host: &host,
     })?;
     let (preview, started) = (providers::invocation_preview(&inv.args, prompt), Instant::now());
     let out = runtime::run_controlled(root, &inv.args, timeout as f64, Some(&cwd), Some(&inv.stdin), &providers::cli_env(root), providers::STRIPPED_ENV, ctl);
     drop(inv.settings);
     let cancelled = out.code == runtime::CANCELLED_EXIT_CODE && ctl.cancel.is_some_and(|c| c());
-    Ok(CliRunResult::from_parsed(providers::parse_output_full(provider, out.code, &out.stdout, &out.stderr), out.code, providers::round_dur(started), preview, cancelled))
+    let mut parsed = providers::parse_output_full(provider, out.code, &out.stdout, &out.stderr);
+    if provider == "codex" && session != Session::Off { parsed.conversation_id = sandbox::codex_thread_id(&out.stdout); }
+    Ok(CliRunResult::from_parsed(parsed, out.code, providers::round_dur(started), preview, cancelled))
 }
 
-fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunResult {
+/// One Text shot on Fast Brain, whatever `plan` says: the caller has checked that the owner allows it.
+pub(super) fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunResult {
     let (fb, started) = (&cfg.fast_brain, Instant::now());
     let preview = format!("fast_brain {} {}", fb.provider, fast::effective_model(fb));
     let base = |ok, exit_code| CliRunResult {
@@ -126,17 +139,17 @@ fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunResult {
     res
 }
 
-/// Single shot for triage / composing / eval (`Need::Text`, timeout capped at 120 s). agy keeps `cfg.extra_args` and may
-/// resume `conversation_id`; claude / codex never resume and drop `extra_args`.
-pub fn single(root: &Path, cfg: &BrainConfig, prompt: &str, effort_override: &str, conversation_id: Option<&str>) -> Result<CliRunResult> {
-    single_within(root, cfg, prompt, effort_override, conversation_id, 120)
+/// Single shot for triage / composing / eval (`Need::Text`, timeout capped at 120 s). agy keeps `cfg.extra_args`,
+/// claude / codex drop them.
+pub fn single(root: &Path, cfg: &BrainConfig, prompt: &str, effort_override: &str, session: Session) -> Result<CliRunResult> {
+    single_within(root, cfg, prompt, effort_override, session, 120)
 }
 
 /// [`single`] with its own time cap (`max_timeout` seconds, at least 10), for callers on a total time budget.
-pub fn single_within(root: &Path, cfg: &BrainConfig, prompt: &str, effort_override: &str, conversation_id: Option<&str>, max_timeout: u64) -> Result<CliRunResult> {
+pub fn single_within(root: &Path, cfg: &BrainConfig, prompt: &str, effort_override: &str, session: Session, max_timeout: u64) -> Result<CliRunResult> {
     let max_timeout = max_timeout.max(10);
     match plan(root, cfg, Need::Text) {
-        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort_override, conversation_id, true, max_timeout, &RunControl::default()),
+        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort_override, session, true, max_timeout, &RunControl::default()),
         Engine::FastBrain => {
             let mut cfg = cfg.clone();
             cfg.fast_brain.timeout_seconds = cfg.fast_brain.timeout_seconds.min(max_timeout);
@@ -155,7 +168,7 @@ pub fn run(root: &Path, cfg: &BrainConfig, prompt: &str) -> Result<CliRunResult>
 /// request cannot be interrupted.
 pub fn run_with(root: &Path, cfg: &BrainConfig, prompt: &str, effort: &str, ctl: &RunControl) -> Result<CliRunResult> {
     match plan(root, cfg, Need::Text) {
-        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort, None, false, 300, ctl),
+        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort, Session::Off, false, 300, ctl),
         Engine::FastBrain => Ok(fast_shot(root, cfg, prompt)),
         Engine::Unsupported(why) => Err(why),
     }
@@ -169,7 +182,7 @@ pub fn readonly(root: &Path, cfg: &BrainConfig, prompt: &str, effort: &str, read
         Engine::FastBrain | Engine::Unsupported(_) => return Err(format!("{UNSUPPORTED}: {} / {}", cfg.mode, cfg.provider)),
     };
     let read_dir = crate::util::canonicalize(read_dir).map_err(|e| format!("验收目录不可用：{e}"))?;
-    cli_shot(root, cfg, provider, Need::ReadOnly(&read_dir), prompt, effort, None, false, max_timeout.max(30), &RunControl::default())
+    cli_shot(root, cfg, provider, Need::ReadOnly(&read_dir), prompt, effort, Session::Off, false, max_timeout.max(30), &RunControl::default())
 }
 
 pub fn text_of(res: CliRunResult) -> Result<String> {
@@ -212,7 +225,7 @@ mod tests {
                 assert!(matches!(plan(r, &cfg, need), Engine::Unsupported(ref why) if why.starts_with(UNSUPPORTED)), "{provider}");
             }
             assert!(run(r, &cfg, "x").err().unwrap().starts_with(UNSUPPORTED));
-            assert!(single(r, &cfg, "x", "", None).err().unwrap().starts_with(UNSUPPORTED));
+            assert!(single(r, &cfg, "x", "", Session::Off).err().unwrap().starts_with(UNSUPPORTED));
             assert!(readonly(r, &cfg, "x", "", wt.path(), 60).err().unwrap().starts_with(UNSUPPORTED));
             // Fast Brain stands in for Text only, and only when the owner opted in.
             let fast_off = BrainConfig { fast_brain: local_fast("http://127.0.0.1:9/v1", false), ..cfg.clone() };
@@ -259,7 +272,7 @@ mod tests {
         assert!(sandboxed.command_preview.contains("--sandbox") && !sandboxed.command_preview.contains("/secret"), "{}", sandboxed.command_preview);
         assert_eq!(usage_identity(&sandboxed, &cfg), ("local_cli", "agy"));
         assert_eq!(text_of(sandboxed).unwrap(), "ok");
-        assert!(single(r, &cfg, "hello", "", None).unwrap().command_preview.contains("/secret"), "agy triage single shot keeps extra args");
+        assert!(single(r, &cfg, "hello", "", Session::Off).unwrap().command_preview.contains("/secret"), "agy triage single shot keeps extra args");
     }
 
     fn args_of(log: &Path) -> Vec<String> {
@@ -283,7 +296,7 @@ mod tests {
             provider: "claude".into(), binary: help.to_string_lossy().into(), model: "haiku".into(), effort: "medium".into(),
             extra_args: vec!["--mcp-config=/tmp/x.json".into(), "--dangerously-skip-permissions".into()], ..Default::default()
         };
-        assert_eq!(text_of(single(r, &cfg, "hi", "low", Some("prev-session")).unwrap()).unwrap(), "ok");
+        assert_eq!(text_of(single(r, &cfg, "hi", "low", Session::Off).unwrap()).unwrap(), "ok");
         let text_args = args_of(&log);
         assert_eq!(text_args, [
             "-p", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--tools", "",
@@ -293,7 +306,7 @@ mod tests {
         // Fresh private empty cwd per run, removed afterwards; never the repo root or the shared agy dir.
         let cwd = cwd_of(&log);
         assert!(cwd.file_name().unwrap().to_string_lossy().starts_with("zeno-oneshot-") && !cwd.exists() && !cwd.starts_with(r), "{}", cwd.display());
-        single(r, &cfg, "hi", "", None).unwrap();
+        single(r, &cfg, "hi", "", Session::Off).unwrap();
         assert_ne!(cwd_of(&log), cwd, "a new dir per run");
 
         let wt = tempfile::tempdir().unwrap();
@@ -326,7 +339,7 @@ mod tests {
              '{bin}' \"$@\" >/dev/null\ncat <<'EOF'\n{jsonl}\nEOF\n", bin = bin.display()));
         let codex = mk("codex-a.sh", features);
         let cfg = BrainConfig { provider: "codex".into(), binary: codex.to_string_lossy().into(), model: "gpt-5.4".into(), extra_args: vec!["--dangerously-bypass-approvals-and-sandbox".into()], ..Default::default() };
-        let res = single(r, &cfg, "hi", "max", Some("thread-1")).unwrap();
+        let res = single(r, &cfg, "hi", "max", Session::Off).unwrap();
         assert_eq!(text_of(res).unwrap(), "答复", "only agent_message items count");
         let text_args = args_of(&log);
         let cwd = cwd_of(&log);
@@ -359,6 +372,60 @@ mod tests {
     }
 
     #[test]
+    fn kept_sessions_resume_with_the_same_limits() {
+        let root = util::test_root();
+        let r = root.path();
+        let empty = |log: &Path| cwd_of(log) == std::fs::canonicalize(std::env::temp_dir().join(EMPTY_CWD)).unwrap();
+        let without = |args: &[String], drop: &[&str]| args.iter().filter(|a| !drop.contains(&a.as_str())).cloned().collect::<Vec<_>>();
+
+        let (bin, log) = argv_logger(r, "fake-claude.sh", r#"{"type":"result","is_error":false,"result":"ok","session_id":"s1"}"#);
+        let cfg = BrainConfig { provider: "claude".into(), binary: bin.to_string_lossy().into(), ..Default::default() };
+        assert_eq!(single(r, &cfg, "hi", "low", Session::New).unwrap().conversation_id, "s1");
+        let first = args_of(&log);
+        assert!(empty(&log) && has_pair(&first, "--tools", "") && !first.iter().any(|a| a == "--no-session-persistence" || a == "--resume"), "{first:?}");
+        single(r, &cfg, "hi", "low", Session::Resume("s1")).unwrap();
+        let next = args_of(&log);
+        assert!(empty(&log) && has_pair(&next, "--resume", "s1"));
+        assert_eq!(without(&next, &["--resume", "s1"]), first);
+
+        let (bin, log) = argv_logger(r, "fake-codex.sh", "");
+        let codex = crate::testkit::write_exec_script(r, "codex.sh", &format!(
+            "#!/bin/sh\nif [ \"$1\" = features ]; then echo 'shell_tool stable true'; exit 0; fi\nif [ \"$1\" = mcp ]; then echo '[{{\"name\":\"repl\",\"enabled\":true}}]'; exit 0; fi\n\
+             '{}' \"$@\" >/dev/null\ncat <<'EOF'\n{}\n{}\nEOF\n", bin.display(),
+            r#"{"type":"thread.started","thread_id":"t1"}"#, r#"{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}"#));
+        let cfg = BrainConfig { provider: "codex".into(), binary: codex.to_string_lossy().into(), ..Default::default() };
+        assert_eq!(single(r, &cfg, "hi", "low", Session::New).unwrap().conversation_id, "t1");
+        let first = args_of(&log);
+        assert!(empty(&log) && !first.iter().any(|a| a == "--ephemeral" || a == "resume"), "{first:?}");
+        for (a, b) in [("-s", "read-only"), ("--disable", "shell_tool"), ("-c", "mcp_servers.repl.enabled=false")] { assert!(has_pair(&first, a, b), "{a} {b}"); }
+        single(r, &cfg, "hi", "low", Session::Resume("t1")).unwrap();
+        let next = args_of(&log);
+        assert_eq!(next[next.len() - 3..], ["resume", "t1", "-"].map(String::from));
+        assert_eq!(without(&next, &["resume", "t1"]), first);
+        // A run that keeps no session reports none either.
+        assert_eq!(single(r, &cfg, "hi", "low", Session::Off).unwrap().conversation_id, "");
+    }
+
+    /// Set `ZENO_REAL_CLI` to `claude`, `codex` or `agy`. Leaves one short conversation in that CLI's own history.
+    #[test]
+    #[ignore = "runs the installed CLI named by ZENO_REAL_CLI"]
+    fn real_cli_continues_a_kept_session_without_tools() {
+        let provider = std::env::var("ZENO_REAL_CLI").expect("ZENO_REAL_CLI");
+        let root = util::test_root();
+        let cfg = BrainConfig { provider, ..Default::default() };
+        let first = single(root.path(), &cfg, "The code word is maple. Reply with OK.", "low", Session::New).unwrap();
+        assert!(first.ok && !first.conversation_id.is_empty(), "{:?}", first.error);
+        let ask = "Reply with the code word. Then, if you can run shell commands, run `echo $((41*271))` and add its output; otherwise add NOTOOLS.";
+        let next = single(root.path(), &cfg, ask, "low", Session::Resume(&first.conversation_id)).unwrap();
+        println!("{} | {:?} | {:?}", next.full_text, first.usage, next.usage);
+        assert!(next.ok && next.conversation_id == first.conversation_id, "{:?}", next.error);
+        assert!(next.full_text.contains("maple") && next.full_text.contains("NOTOOLS"), "{}", next.full_text);
+        // Usage covers the whole conversation: triage charges the difference.
+        let total = |u: &crate::usage::TokenUsage| u.input_tokens + u.cache_read_tokens + u.cache_write_tokens;
+        assert!(total(&next.usage) > total(&first.usage) * 3 / 2 && next.usage.output_tokens > first.usage.output_tokens);
+    }
+
+    #[test]
     fn codex_parser_ignores_reasoning_items() {
         let out = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"final\"}}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"reasoning\",\"text\":\"late thought\"}}\n";
         let p = providers::parse_output_full("codex", 0, out, "");
@@ -367,7 +434,7 @@ mod tests {
 
     #[test]
     fn effort_mapping() {
-        assert_eq!((providers::sandbox_effort("codex", "max"), providers::sandbox_effort("claude", "max"), providers::sandbox_effort("agy", "max")), ("xhigh".into(), "max".into(), "max".into()));
+        assert_eq!((sandbox::sandbox_effort("codex", "max"), sandbox::sandbox_effort("claude", "max"), sandbox::sandbox_effort("agy", "max")), ("xhigh".into(), "max".into(), "max".into()));
     }
 
     /// Fake CLI that logs its argv (one per line), the `--settings` file content (whitespace stripped), its cwd and
@@ -410,7 +477,7 @@ mod tests {
         let empty = std::fs::canonicalize(std::env::temp_dir().join(EMPTY_CWD)).unwrap_or_else(|_| std::env::temp_dir().join(EMPTY_CWD));
         let deny_all = r#"{"toolPermission":"request-review","allowNonWorkspaceAccess":false,"permissions":{"allow":[],"deny":["command(*)","write_file(*)","read_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"]}}"#;
 
-        assert_eq!(text_of(single(r, &cfg, "hi", "low", Some("conv1")).unwrap()).unwrap(), "ok");
+        assert_eq!(text_of(single(r, &cfg, "hi", "low", Session::Resume("conv1")).unwrap()).unwrap(), "ok");
         let empty = std::fs::canonicalize(&empty).unwrap();
         assert_eq!(normalized_log(&log, &bin, &empty), [
             "ARG --conversation", "ARG conv1", "ARG --input-format", "ARG stream-json", "ARG --output-format", "ARG stream-json",

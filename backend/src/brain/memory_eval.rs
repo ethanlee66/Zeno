@@ -171,7 +171,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<String> {
     let effort = triage::effective_effort(&cfg);
     let label = format!("{} · {effort}", cfg.model);
     run_with(root, opts, &label, &mut |domain, prompt| {
-        let res = oneshot::single(root, &cfg, prompt, &effort, None)?;
+        let res = oneshot::single(root, &cfg, prompt, &effort, oneshot::Session::Off)?;
         let model = if res.resolved_model.is_empty() { cfg.model.clone() } else { res.resolved_model.clone() };
         let (engine, provider) = oneshot::usage_identity(&res, &cfg);
         usage::record(root, UsageRow {

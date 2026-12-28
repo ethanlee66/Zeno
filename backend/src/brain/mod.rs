@@ -4,6 +4,7 @@ pub mod fast;
 pub mod memory_eval;
 pub mod oneshot;
 pub mod providers;
+mod sandbox;
 pub mod scope_paths;
 pub mod triage;
 pub mod webhook;
@@ -353,27 +354,43 @@ pub fn dispatch(
             LocalCliOutcome::Failed => false,
         },
     };
-    if !primary_ok && !dry && cfg.fast_brain.enabled && cfg.fast_brain.fallback_on_deep_failure {
-        let started = Instant::now();
-        match fast::fallback_triage(root, &cfg, domain, source, summary) {
-            Ok((model, fb_summary, fb_usage)) => {
-                let dur = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
-                crate::usage::record(root, crate::usage::UsageRow {
-                    kind: "triage_fallback", domain, session: None, event_id: Some(&event_id), engine: "fast_brain",
-                    provider: &cfg.fast_brain.provider, model: &model, ok: true, duration_seconds: Some(dur), usage: &fb_usage,
-                });
-                append_run(root, &json!({
-                    "at": util::iso_now(), "event_id": event_id, "mode": "fast_brain_fallback",
-                    "provider": cfg.fast_brain.provider, "model": model, "domain": domain, "source": source,
-                    "ok": true, "duration_seconds": dur, "summary": fb_summary, "error": null, "usage": fb_usage,
-                }));
-                let _ = health::update(root, events_cfg, Some(true), None, None, true);
-                return true;
-            }
-            Err(err) => events::log_error(root, &format!("Fast Brain fallback failed: {}", redact(&err, 160))),
+    if primary_ok || dry || !cfg.fast_brain.enabled || !cfg.fast_brain.fallback_on_deep_failure { return primary_ok; }
+    match fast_brain_fallback(root, &cfg, domain, source, summary, &event_id) {
+        Ok(()) => {
+            events::log_warn(root, &format!("Fast Brain fallback succeeded (domain={domain}, source={source})"));
+            let _ = health::update(root, events_cfg, Some(true), None, None, true);
+            true
+        }
+        Err(err) => {
+            events::log_error(root, &format!("Fast Brain fallback failed: {}", redact(&err, 160)));
+            false
         }
     }
-    primary_ok
+}
+
+/// Fast Brain stands in after the main engine failed. An error leaves the messages open for the next run.
+fn fast_brain_fallback(root: &Path, cfg: &BrainConfig, domain: &str, source: &str, summary: &Value, event_id: &str) -> Result<()> {
+    if !fast::has_api_key(root, &cfg.fast_brain) { return Err("fast brain API key not configured".into()); }
+    let started = Instant::now();
+    let out = if triage::is_single_shot(cfg, source, domain) {
+        let Some(_lock) = Lock::wait(&root.join("state/locks/brain-run.lock"), BRAIN_LOCK_WAIT_SECS)? else { return Err("brain busy".into()) };
+        triage::run_fast_brain_triage(root, cfg, domain, source, summary, event_id)?
+    } else {
+        let (model, summary, usage) = fast::fallback_digest(root, cfg, domain, source, summary)?;
+        triage::SingleShotOutcome { ok: true, resolved_model: model, summary, usage, duration_seconds: providers::round_dur(started), ..Default::default() }
+    };
+    if !out.short_circuited {
+        crate::usage::record_with_triage(root, crate::usage::UsageRow {
+            kind: "triage_fallback", domain, session: None, event_id: Some(event_id), engine: "fast_brain",
+            provider: &cfg.fast_brain.provider, model: &out.resolved_model, ok: out.ok, duration_seconds: Some(out.duration_seconds), usage: &out.usage,
+        }, out.triage.as_ref());
+    }
+    append_run(root, &json!({
+        "at": util::iso_now(), "event_id": event_id, "mode": "fast_brain_fallback",
+        "provider": cfg.fast_brain.provider, "model": out.resolved_model, "domain": domain, "source": source,
+        "ok": out.ok, "duration_seconds": out.duration_seconds, "summary": out.summary, "error": out.error, "usage": out.usage,
+    }));
+    if out.ok { Ok(()) } else { Err(out.error.unwrap_or_else(|| "no usable answer".into())) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -683,7 +700,7 @@ mod tests {
     #[test]
     fn failed_local_cli_dispatch_records_fast_brain_fallback_usage() {
         use crate::brain::fast::test_support::{canned_server, sse};
-        let root = util::test_root();
+        let root = root_with_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
         let fake = write_exec_script(root.path(), "failing-cli.sh", "#!/bin/sh\ncat >/dev/null\necho boom >&2\nexit 1\n");
         let (base, srv) = canned_server(vec![(200, sse(&[
             json!({"model": "fb-1", "choices": [{"delta": {"content": "降级要点"}}]}),
@@ -693,7 +710,7 @@ mod tests {
             "mode": "local_cli", "provider": "custom", "custom": {"binary": fake.to_string_lossy(), "args": [], "prompt_via": "stdin"},
             "fast_brain": {"enabled": true, "provider": "openai_compatible", "base_url": format!("{base}/v1"), "model": "fb-1", "fallback_on_deep_failure": true},
         })).unwrap();
-        let ok = dispatch(root.path(), &json!({}), "personal", "manual_console_triage", &json!({"reason": "manual"}), Some("evt-fb"), false);
+        let ok = dispatch(root.path(), &json!({}), "all", "manual_console_triage", &json!({"reason": "manual"}), Some("evt-fb"), false);
         srv.join().unwrap();
         assert!(ok);
         let fb_run = recent_runs(root.path(), 10).into_iter().find(|r| r["mode"] == "fast_brain_fallback").unwrap();
@@ -701,8 +718,46 @@ mod tests {
         let ledger = util::jsonl(&root.path().join(format!("state/usage/{}.jsonl", Local::now().format("%Y-%m-%d"))));
         let row = ledger.iter().find(|r| r["kind"] == "triage_fallback").unwrap();
         assert_eq!((&row["engine"], &row["domain"], &row["event_id"], &row["model"], &row["input_tokens"], &row["output_tokens"]),
-            (&json!("fast_brain"), &json!("personal"), &json!("evt-fb"), &json!("fb-1"), &json!(40), &json!(7)));
+            (&json!("fast_brain"), &json!("all"), &json!("evt-fb"), &json!("fb-1"), &json!(40), &json!(7)));
         assert!(row.get("summary").is_none());
+    }
+
+    #[test]
+    fn fast_brain_stands_in_with_a_real_triage_and_keeps_messages_open_when_it_fails() {
+        use crate::brain::fast::test_support::{canned_server, sse};
+        let root = root_with_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
+        let r = root.path();
+        let fake = write_exec_script(r, "failing-cli.sh", "#!/bin/sh\ncat >/dev/null\necho boom >&2\nexit 1\n");
+        util::atomic_write(&r.join("memory/domains/work.md"), "- 发版前必须走评审 `kind:rule`\n".as_bytes()).unwrap();
+        util::append_jsonl(&r.join(format!("inbox/wechat/processed-{}.jsonl", Local::now().format("%Y-%m-%d"))), &[
+            json!({"id":"wx3:9","domain":"work","chat_name":"研发群","sender":"小张","at_me":true,"timestamp":util::iso_now(),"content":"请确认发布窗口"}),
+        ]).unwrap();
+        // Runs the fallback with one canned answer; returns the result and the request body.
+        let run = |event: &str, answer: &str, memory_allowed: bool| {
+            let (base, srv) = canned_server(vec![(200, sse(&[
+                json!({"model": "fb-1", "choices": [{"delta": {"content": answer}}]}),
+                json!({"choices": [], "usage": {"prompt_tokens": 40, "completion_tokens": 7}}),
+            ]))]);
+            util::write_json(&r.join("config/brain.json"), &json!({
+                "mode": "local_cli", "provider": "custom", "custom": {"binary": fake.to_string_lossy(), "args": [], "prompt_via": "stdin"},
+                "coalesce_window_seconds": 0,
+                "fast_brain": {"enabled": true, "provider": "openai_compatible", "base_url": format!("{base}/v1"), "model": "fb-1",
+                    "fallback_on_deep_failure": true, "allow_oneshot_fallback": memory_allowed},
+            })).unwrap();
+            let ok = dispatch(r, &json!({}), "work", "prescreen_guard", &json!({}), Some(event), false);
+            (ok, srv.join().unwrap().remove(0))
+        };
+        let reviewed = || crate::triage_ledger::reviewed_ids(r, "work").contains("wx3:9");
+
+        let (ok, sent) = run("evt-1", "现在没空", false);
+        assert!(!ok && !reviewed(), "an unusable answer leaves the message open");
+        assert!(sent.contains("请确认发布窗口") && !sent.contains("发版前必须走评审"), "memory needs the owner's consent: {sent}");
+        let (ok, sent) = run("evt-2", r#"{"adds":[{"title":"确认发布窗口","sec":"triage","prio":"P1","msg":1}],"summary":"新增1条"}"#, true);
+        assert!(ok && reviewed() && sent.contains("发版前必须走评审"));
+        assert_eq!(Todos::new(r).list("work", false).unwrap().len(), 1);
+        let ledger = util::jsonl(&r.join(format!("state/usage/{}.jsonl", Local::now().format("%Y-%m-%d"))));
+        let rows: Vec<_> = ledger.iter().filter(|u| u["kind"] == "triage_fallback").map(|u| (&u["ok"], &u["model"], &u["input_tokens"])).collect();
+        assert_eq!(rows, [(&json!(false), &json!("fb-1"), &json!(40)), (&json!(true), &json!("fb-1"), &json!(40))]);
     }
 
     #[test]

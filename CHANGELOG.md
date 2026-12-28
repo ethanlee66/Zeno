@@ -7,10 +7,12 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - **Code changes open in a window of their own**: **Changes** at the top of a to-do or child thread, and **View changes** at the end of the conversation, now open a separate window with the files as a folder tree on the left and the diff on the right, so you can read the code next to the conversation. Filter the files, move through them with `J` / `K`, and open the folder in your editor from there. The window follows the agent while it works, keeps its size and place, and moves on to the next session you open. In a browser it opens as a pop-up.
+- **Claude Code and Codex triage continue one conversation through the day**, as Antigravity already did. Each run sends only what is new instead of all the rules again, which saves most of the uncached input with Codex. The CLI keeps these conversations in its own history folder; `"triage_reuse_session": false` in `config/brain.json` switches this off for every engine.
 
 ### Fixed
 
-- **Background triage picks up memory changes during the day (Antigravity)**: to save tokens, triage of a workspace continues the same conversation through the day, but it got the workspace's memory only at the start. It now also gets the memory that matters for the new messages, each line once, and starts afresh when a rule or preference changes or a line it has seen is edited or removed.
+- **Background triage picks up memory changes during the day**: a continued conversation got the workspace's memory only at the start. It now also gets the memory that matters for the new messages, each line once, and starts afresh when a rule or preference changes or a line it has seen is edited or removed.
+- **Messages are no longer lost when Fast Brain stands in for a failed engine**: Fast Brain wrote only a short summary, yet the messages counted as handled. It now does the same triage as the main engine and adds, updates and closes to-dos; if it fails too, the messages stay open for the next run. It gets your memory only when you also allow private memory to be sent to that API (**one-shot fallback**).
 - **An unusable triage answer no longer counts as "nothing to do"**: when the engine's answer has the wrong form, Zeno asks once more in a fresh conversation if it was continuing one. If that fails too, the run is reported as failed and the messages stay open for the next one.
 - **Usage counts every triage call**: when triage had to ask again, the first call was missing from the usage numbers. The usage records in the data folder now also say how large each triage prompt was and why a conversation was started afresh, never what was in it.
 

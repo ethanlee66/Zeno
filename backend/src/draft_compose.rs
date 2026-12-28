@@ -268,7 +268,7 @@ fn compose_text(root: &Path, job: &Job, cfg: &BrainConfig) -> std::result::Resul
     let (mut prompt, mut budget) = (base.clone(), COMPOSE_TIMEOUT_SECONDS);
     loop {
         let shot = BrainConfig { timeout_seconds: budget, ..cfg.clone() };
-        let res = brain::oneshot::single_within(root, &shot, &prompt, COMPOSE_EFFORT, None, budget)?;
+        let res = brain::oneshot::single_within(root, &shot, &prompt, COMPOSE_EFFORT, brain::oneshot::Session::Off, budget)?;
         record_usage(root, domain, cfg, &res);
         if !res.ok { return Err(Fail::Failed(res.error.unwrap_or_else(|| format!("exit code {}", res.exit_code)))); }
         let text = clean_output(if res.full_text.trim().is_empty() { &res.summary } else { &res.full_text });

@@ -118,7 +118,7 @@ const brain = {
   clear: "Clear",
   fallbackOnFailure: "Fall back to Fast Brain when the main engine fails",
   oneshotFallback: "Use Fast Brain for memory consolidation / evals / reply drafts when the main engine can't run sandboxed one-shots",
-  oneshotFallbackHint: "Sends private memory and chat context to the API above; only applies when the current CLI (e.g. OpenCode / custom) can't run sandboxed one-shots.",
+  oneshotFallbackHint: "Sends private memory and chat context to the API above; only applies when the current CLI (e.g. OpenCode / custom) can't run sandboxed one-shots. Triage that falls back to Fast Brain also gets your memory only when this is on.",
   advancedConn: "Advanced connection settings",
   timeoutSecs: "Timeout (s)",
   backupEnvVar: "Fallback environment variable",

@@ -16,7 +16,7 @@ const BACKEND_MAX_LINES = 1200;
 // Ratchet ceilings for legacy large non-test Rust files (> 1200 lines).
 // Counts may only decrease, never increase. Lower the ceiling in the same PR when shrinking a file.
 const BACKEND_FILE_LINE_RATCHET = {
-  "backend/src/brain/providers.rs": 2453,
+  "backend/src/brain/providers.rs": 2299,
   "backend/src/config_api.rs": 2218,
   "backend/src/domain_merge.rs": 1710,
   "backend/src/memory/files.rs": 1441,

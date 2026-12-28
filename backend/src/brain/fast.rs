@@ -1,7 +1,7 @@
 //! Fast Brain HTTP/SSE LLM client (OpenAI-compatible, Anthropic, Gemini, Ollama) with Keychain secrets.
 use super::{BrainConfig, FastBrainConfig};
 use crate::{
-    domain_map, events::{self, array, message_domain, redact}, overview, runtime,
+    domain_map, events::{array, message_domain, redact}, overview, runtime,
     todos::Todos, usage::{self, TokenUsage, UsageRow}, util::{self, Result, s},
 };
 use serde_json::{Value, json};
@@ -492,10 +492,10 @@ fn fallback_messages(root: &Path, source: &str, domain: &str, summary: &Value, c
     Ok((crate::prompts::text(loc, "fast.fallback.system").into(), user_msg))
 }
 
-pub fn fallback_triage(root: &Path, cfg: &BrainConfig, domain: &str, source: &str, summary: &Value) -> Result<(String, String, TokenUsage)> {
+/// Text digest for the runs without a single shot of their own (every workspace at once, reminders …): it changes no
+/// to-dos. New messages of one workspace go through `triage::run_fast_brain_triage`.
+pub(super) fn fallback_digest(root: &Path, cfg: &BrainConfig, domain: &str, source: &str, summary: &Value) -> Result<(String, String, TokenUsage)> {
     let fb = &cfg.fast_brain;
-    if !fb.enabled || !fb.fallback_on_deep_failure { return Err("fast brain fallback disabled".into()); }
-    if !has_api_key(root, fb) { return Err("fast brain API key not configured".into()); }
     let todos_store = Todos::new(root);
     let reg = todos_store.registry()?;
     let single = reg.resolve(domain);
@@ -513,7 +513,6 @@ pub fn fallback_triage(root: &Path, cfg: &BrainConfig, domain: &str, source: &st
     }
     let (sys, user_msg) = fallback_messages(root, source, domain, summary, &context_blocks)?;
     let res = complete_chat(root, fb, &sys, &[ChatTurnMessage::user(user_msg)], &[])?;
-    events::log_warn(root, &format!("Fast Brain fallback succeeded (domain={domain}, source={source}, model={})", res.model));
     Ok((res.model, redact(&res.text, 240), res.usage))
 }
 

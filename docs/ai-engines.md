@@ -24,13 +24,15 @@ Also editable in **Settings → AI engine**.
 
 ## Sandboxed one-shot
 
-Nightly memory consolidation, memory eval, isolated reply drafts and single-domain one-shot triage run as a **sandboxed one-shot**: no history, no extra tools. The engine is chosen in this order: the configured local CLI (when it supports the job) → Fast Brain (text-only jobs, and only when *one-shot fallback* `allow_oneshot_fallback` is enabled in the Fast Brain settings — off by default because it sends private memory to an HTTP API) → unsupported (memory consolidation then only runs its health check).
+Nightly memory consolidation, memory eval, isolated reply drafts and single-domain one-shot triage run as a **sandboxed one-shot**: no extra tools, and no history except for triage (below). The engine is chosen in this order: the configured local CLI (when it supports the job) → Fast Brain (text-only jobs, and only when *one-shot fallback* `allow_oneshot_fallback` is enabled in the Fast Brain settings — off by default because it sends private memory to an HTTP API) → unsupported (memory consolidation then only runs its health check).
 
 | Capability | Claude Code | Antigravity (agy) | Codex CLI | OpenCode / custom | Fast Brain fallback |
 | --- | --- | --- | --- | --- | --- |
 | Memory consolidation / memory eval / reply drafts | ✅ no tools | ✅ no tools | ✅ command tools disabled | ❌ | ✅ (opt-in) |
-| Single-domain one-shot triage | ✅ (no session reuse) | ✅ (reuses the day's session) | ✅ (no session reuse) | ❌ (full triage run) | ❌ |
+| Single-domain one-shot triage | ✅ (continues the day's session) | ✅ (continues the day's session) | ✅ (continues the day's session) | ❌ (full triage run, new each time) | ✅ after the main engine failed, new each time |
 
+- **Triage sessions**: triage of a workspace continues one conversation through the day, for at most 12 runs, so the rules and earlier messages are read from the provider's cache. Each run adds only the memory lines the conversation has not seen; it starts afresh when a rule or preference changes, a line it has seen is edited or removed, or the engine, model or effort changes. The CLI keeps these conversations in its own history folder, like any other. `"triage_reuse_session": false` in `config/brain.json` makes every run a new conversation that is not kept.
+- **Triage on Fast Brain**: with *Fall back to Fast Brain when the main engine fails* on, a failed triage run is repeated there with the same rules, and adds, updates and closes to-dos. If that fails too, the messages stay open for the next run. Your memory goes along only when *one-shot fallback* is on as well.
 - **Claude Code**: text jobs run with `--tools ""`, no settings sources and no MCP, `dontAsk`, inside an empty private directory created for the run and deleted afterwards. `--allowedTools` and `--dangerously-*` are never used.
 - **Codex**: `-s read-only`, `--ephemeral`; every MCP server from the user config is switched off, as are plugins / apps / hooks / web search. Text jobs also disable `shell_tool` / `unified_exec` (the run is refused if they cannot be disabled). `--ignore-user-config` is not used because it would drop custom model-provider configuration.
 - No separate model reviews finished work (the zero-context reviewer was removed on 2026-12-15; see [coding-loop.md](coding-loop.md)), so `coding_loop.reviewer` is ignored.

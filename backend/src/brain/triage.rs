@@ -1,5 +1,5 @@
 //! Rust-orchestrated single-shot deterministic triage engine.
-use super::{BrainConfig, providers};
+use super::{BrainConfig, fast, oneshot::{self, Session}, providers};
 use crate::{
     events::{self, array, date, message_domain, object}, external_refs::{ExternalTracker, SnapshotItem, collector_doc, snapshot_items}, i18n::{self, Locale},
     memory::TriageMemory, overview, prompts, proposals, signals::Signals, sources::{self, Collector},
@@ -23,16 +23,19 @@ pub fn env_enabled() -> bool {
     )
 }
 
+/// New messages of one workspace, with single shots switched on.
+pub(super) fn is_single_shot(cfg: &BrainConfig, source: &str, domain: &str) -> bool {
+    cfg.single_shot_triage && env_enabled() && triage_ledger::is_triage_source(source) && !domain.trim().is_empty() && domain != "all"
+}
+
 /// Local CLIs with a tool-less single shot (agy / claude / codex, see `oneshot::capable`); never Fast Brain here.
 pub fn should_use(cfg: &BrainConfig, source: &str, domain: &str) -> bool {
-    if !cfg.single_shot_triage || !env_enabled() || cfg.mode != "local_cli" || !super::oneshot::capable(&cfg.provider, &super::oneshot::Need::Text) {
-        return false;
-    }
-    triage_ledger::is_triage_source(source) && !domain.trim().is_empty() && domain != "all"
+    is_single_shot(cfg, source, domain) && cfg.mode == "local_cli" && oneshot::capable(&cfg.provider, &oneshot::Need::Text)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct SessionEntry {
+    #[serde(default)] provider: String,
     conversation_id: String, date: String, model: String, effort: String,
     turns: u32, cumulative_usage: TokenUsage,
     #[serde(default)] last_at: Option<i64>,
@@ -90,7 +93,7 @@ fn mail_content(rec: &Value) -> String {
 }
 
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SingleShotOutcome {
     pub ok: bool, pub exit_code: i32, pub duration_seconds: f64, pub resolved_model: String,
     pub effort: String, pub num_turns: Option<u64>, pub cost_usd: Option<f64>, pub usage: TokenUsage,
@@ -172,8 +175,9 @@ fn load_session(root: &Path, key: &str) -> Option<SessionEntry> {
 }
 
 impl SessionEntry {
-    fn reset_reason(&self, day: &str, model: &str, effort: &str, memory: &TriageMemory) -> Option<&'static str> {
+    fn reset_reason(&self, provider: &str, day: &str, model: &str, effort: &str, memory: &TriageMemory) -> Option<&'static str> {
         if self.conversation_id.trim().is_empty() { return Some("missing_conversation"); }
+        if self.provider != provider { return Some("engine_changed"); }
         if self.date != day { return Some("day_changed"); }
         if self.model != model { return Some("model_changed"); }
         if self.effort != effort { return Some("effort_changed"); }
@@ -425,19 +429,25 @@ fn normalize_ext_refs(v: &Value) -> Vec<String> {
     out
 }
 
-/// A resumed attempt can fall back to a fresh conversation once. Charge each attempt
-/// against its own baseline, but keep only the accepted conversation's cumulative usage.
+/// What answers a triage prompt: the configured local CLI, or Fast Brain standing in for a failed run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Engine { Cli, FastBrain }
+
+/// A resumed attempt can fall back to a fresh conversation once. agy, claude and codex all report the usage of the
+/// whole conversation, so charge each attempt against its own baseline, but keep only the accepted conversation's
+/// cumulative usage. Fast Brain keeps no conversation: resending the history would cost more than a full prompt.
 fn invoke_with_session(
-    root: &Path, cfg: &BrainConfig, session_key: &str, memory: &TriageMemory,
+    root: &Path, cfg: &BrainConfig, engine: Engine, session_key: &str, memory: &TriageMemory,
     build_prompt: impl Fn(bool, &str) -> (String, TriageAttempt),
 ) -> Result<(SingleShotOutcome, Option<TriageActions>)> {
-    let (today, effort, model_key) = (date(), effective_effort(cfg), cfg.model.trim().to_string());
-    let reuse = cfg.triage_reuse_session && cfg.provider == "agy";
+    let (today, effort) = (date(), effective_effort(cfg));
+    let model_key = match engine { Engine::Cli => cfg.model.trim().to_string(), Engine::FastBrain => fast::effective_model(&cfg.fast_brain) };
+    let reuse = cfg.triage_reuse_session && engine == Engine::Cli;
     let mut existing = reuse.then(|| load_session(root, session_key)).flatten();
     let mut stats = TriageStats { reason: if reuse { "new_session" } else { "reuse_disabled" }, ..Default::default() };
     if let Some(entry) = &existing {
         stats.since_last_seconds = entry.last_at.and_then(|t| Local::now().timestamp().checked_sub(t)).filter(|dt| *dt >= 0);
-        if let Some(reason) = entry.reset_reason(&today, &model_key, &effort, memory) {
+        if let Some(reason) = entry.reset_reason(&cfg.provider, &today, &model_key, &effort, memory) {
             stats.reason = reason;
             existing = None;
         } else {
@@ -452,12 +462,21 @@ fn invoke_with_session(
         let block = memory.block(previous.map(|e| &e.sent_memory));
         let (prompt, mut attempt) = build_prompt(previous.is_some(), &block);
         let cid = previous.map(|e| e.conversation_id.as_str());
-        let res = match super::oneshot::single(root, cfg, &prompt, &effort, cid) {
+        let session = match cid {
+            Some(id) => Session::Resume(id),
+            None if reuse => Session::New,
+            None => Session::Off,
+        };
+        let shot = match engine {
+            Engine::Cli => oneshot::single(root, cfg, &prompt, &effort, session),
+            Engine::FastBrain => Ok(oneshot::fast_shot(root, cfg, &prompt)),
+        };
+        let res = match shot {
             Ok(res) => res,
             Err(err) if stats.attempts.is_empty() => return Err(err),
             // Setup failed before the retry could start. Keep the first call's usage.
             Err(err) => return Ok((SingleShotOutcome {
-                ok: false, exit_code: 1, duration_seconds: round_dur(started), resolved_model: cfg.model.clone(),
+                ok: false, exit_code: 1, duration_seconds: round_dur(started), resolved_model: model_key,
                 effort, num_turns: None, cost_usd: usage.cost_usd, usage, summary: String::new(),
                 error: Some(events::redact(&err, 200)), short_circuited: false, triage: Some(stats),
             }, None)),
@@ -485,7 +504,7 @@ fn invoke_with_session(
             let mut sent_memory = existing.map(|e| e.sent_memory).unwrap_or_default();
             TriageMemory::remember(&block, &mut sent_memory);
             save_session(root, session_key, Some(SessionEntry {
-                conversation_id: res.conversation_id.clone(), date: today, model: model_key,
+                provider: cfg.provider.clone(), conversation_id: res.conversation_id.clone(), date: today, model: model_key.clone(),
                 effort: effort.clone(), turns: stats.session_turn, cumulative_usage: res.usage.clone(),
                 last_at: Some(Local::now().timestamp()), memory_version: memory.version(), sent_memory,
             }));
@@ -497,7 +516,7 @@ fn invoke_with_session(
         } else { res.error.clone() };
         let outcome = SingleShotOutcome {
             ok: valid, exit_code: if res.ok && !valid { 1 } else { res.exit_code },
-            duration_seconds: round_dur(started), resolved_model: SingleShotOutcome::model_or(&res, &cfg.model),
+            duration_seconds: round_dur(started), resolved_model: SingleShotOutcome::model_or(&res, &model_key),
             effort, num_turns: if valid { Some(1) } else { res.num_turns }, cost_usd: usage.cost_usd, usage,
             summary: String::new(), error, short_circuited: false, triage: Some(stats),
         };
@@ -507,6 +526,20 @@ fn invoke_with_session(
 
 pub fn run_domain_triage(
     root: &Path, cfg: &BrainConfig, domain: &str, source: &str, summary: &Value, event_id: &str,
+) -> Result<SingleShotOutcome> {
+    triage_with(root, cfg, Engine::Cli, domain, source, summary, event_id)
+}
+
+/// The same triage on Fast Brain, after the main engine failed. Memory goes along only with the owner's consent to
+/// send it to an HTTP API (`allow_oneshot_fallback`).
+pub(super) fn run_fast_brain_triage(
+    root: &Path, cfg: &BrainConfig, domain: &str, source: &str, summary: &Value, event_id: &str,
+) -> Result<SingleShotOutcome> {
+    triage_with(root, cfg, Engine::FastBrain, domain, source, summary, event_id)
+}
+
+fn triage_with(
+    root: &Path, cfg: &BrainConfig, engine: Engine, domain: &str, source: &str, summary: &Value, event_id: &str,
 ) -> Result<SingleShotOutcome> {
     let started = Instant::now();
     let todos_store = Todos::new(root);
@@ -602,8 +635,10 @@ pub fn run_domain_triage(
     }
 
     let session_summaries = proposals::todo_session_summaries(root, &dom_id);
-    let memory = crate::memory::triage_memory(root, &dom_id, &batch.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n"));
-    let (mut outcome, actions) = invoke_with_session(root, cfg, &dom_id, &memory, |resumed, block| {
+    let memory = if engine == Engine::FastBrain && !cfg.fast_brain.allow_oneshot_fallback { TriageMemory::default() } else {
+        crate::memory::triage_memory(root, &dom_id, &batch.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n"))
+    };
+    let (mut outcome, actions) = invoke_with_session(root, cfg, engine, &dom_id, &memory, |resumed, block| {
         build_domain_prompt(root, &dom_id, &dom_spec.label, &open_todos, &all_todos, &session_summaries, &closed_refs, &batch, resumed, &PromptOpts { memory: Some(block), live_hints: true, today: None })
     })?;
     let Some(actions) = actions else { return Ok(outcome) };
@@ -922,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_single_shot_runs_cold_without_session_reuse() {
+    fn claude_triage_continues_the_same_session() {
         for (provider, want) in [("agy", true), ("claude", true), ("codex", true), ("opencode", false), ("custom", false)] {
             let cfg = BrainConfig { provider: provider.into(), ..Default::default() };
             assert_eq!(should_use(&cfg, "prescreen_guard", "work"), want, "{provider}");
@@ -943,11 +978,26 @@ mod tests {
         let out = run_domain_triage(r, &cfg, "work", "prescreen_guard", &json!({}), "evt_c1").unwrap();
         assert!(out.ok, "{:?}", out.error);
         assert_eq!(Todos::new(r).list("work", false).unwrap().len(), 1);
-        assert!(!r.join(SESSIONS_FILE).exists(), "claude sessions are not saved for reuse");
+        assert_eq!(load_session(r, "work").unwrap().conversation_id, "sess_1");
         util::append_jsonl(&wx, &[json!({"id":"wx3:2002","domain":"work","chat_name":"研发群","sender":"赵六","timestamp":now,"content":"@我 再确认下排期","at_me":true})]).unwrap();
-        run_domain_triage(r, &cfg, "work", "prescreen_guard", &json!({}), "evt_c2").unwrap();
+        let out = run_domain_triage(r, &cfg, "work", "prescreen_guard", &json!({}), "evt_c2").unwrap();
+        assert_eq!(out.triage.unwrap().reason, "resumed");
         let args = util::read_text(&args_log).unwrap();
-        assert!(args.contains("--tools\n\n") && !args.contains("--resume") && !args.contains("sess_1") && !args.contains("--mcp-config"), "{args}");
+        let (first, second) = args.split_once("--\n").unwrap();
+        assert!(!first.contains("--resume") && second.contains("--resume\nsess_1\n"), "{args}");
+        for run in [first, second] {
+            assert!(run.contains("--tools\n\n") && !run.contains("--no-session-persistence") && !run.contains("--mcp-config"), "{args}");
+        }
+        // Another engine cannot continue it, and switching reuse off keeps nothing.
+        let memory = TriageMemory::default();
+        let entry = SessionEntry { memory_version: memory.version(), ..load_session(r, "work").unwrap() };
+        assert_eq!(entry.reset_reason("codex", &date(), "", "low", &memory), Some("engine_changed"));
+        assert_eq!(entry.reset_reason("claude", &date(), "", "low", &memory), None);
+        util::atomic_write(&args_log, b"").unwrap();
+        util::append_jsonl(&wx, &[json!({"id":"wx3:2003","domain":"work","chat_name":"研发群","sender":"赵六","timestamp":now,"content":"@我 排期定了吗","at_me":true})]).unwrap();
+        run_domain_triage(r, &BrainConfig { triage_reuse_session: false, ..cfg }, "work", "prescreen_guard", &json!({}), "evt_c3").unwrap();
+        let args = util::read_text(&args_log).unwrap();
+        assert!(args.contains("--no-session-persistence") && !args.contains("--resume"), "{args}");
     }
 
     #[test]
@@ -1047,7 +1097,7 @@ mod tests {
         save_session(r, "work", Some(SessionEntry {
             conversation_id: "stale_conv".into(), date: date(), model: "gemini-4-hydrogen-medium".into(), effort: "low".into(), turns: 1,
             cumulative_usage: TokenUsage { input_tokens: 17000, output_tokens: 50, metered: true, calls: 1, ..Default::default() },
-            memory_version: crate::memory::triage_memory(r, "work", "").version(), ..Default::default()
+            memory_version: crate::memory::triage_memory(r, "work", "").version(), provider: "agy".into(), ..Default::default()
         }));
         util::append_jsonl(&r.join(format!("inbox/wechat/processed-{}.jsonl", date())), &[
             json!({"id":"wx3:2002","domain":"work","chat_name":"客户群","sender":"牛来","timestamp":util::iso_now(),"content":"可以了，刷新后正常了"}),

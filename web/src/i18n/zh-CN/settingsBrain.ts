@@ -117,7 +117,7 @@ const brain = {
   clear: "清除",
   fallbackOnFailure: "主引擎失败时自动降级兜底",
   oneshotFallback: "主引擎无沙箱单发时，用 Fast Brain 跑记忆整理 / 评测 / 回复拟稿",
-  oneshotFallbackHint: "会把私人记忆与聊天上下文发送到上方 API；仅在当前 CLI（如 OpenCode / 自定义）不支持沙箱单发时生效。",
+  oneshotFallbackHint: "会把私人记忆与聊天上下文发送到上方 API；仅在当前 CLI（如 OpenCode / 自定义）不支持沙箱单发时生效。分拣降级到 Fast Brain 时，也只有开启此项才会带上记忆。",
   advancedConn: "高级连接参数",
   timeoutSecs: "超时（秒）",
   backupEnvVar: "备用环境变量名",
