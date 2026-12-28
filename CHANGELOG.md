@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-28
+
 ### Added
 
 - **Zeno follows the macOS system proxy**: leave the proxy in **Settings → General → Network** blank and Zeno uses the system proxy while it can be reached, including its exceptions, as it already did on Windows. Connection tests, GitHub sign-in and status lookups now use the same proxy as everything else. Settings shows which proxy is really in use: an environment variable, your own address or the system proxy. When the proxy is switched on or off, the next Claude turn uses the change right away. Automatic proxy configuration (PAC) is not supported.
