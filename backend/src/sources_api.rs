@@ -62,8 +62,7 @@ fn extract_first_url(text: &str) -> Option<String> {
 
 fn lark_cmd(profile: &str, args: &[&str]) -> Vec<String> {
     let mut cmd = runtime::strings(&["lark-cli"]);
-    let p = profile.trim();
-    if !p.is_empty() && p != "default" { cmd.extend(["--profile".into(), p.into()]); }
+    cmd.extend(feishu::profile_args(profile));
     cmd.extend(args.iter().map(|a| (*a).into()));
     cmd
 }

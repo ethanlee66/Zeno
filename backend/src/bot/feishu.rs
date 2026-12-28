@@ -5,7 +5,7 @@ use super::{BotConfig, BotTransport, cards, domain_allowed, restricted_domain};
 use crate::{
     chat::{self, ChatTicket, MAIN_SESSION_ID},
     events::{self, redact},
-    runtime::{self, ChildGroup}, todos::Todos, tz, util::{self, Lock, Result, s},
+    runtime::{self, ChildGroup}, sync::feishu::profile_args, todos::Todos, tz, util::{self, Lock, Result, s},
 };
 use chrono::{Duration as ChronoDuration, Local};
 use serde::{Deserialize, Serialize};
@@ -26,8 +26,7 @@ impl FeishuTransport {
 
     fn run_lark(&self, args: &[&str], stdin: Option<&str>, timeout_secs: f64) -> Result<Value> {
         let mut cmd = vec!["lark-cli".to_string()];
-        let prof = self.profile.trim();
-        if !prof.is_empty() { cmd.extend(["--profile".into(), prof.into()]); }
+        cmd.extend(profile_args(&self.profile));
         cmd.extend(args.iter().map(|a| (*a).into()));
         let out = runtime::run(&self.root, &cmd, timeout_secs, None, stdin);
         let stdout = out.stdout.trim();
@@ -520,7 +519,10 @@ fn is_bot_consumer_cmdline(cmdline: &str, profile: &str) -> bool {
     let tokens: Vec<&str> = cmdline.split_whitespace().collect();
     tokens.iter().any(|t| t.contains("lark-cli"))
         && tokens.windows(2).any(|w| w == ["event", "consume"])
-        && tokens.windows(2).any(|w| w == ["--profile", profile])
+        && match profile_args(profile).as_slice() {
+            [] => !tokens.contains(&"--profile"),
+            args => tokens.windows(2).any(|w| w == args),
+        }
 }
 
 #[cfg(unix)]
@@ -564,8 +566,7 @@ fn spawn_event_consumer(root: &Path, profile: &str, event_key: &'static str, tx:
     while !stopping(stop) {
         let env_map = runtime::environment(root);
         let mut cmd = crate::platform::command("lark-cli", runtime::env_get(&env_map, "PATH"));
-        if !profile.trim().is_empty() { cmd.args(["--profile", profile.trim()]); }
-        cmd.args(["event", "consume", event_key, "--as", "bot"]).envs(env_map)
+        cmd.args(profile_args(profile)).args(["event", "consume", event_key, "--as", "bot"]).envs(env_map)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         crate::platform::configure_child(&mut cmd);
         let mut child = match cmd.spawn() {
@@ -826,6 +827,8 @@ mod tests {
             ("lark-cli --profile personal_bot im +messages-send", "personal_bot", false),
             ("vim --profile personal_bot event consume", "personal_bot", false),
             ("lark-cli event consume x", "", false),
+            ("lark-cli event consume x --as bot", "default", true),
+            ("lark-cli --profile acme event consume x --as bot", "default", false),
         ] { assert_eq!(is_bot_consumer_cmdline(cmd, prof), want, "{cmd}"); }
         let root = util::test_root();
         util::write_json(&root.path().join(CONSUMERS_FILE), &json!({"profile": "personal_bot", "pids": [std::process::id()]})).unwrap();

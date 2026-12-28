@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- **Feishu live events work with the `default` profile**: event streams and the Feishu bot passed `--profile default` to `lark-cli`, which refuses it when no app has that name ("profile "default" not found"), so new messages arrived only with the next regular sync. They now use the CLI's current profile, as sync and sign-in already did.
 - **A failed update check no longer forgets the new version**: when the computer was offline during a background check, the known update disappeared until the next check. A failed download can be tried again right away.
 - **Messages that @ somebody else no longer become your to-dos**: background triage now knows your names (`triage_prescreen.self_aliases`) and marks messages that mention you unmistakably, so a group message such as "@colleague any news?" is left to that colleague, also when it is a customer's bug report. A name that only starts with yours, or your name in a quoted message, no longer counts as mentioning you, while a mention of you in a Feishu group Zeno follows now does.
 

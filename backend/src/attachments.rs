@@ -623,8 +623,7 @@ fn download_dir(root: &Path) -> std::result::Result<tempfile::TempDir, &'static 
 /// Downloads one resource into a private temp dir (lark-cli writes into its working directory) and reads the file.
 fn download_feishu(root: &Path, run: Runner, profile: &str, message_id: &str, r: &FeishuResource) -> std::result::Result<(String, Vec<u8>), &'static str> {
     let tmp = download_dir(root)?;
-    let mut args: Vec<String> = vec![];
-    if !profile.is_empty() && profile != "default" { args.extend(["--profile".into(), profile.into()]); }
+    let mut args = crate::sync::feishu::profile_args(profile);
     args.extend(crate::runtime::strings(&["im", "+messages-resources-download", "--message-id", message_id, "--file-key", &r.key, "--type", if r.image { "image" } else { "file" }, "--as", "user"]));
     run(&args, tmp.path()).map_err(|_| REASON_NOT_FOUND)?;
     let mut files: Vec<(String, PathBuf)> = fs::read_dir(tmp.path()).into_iter().flatten().flatten()

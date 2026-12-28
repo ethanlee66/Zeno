@@ -60,6 +60,12 @@ impl Stop {
     fn kill(&self) { if let Some(g) = &*self.child() { g.kill_force(); } }
 }
 
+fn consume_args(spec: &Spec) -> Vec<String> {
+    let mut args = crate::sync::feishu::profile_args(&spec.profile);
+    args.extend(runtime::strings(&["event", "consume", &spec.key, "--as", &spec.auth]));
+    args
+}
+
 /// Only stores events; the marked connection makes the next tick sync it and decide about triage.
 fn worker(root: &Path, spec: &Spec, stop: &Stop) {
     let mut backoff = 3;
@@ -68,7 +74,7 @@ fn worker(root: &Path, spec: &Spec, stop: &Stop) {
     while !stop.stopped() {
         let env_map = runtime::environment(root);
         let mut cmd = crate::platform::command("lark-cli", runtime::env_get(&env_map, "PATH"));
-        cmd.args(["--profile", &spec.profile, "event", "consume", &spec.key, "--as", &spec.auth])
+        cmd.args(consume_args(spec))
             .envs(env_map).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         crate::platform::configure_child(&mut cmd);
         let mut child = match cmd.spawn() {
@@ -189,6 +195,10 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!((list[0].connection.as_str(), list[0].profile.as_str(), list[0].key.as_str(), list[0].auth.as_str()), ("corp-feishu", "corp", "im.message.receive_v1", "auto"));
         assert_eq!(list[0].out, r.join("inbox/w/feishu"));
+        assert_eq!(consume_args(&list[0]).join(" "), "--profile corp event consume im.message.receive_v1 --as auto");
+        // `default` = the CLI's current profile; passed by name, the CLI refuses it when no app is called that.
+        let current = Spec { profile: "default".into(), ..list[0].clone() };
+        assert_eq!(consume_args(&current).join(" "), "event consume im.message.receive_v1 --as auto");
         write(sources_doc("work", false, streams));
         assert!(specs(r).unwrap().is_empty(), "a disabled connection has no streams");
         write(sources_doc("work", true, json!([{"event_key": "Bad Key", "enabled": true}])));

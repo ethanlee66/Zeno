@@ -5,11 +5,16 @@ use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
 use std::{collections::{HashMap, HashSet}, fs, path::Path};
 
+/// `--profile` arguments for `lark-cli`. Empty and `default` pass nothing, so the CLI uses its current profile:
+/// `default` is only Zeno's name for that, and an app set up without a name is not called `default` in the CLI.
+pub fn profile_args(profile: &str) -> Vec<String> {
+    match profile.trim() { "" | "default" => vec![], p => vec!["--profile".into(), p.into()] }
+}
+
 /// Run `lark-cli` and return `data`. Success JSON goes to stdout; error JSON (`error.message`) to stderr.
 pub fn call(root: &Path, profile: &str, args: &[String], timeout: u64) -> Result<Value> {
     let mut cmd = runtime::strings(&["lark-cli"]);
-    let p = profile.trim();
-    if !p.is_empty() && p != "default" { cmd.extend(["--profile".into(), p.into()]); }
+    cmd.extend(profile_args(profile));
     cmd.extend_from_slice(args);
     let out = runtime::run(root, &cmd, timeout as f64, None, None);
     for text in [out.stdout.trim(), out.stderr.trim()] {
@@ -105,8 +110,7 @@ fn whoami_open_id(doc: &Value) -> Option<String> {
 
 fn whoami(root: &Path, profile: &str) -> Option<String> {
     let mut cmd = runtime::strings(&["lark-cli"]);
-    let p = profile.trim();
-    if !p.is_empty() && p != "default" { cmd.extend(["--profile".into(), p.into()]); }
+    cmd.extend(profile_args(profile));
     cmd.push("whoami".into());
     let out = runtime::run(root, &cmd, 15.0, None, None);
     serde_json::from_str::<Value>(out.stdout.trim()).ok().as_ref().and_then(whoami_open_id)
