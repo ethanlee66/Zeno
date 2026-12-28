@@ -33,7 +33,7 @@ bash scripts/uninstall_launchd.sh
 ```
 
 - 标签前缀取 `ZENO_LAUNCHD_PREFIX` > `config/runtime.json` 的 `launchd_prefix` > `com.zeno`。
-- 任务的 PATH 为 `runtime.json` 的 `extra_path` + Homebrew / 系统目录；`http_proxy` 仅在可连通时注入给采集子进程。
+- 任务的 PATH 为 `runtime.json` 的 `extra_path` + Homebrew / 系统目录；`http_proxy`（留空或不可达时在 macOS / Windows 上回退到系统代理）仅在可连通时注入给子进程。
 - `prescreen` 每分钟运行一次 `--mode tick`；`inbox/wechat/queue/` 出现新文件时由 `watch` 运行。如果旧版本的 `watch` 任务用的是 `--mode watch`，更新后请重新执行 `install_launchd.sh`。
 - launchd 只安装上述五个任务；提醒、每日整理与夜间记忆整理由桌面端托管。
 - Ask Zeno 的 Fast Brain 对话会从代码目录启动一个 Node worker：先执行一次 `pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker build`（更新代码后重新构建），并确保任务 PATH 上有 Node ≥ 22.19（或用 `ZENO_PI_NODE` 指定 node 可执行文件）。

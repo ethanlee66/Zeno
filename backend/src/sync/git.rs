@@ -71,10 +71,10 @@ pub fn token(root: &Path, cfg: &Value) -> Option<String> {
 
 pub struct Http { client: reqwest::blocking::Client }
 impl Http {
-    pub fn new(cfg: &Value) -> Result<Self> { Self::with_timeout(cfg, 12) }
-    pub fn with_timeout(cfg: &Value, secs: u64) -> Result<Self> {
-        let mut b = reqwest::blocking::Client::builder().timeout(StdDuration::from_secs(secs)).redirect(reqwest::redirect::Policy::none());
-        if cfg["no_proxy"] == true { b = b.no_proxy(); }
+    pub fn new(root: &Path, cfg: &Value) -> Result<Self> { Self::with_timeout(root, cfg, 12) }
+    pub fn with_timeout(root: &Path, cfg: &Value, secs: u64) -> Result<Self> {
+        let b = reqwest::blocking::Client::builder().timeout(StdDuration::from_secs(secs)).redirect(reqwest::redirect::Policy::none());
+        let b = runtime::configure_http_proxy(b, root, cfg["no_proxy"] == true)?;
         Ok(Self { client: b.build().map_err(|e| e.to_string())? })
     }
     pub fn get(&self, url: &str, headers: &[(&str, String)], attempts: usize) -> (u16, Value, String) {
@@ -118,7 +118,7 @@ fn save_missing_repo_api(cs: &CollectorState, local: usize, last_ok: Value) -> R
 
 pub fn gitlab(root: &Path, cfg: &Value, out: &Path) -> Result<Value> {
     if cfg["enabled"] != true { return Ok(json!({"status": "disabled"})); }
-    let (local, client, tok) = (local(root, cfg, out)?, Http::new(cfg)?, token(root, cfg));
+    let (local, client, tok) = (local(root, cfg, out)?, Http::new(root, cfg)?, token(root, cfg));
     gitlab_api(cfg, out, local, tok.as_deref(), &|url, h| client.get(url, h, 2))
 }
 
@@ -270,7 +270,7 @@ pub fn cnb(root: &Path, cfg: &Value, out: &Path, machine_identity: bool) -> Resu
     if cfg["enabled"] != true { return Ok(json!({"status": "disabled"})); }
     let (local, repos, (web, api)) = (local(root, cfg, out)?, repos_from_cfg(cfg), cnb_urls(cfg)?);
     let tok = cnb_token(root, cfg, &web, machine_identity);
-    let client = Http::new(cfg)?;
+    let client = Http::new(root, cfg)?;
     cnb_api(out, local, &repos, &web, &api, tok.as_deref(), &|url, h| client.get(url, h, 3))
 }
 
@@ -340,7 +340,7 @@ pub fn github_api_base(cfg: &Value) -> String {
 
 pub fn github(root: &Path, cfg: &Value, out: &Path, machine_identity: bool) -> Result<Value> {
     if cfg["enabled"] != true { return Ok(json!({"status": "disabled"})); }
-    let (local, repos, api, tok, client) = (local(root, cfg, out)?, repos_from_cfg(cfg), github_api_base(cfg), github_token(root, cfg, machine_identity), Http::new(cfg)?);
+    let (local, repos, api, tok, client) = (local(root, cfg, out)?, repos_from_cfg(cfg), github_api_base(cfg), github_token(root, cfg, machine_identity), Http::new(root, cfg)?);
     github_api(cfg, out, local, &repos, &api, tok.as_deref(), &|url, h| client.get(url, h, 2))
 }
 

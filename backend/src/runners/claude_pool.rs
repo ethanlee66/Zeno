@@ -48,16 +48,19 @@ struct Fingerprint {
     cwd: PathBuf,
     args: Vec<String>,
     env: BTreeMap<String, String>,
+    /// Kept by the process from its start, so a proxy switched on or off needs a new one.
+    proxy: BTreeMap<String, String>,
     mcp_fingerprint: Option<String>,
 }
 
 impl Fingerprint {
-    fn of(req: &ClaudeTurnRequest<'_>) -> Self {
+    fn of(req: &ClaudeTurnRequest<'_>, child_env: &BTreeMap<String, String>) -> Self {
         Self {
             binary: req.binary.clone(),
             cwd: req.cwd.clone(),
             args: strip_ephemeral_flags(&req.args),
             env: req.env.clone(),
+            proxy: runtime::proxy_vars(child_env),
             mcp_fingerprint: req.mcp_fingerprint.clone(),
         }
     }
@@ -78,15 +81,12 @@ struct ClaudeWorker {
 }
 
 impl ClaudeWorker {
-    fn spawn(root: &Path, req: &ClaudeTurnRequest<'_>) -> Result<Arc<Self>, String> {
-        let mut env = runtime::environment(root);
-        env.extend(req.env.clone());
-        runtime::strip_env(&mut env, req.strip_env);
+    fn spawn(req: &ClaudeTurnRequest<'_>, env: BTreeMap<String, String>, fp: Fingerprint) -> Result<Arc<Self>, String> {
         let mut cmd = Command::new(&req.binary);
         cmd.args(req.args.iter().skip(1)).current_dir(&req.cwd).env_clear().envs(env);
         let (io, stdout) = ChildIo::spawn(cmd, "claude")?;
         let worker = Arc::new(Self {
-            fp: Fingerprint::of(req),
+            fp,
             io,
             state: Mutex::new(WorkerState { alive: true, turn_tx: None, last_used: Instant::now(), busy: true }),
             owned_files: req.owned_files.clone(),
@@ -201,12 +201,16 @@ fn start_reaper() {
 
 /// The session's process, marked busy: the one of its last turn if nothing about its start changed, else a new one.
 fn checkout(root: &Path, req: &ClaudeTurnRequest<'_>) -> Result<Arc<ClaudeWorker>, String> {
+    let mut env = runtime::environment(root);
+    env.extend(req.env.clone());
+    runtime::strip_env(&mut env, req.strip_env);
+    let fp = Fingerprint::of(req, &env);
     let old = {
         let mut pool = pool();
         if let Some(worker) = pool.get(&req.session_key) {
             let mut st = worker.state();
             if st.busy { return Err("claude session is busy".into()); }
-            if st.alive && worker.fp == Fingerprint::of(req) {
+            if st.alive && worker.fp == fp {
                 st.busy = true;
                 drop_files(&req.owned_files);
                 return Ok(Arc::clone(worker));
@@ -215,7 +219,7 @@ fn checkout(root: &Path, req: &ClaudeTurnRequest<'_>) -> Result<Arc<ClaudeWorker
         pool.remove(&req.session_key)
     };
     if let Some(old) = old { old.shutdown(); }
-    let worker = ClaudeWorker::spawn(root, req).inspect_err(|_| drop_files(&req.owned_files))?;
+    let worker = ClaudeWorker::spawn(req, env, fp).inspect_err(|_| drop_files(&req.owned_files))?;
     pool().insert(req.session_key.clone(), Arc::clone(&worker));
     start_reaper();
     reap(IDLE_TTL, MAX_WARM_SESSIONS);
@@ -378,6 +382,41 @@ for line in sys.stdin:
         .unwrap();
         assert!(o2.saw_result && o2.stdout.contains("reply-2"));
         assert_eq!(fs::read_to_string(&cnt).unwrap().lines().count(), 1, "same session must reuse warm claude process");
+        shutdown_all();
+    }
+
+    #[test]
+    fn a_changed_proxy_starts_a_new_process() {
+        // A proxy from the environment wins over the setting this test changes.
+        if ["HTTPS_PROXY", "https_proxy"].iter().any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty())) { return; }
+        let _g = test_guard();
+        shutdown_all();
+        let dir = util::test_root();
+        let cnt = dir.path().join("boots.log");
+        let bin = write_mock_claude(dir.path(), &cnt);
+        let boots_after_turn = || {
+            let req = ClaudeTurnRequest {
+                session_key: "managed:proxy".into(),
+                binary: bin.clone(),
+                cwd: dir.path().to_path_buf(),
+                args: vec!["claude".into(), "-p".into()],
+                env: BTreeMap::new(),
+                strip_env: &[],
+                owned_files: vec![],
+                mcp_fingerprint: None,
+                stdin_line: user_message_line("hi"),
+                cancel: None,
+                timeout: Some(Duration::from_secs(10)),
+            };
+            assert!(execute_turn(dir.path(), &req, |_| {}).unwrap().saw_result);
+            fs::read_to_string(&cnt).unwrap().lines().count()
+        };
+        assert_eq!(boots_after_turn(), 1);
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let settings = json!({"http_proxy": format!("http://{}", proxy.local_addr().unwrap())});
+        util::write_json(&dir.path().join("config/runtime.json"), &settings).unwrap();
+        assert_eq!(boots_after_turn(), 2, "the old process still has the old proxy");
+        assert_eq!(boots_after_turn(), 2);
         shutdown_all();
     }
 

@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- **Zeno follows the macOS system proxy**: leave the proxy in **Settings → General → Network** blank and Zeno uses the system proxy while it can be reached, including its exceptions, as it already did on Windows. Connection tests, GitHub sign-in and status lookups now use the same proxy as everything else. Settings shows which proxy is really in use: an environment variable, your own address or the system proxy. When the proxy is switched on or off, the next Claude turn uses the change right away. Automatic proxy configuration (PAC) is not supported.
 - **A window for software updates (desktop)**: when a new version is found, a small window shows what is new and leads you through download and restart. It does not take the keyboard from what you are doing. **Remind later** means a day, also across restarts; a notification is shown only if the window cannot open. **Skip version** also removes the badges until a higher version is out. While an update waits, the sidebar shows it next to Settings. **Settings → General → Data & About** keeps the version, the automatic check and a button that opens the window.
 
 ### Changed

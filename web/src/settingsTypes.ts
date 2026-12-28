@@ -28,7 +28,11 @@ export interface RuntimeSettingsResponse {
   effective: {
     home_offset: string;
     display_offset: string;
+    /** The proxy in use right now; null: direct. */
+    proxy?: { source: "env" | "config" | "system"; url: string; reachable: boolean } | null;
+    /** Whether `config.http_proxy` can be reached; null when it is empty. */
     proxy_reachable: boolean | null;
+    system_proxy?: string | null;
   };
 }
 

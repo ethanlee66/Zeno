@@ -1,7 +1,7 @@
 //! Slack Web API client: GET, read methods only. Slack answers most failures with HTTP 200 and `ok: false`.
-use crate::util::{Result, s};
+use crate::{runtime, util::{Result, s}};
 use serde_json::Value;
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 /// Everything this source may call; any other method is refused before a request is made.
 pub const METHODS: [&str; 7] = ["auth.test", "users.conversations", "conversations.history", "conversations.replies", "users.info", "users.list", "search.messages"];
@@ -26,9 +26,9 @@ pub trait Api {
 pub struct Client { http: reqwest::blocking::Client, base: String, token: String }
 
 impl Client {
-    pub fn new(cfg: &Value, token: &str) -> Result<Self> {
-        let mut b = reqwest::blocking::Client::builder().timeout(Duration::from_secs(12)).redirect(reqwest::redirect::Policy::none());
-        if cfg["no_proxy"] == true { b = b.no_proxy(); }
+    pub fn new(root: &Path, cfg: &Value, token: &str) -> Result<Self> {
+        let b = reqwest::blocking::Client::builder().timeout(Duration::from_secs(12)).redirect(reqwest::redirect::Policy::none());
+        let b = runtime::configure_http_proxy(b, root, cfg["no_proxy"] == true)?;
         let base = s(&cfg["api_base"]).trim().trim_end_matches('/').to_string();
         Ok(Self {
             http: b.build().map_err(|e| e.to_string())?,

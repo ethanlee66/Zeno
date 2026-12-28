@@ -11,6 +11,7 @@ import { getShortcutItems, isMacPlatform, isWindowsPlatform, useSingleKeyShortcu
 import type { ToastFn } from "../../utils/useTodoActions";
 import { Badge, Button, Input, Kbd, Skeleton, Switch } from "../ui";
 import { useDictationOffered } from "../voice/voiceStore";
+import { proxyStatus } from "./proxyStatus";
 import { SettingRow, SettingSection } from "./SettingRow";
 
 const DEFAULT_SHORTCUT = "CommandOrControl+Shift+J";
@@ -200,11 +201,7 @@ export function GeneralNetworkShortcutsTab({
   const activeShortcut = desktopInfo?.shortcut || DEFAULT_SHORTCUT;
   const activeTokens = formatAcceleratorTokens(activeShortcut, isMac);
 
-  const proxyBadge = !saved.http_proxy
-    ? { tone: "neutral" as const, text: tn.proxyUnset }
-    : effective?.proxy_reachable
-      ? { tone: "success" as const, text: tn.proxyReachable }
-      : { tone: "warn" as const, text: tn.proxyUnreachable };
+  const proxy = proxyStatus(saved.http_proxy, effective, tn);
 
   return (
     <div className="space-y-6">
@@ -233,7 +230,7 @@ export function GeneralNetworkShortcutsTab({
                   <div className="text-sm font-medium text-stone-900">{tn.proxyLabel}</div>
                   <p className="text-xs leading-relaxed text-stone-500">{tn.proxyHint}</p>
                 </div>
-                <Badge tone={proxyBadge.tone} className="rounded-full px-2">{proxyBadge.text}</Badge>
+                <Badge tone={proxy.tone} className="rounded-full px-2">{proxy.text}</Badge>
               </div>
               <Input
                 value={draft.http_proxy}
@@ -242,6 +239,7 @@ export function GeneralNetworkShortcutsTab({
                 className="font-mono"
                 aria-label={tn.proxyLabel}
               />
+              {proxy.hint && <p className="text-xs leading-relaxed text-stone-500">{proxy.hint}</p>}
             </div>
 
             {/* Home & Display Timezones */}

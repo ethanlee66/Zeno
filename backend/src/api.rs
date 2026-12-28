@@ -200,7 +200,7 @@ impl Api {
             "/api/sources/wecom/init-start" => crate::sources_api::wecom_init_start(&self.root, body),
             "/api/sources/git/import-credential" => crate::sources_api::git_import_credential(&self.root, body),
             "/api/sources/github/import-gh" => crate::sources_api::github_import_gh(&self.root, body),
-            "/api/sources/github/device-start" => crate::sources_api::github_device_start(body),
+            "/api/sources/github/device-start" => crate::sources_api::github_device_start(&self.root, body),
             "/api/sources/github/device-poll" => crate::sources_api::github_device_poll(&self.root, body),
             "/api/brain" => crate::brain::api::save(&self.root, body),
             "/api/brain/test" => crate::brain::api::test(&self.root, body),

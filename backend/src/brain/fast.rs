@@ -152,19 +152,12 @@ pub fn overlay_llm_config(root: &Path, cfg: &mut BrainConfig) {
 }
 
 fn build_http_client(root: &Path, base_url: &str, timeout_secs: u64) -> Result<reqwest::blocking::Client> {
-    let mut b = reqwest::blocking::Client::builder()
+    let b = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(timeout_secs.clamp(10, 300)))
         .redirect(reqwest::redirect::Policy::none());
-    if is_local_endpoint(base_url) {
-        b = b.no_proxy();
-    } else {
-        let env = runtime::environment(root);
-        if let Some(proxy) = runtime::env_get(&env, "HTTPS_PROXY").or_else(|| env.get("https_proxy").map(String::as_str)) {
-            let excl = runtime::env_get(&env, "NO_PROXY").or_else(|| env.get("no_proxy").map(String::as_str));
-            b = b.proxy(reqwest::Proxy::all(proxy).map_err(|e| e.to_string())?.no_proxy(excl.and_then(reqwest::NoProxy::from_string)));
-        }
-    }
-    b.build().map_err(|e| e.to_string())
+    runtime::configure_http_proxy(b, root, is_local_endpoint(base_url))?
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 struct StreamReq<'a> {

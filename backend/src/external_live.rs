@@ -177,7 +177,7 @@ pub fn lookup(root: &Path, cols: &[&Collector], refs: &[String]) -> BTreeMap<Str
     if let Some(fake) = test_lookup(refs) { return fake; }
     if askable(refs).is_empty() { return BTreeMap::new(); }
     let http = cols.iter().filter(|c| matches!(c.kind.as_str(), "gitlab" | "github" | "cnb"))
-        .filter_map(|c| Some((c.source_key.clone(), Http::with_timeout(&c.config, TIMEOUT_SECS).ok()?))).collect();
+        .filter_map(|c| Some((c.source_key.clone(), Http::with_timeout(root, &c.config, TIMEOUT_SECS).ok()?))).collect();
     lookup_with(root, cols, refs, &RealFetch { root, http })
 }
 

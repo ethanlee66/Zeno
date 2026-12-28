@@ -64,7 +64,7 @@ pub fn sync(root: &Path, col: &Collector) -> Result<Value> {
         return finish(root, col, None, json!({"status": "partial", "api_status": "credential_missing", "errors": ["credential_missing"]}));
     };
     if wrong_token_kind(&token) { return finish(root, col, None, auth_failed(BOT_TOKEN_ERROR.into())); }
-    sync_with(root, col, &Client::new(&col.config, &token)?, chrono::Local::now().timestamp())
+    sync_with(root, col, &Client::new(root, &col.config, &token)?, chrono::Local::now().timestamp())
 }
 
 fn auth_failed(msg: String) -> Value { json!({"status": "error", "api_status": "auth_failed", "error_kind": "auth", "errors": [msg]}) }

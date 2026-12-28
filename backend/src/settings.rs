@@ -1,6 +1,6 @@
 //! `/api/settings/*` views and edits of `config/runtime.json`, plus the environment summary and the text export.
 use crate::{
-    platform, runtime::{config, locale, locale_info, reachable, set_key, valid_proxy_url}, todos::Todos,
+    platform, runtime::{ProxySource, config, effective_proxy, locale, locale_info, reachable, set_key, valid_proxy_url}, todos::Todos,
     util::{self, Result, s},
 };
 use serde_json::{Value, json};
@@ -35,6 +35,14 @@ fn extra_path_list(doc: &Value) -> Vec<String> {
         .filter_map(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string).collect()
 }
 
+/// A proxy URL fit for display: `user:password@` stays out of the page.
+fn without_credentials(url: &str) -> String {
+    let Ok(mut u) = reqwest::Url::parse(url) else { return url.rsplit('@').next().unwrap_or_default().to_string(); };
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    u.as_str().trim_end_matches('/').to_string()
+}
+
 /// `GET /api/settings/runtime`: exposes user-editable keys of `config/runtime.json` with resolved offset / reachability hints.
 pub fn runtime_settings_json(root: &Path) -> Value {
     let doc = config(root);
@@ -46,7 +54,13 @@ pub fn runtime_settings_json(root: &Path) -> Value {
     let eff_home = crate::tz::home_offset(root, now_ts).to_string();
     let eff_disp = crate::tz::display_offset(root, now_ts).to_string();
     let proxy_reachable = if http_proxy.is_empty() { None } else { Some(reachable(&http_proxy)) };
-    let system_proxy = platform::system_proxy().and_then(|sp| sp.https.or(sp.http));
+    let system = platform::refresh_system_proxy();
+    let proxy = effective_proxy(root, system.as_ref()).map(|(source, raw)| {
+        let url = if raw.contains("://") { raw } else { format!("http://{raw}") };
+        let source = match source { ProxySource::Env => "env", ProxySource::Config => "config", ProxySource::System => "system" };
+        json!({"source": source, "url": without_credentials(&url), "reachable": reachable(&url)})
+    });
+    let system_proxy = system.and_then(|sp| sp.https.or(sp.http)).map(|url| without_credentials(&url));
     json!({
         "ok": true,
         "config": {
@@ -58,6 +72,7 @@ pub fn runtime_settings_json(root: &Path) -> Value {
         "effective": {
             "home_offset": eff_home,
             "display_offset": eff_disp,
+            "proxy": proxy,
             "proxy_reachable": proxy_reachable,
             "system_proxy": system_proxy,
         }
@@ -219,6 +234,14 @@ mod tests {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
+    }
+
+    #[test]
+    fn shown_proxy_urls_carry_no_credentials() {
+        for (raw, shown) in [
+            ("http://user:pass@127.0.0.1:7897", "http://127.0.0.1:7897"), ("socks5://u:p@[::1]:1080", "socks5://[::1]:1080"),
+            ("http://127.0.0.1:7897", "http://127.0.0.1:7897"), ("http://u:p@bad host", "bad host"),
+        ] { assert_eq!(without_credentials(raw), shown); }
     }
 
     #[test]

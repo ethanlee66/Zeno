@@ -243,8 +243,8 @@ fn cnb_api_base(cfg: &Value, host: &str) -> String {
 }
 
 /// Shared `/user` probe for GitHub, GitLab, and CNB. Returns `(ok, status, username, err)`.
-fn probe_git_user(cfg: &Value, kind: &str, host: &str, tok: &str) -> Result<(bool, u16, String, String)> {
-    let client = git::Http::new(cfg)?;
+fn probe_git_user(root: &Path, cfg: &Value, kind: &str, host: &str, tok: &str) -> Result<(bool, u16, String, String)> {
+    let client = git::Http::new(root, cfg)?;
     let (url, headers, field) = match kind {
         "github" => (format!("{}/user", git::github_api_base(cfg)), git::github_headers(tok).to_vec(), "login"),
         "gitlab" => (format!("{}/api/v4/user", host.trim_end_matches('/')), vec![("PRIVATE-TOKEN", tok.to_string())], "username"),
@@ -334,7 +334,7 @@ pub fn test_collector(root: &Path, body: &Value) -> Result<Http> {
             let base = s(&cfg["base_url"]).trim().trim_end_matches('/').to_string();
             if base.is_empty() { return Ok(error(400, "请先填写 GitLab 地址")); }
             let Some(tok) = git::token(root, cfg) else { return Ok(error(400, "未检测到 GitLab Token（请先存入钥匙串或配置环境变量）")); };
-            let (ok, status, user, err) = probe_git_user(cfg, "gitlab", &base, &tok)?;
+            let (ok, status, user, err) = probe_git_user(root, cfg, "gitlab", &base, &tok)?;
             if ok { return Ok(ok_connected("GitLab", &user)); }
             let hint = if status == 0 && cfg["no_proxy"] != true { "（如为公司内网 GitLab，请展开「高级设置」勾选「绕过代理」后重试）" } else { "" };
             Ok(error(400, format!("GitLab 连接失败：{err}{hint}")))
@@ -342,7 +342,7 @@ pub fn test_collector(root: &Path, body: &Value) -> Result<Http> {
         "cnb" => {
             let host = trim_or(&cfg["host"], "https://cnb.cool").trim_end_matches('/').to_string();
             if let Some(tok) = git::token(root, cfg) {
-                let (ok, _, user, err) = probe_git_user(cfg, "cnb", &host, &tok)?;
+                let (ok, _, user, err) = probe_git_user(root, cfg, "cnb", &host, &tok)?;
                 return Ok(if ok { ok_connected("CNB", &user) } else { error(400, format!("CNB 连接失败：{err}")) });
             }
             let n = git::scan(root, &git::roots(cfg), 72).len();
@@ -356,16 +356,16 @@ pub fn test_collector(root: &Path, body: &Value) -> Result<Http> {
                 }
                 return Ok(error(400, "未检测到 GitHub Token（可点击一键导入 gh 凭据、Device Flow 授权或写入钥匙串）"));
             };
-            let (ok, _, user, err) = probe_git_user(cfg, "github", "", &tok)?;
+            let (ok, _, user, err) = probe_git_user(root, cfg, "github", "", &tok)?;
             Ok(if ok { ok_connected("GitHub", &user) } else { error(400, format!("GitHub 连接失败：{err}")) })
         }
         "dingtalk" => {
             let client_id = s(&cfg["client_id"]).trim().to_string();
             if client_id.is_empty() { return Ok(error(400, "请先填写钉钉 Client ID (AppKey)")); }
             let Some(secret) = git::token(root, cfg) else { return Ok(error(400, "未检测到钉钉 Client Secret（请存入系统凭据库或配置环境变量）")); };
-            if let Err(err) = dingtalk::fetch_access_token(cfg, &client_id, &secret) { return Ok(error(400, format!("钉钉认证失败：{err}"))); }
+            if let Err(err) = dingtalk::fetch_access_token(root, cfg, &client_id, &secret) { return Ok(error(400, format!("钉钉认证失败：{err}"))); }
             let msg = if cfg.get("stream_enabled").and_then(Value::as_bool).unwrap_or(true) {
-                match dingtalk::probe_stream_gateway(cfg, &client_id, &secret) {
+                match dingtalk::probe_stream_gateway(root, cfg, &client_id, &secret) {
                     Ok(_) => "钉钉连接成功（Token 与 Stream 网关校验通过）".into(),
                     Err(err) => format!("钉钉 Token 校验通过，但 Stream 网关未就绪：{err}"),
                 }
@@ -375,7 +375,7 @@ pub fn test_collector(root: &Path, body: &Value) -> Result<Http> {
         "slack" => {
             let Some(tok) = git::token(root, cfg) else { return Ok(error(400, "未检测到 Slack User OAuth Token（请存入系统凭据库或配置环境变量）")); };
             if slack::wrong_token_kind(&tok) { return Ok(error(400, SLACK_WRONG_TOKEN)); }
-            Ok(slack_result(slack::identify(&slack::api::Client::new(cfg, &tok)?)))
+            Ok(slack_result(slack::identify(&slack::api::Client::new(root, cfg, &tok)?)))
         }
         _ => Ok(error(400, format!("不支持的数据源类型: {kind}"))),
     }
@@ -557,7 +557,7 @@ pub fn github_import_gh(root: &Path, body: &Value) -> Result<Http> {
         return Ok(error(400, "未检测到已登录的 gh CLI 凭据，请先执行 gh auth login 或使用 Device Flow 授权"));
     }
     fast::save_keychain_key(root, &service, tok, false)?;
-    let (_, _, username, _) = probe_git_user(&json!({}), "github", "", tok)?;
+    let (_, _, username, _) = probe_git_user(root, &json!({}), "github", "", tok)?;
     Ok((200, json!({"ok": true, "keychain_service": service, "configured": true, "username": username})))
 }
 
@@ -570,17 +570,18 @@ fn resolve_github_client_id(body: &Value) -> Result<String> {
     if !raw.is_empty() { return Ok(raw); }
     default_github_client_id().ok_or_else(|| "请填写 GitHub OAuth App Client ID（或设置环境变量 ZENO_GITHUB_CLIENT_ID）".into())
 }
-fn github_oauth_post(url: &str, form: &[(&str, &str)]) -> Result<(u16, Value)> {
-    let resp = reqwest::blocking::Client::builder().timeout(Duration::from_secs(12)).build().map_err(|e| e.to_string())?
+fn github_oauth_post(root: &Path, url: &str, form: &[(&str, &str)]) -> Result<(u16, Value)> {
+    let builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(12));
+    let resp = runtime::configure_http_proxy(builder, root, false)?.build().map_err(|e| e.to_string())?
         .post(url).header("Accept", "application/json").header("User-Agent", "zeno-sync/1.0").form(form)
         .send().map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();
     Ok((status, resp.json().map_err(|e| e.to_string())?))
 }
 
-pub fn github_device_start(body: &Value) -> Result<Http> {
+pub fn github_device_start(root: &Path, body: &Value) -> Result<Http> {
     let client_id = match resolve_github_client_id(body) { Ok(id) => id, Err(e) => return Ok(crate::http::error_code(400, "client_id_required", e)) };
-    let (status, data) = github_oauth_post("https://github.com/login/device/code", &[("client_id", client_id.as_str()), ("scope", "repo read:user notifications")])?;
+    let (status, data) = github_oauth_post(root, "https://github.com/login/device/code", &[("client_id", client_id.as_str()), ("scope", "repo read:user notifications")])?;
     if !(200..300).contains(&status) || !data.get("device_code").is_some_and(util::present) {
         let msg = s(&data["error_description"]);
         return Ok(error(400, if msg.is_empty() { format!("GitHub Device Flow 启动失败（HTTP {status}）") } else { msg }));
@@ -596,7 +597,7 @@ pub fn github_device_poll(root: &Path, body: &Value) -> Result<Http> {
     let (device_code, service) = (s(&body["device_code"]).trim().to_string(), s(&body["keychain_service"]).trim().to_string());
     if device_code.is_empty() { return Ok(error(400, "缺少 device_code")); }
     if !fast::is_valid_keychain_service(&service) { return Ok(error(400, "keychain_service 格式无效")); }
-    let (_, data) = github_oauth_post("https://github.com/login/oauth/access_token", &[
+    let (_, data) = github_oauth_post(root, "https://github.com/login/oauth/access_token", &[
         ("client_id", client_id.as_str()), ("device_code", device_code.as_str()), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
     ])?;
     let tok = s(&data["access_token"]).trim().to_string();
@@ -805,7 +806,7 @@ pub fn git_import_credential(root: &Path, body: &Value) -> Result<Http> {
         return Ok(error(400, format!("未在本机 Git 凭据助手中找到 {host} 的登录凭据，请手动粘贴 Token")));
     };
     fast::save_keychain_key(root, &service, &password, false)?;
-    let username = probe_git_user(&json!({}), &kind, &host, &password).map(|(_, _, u, _)| u).unwrap_or_default();
+    let username = probe_git_user(root, &json!({}), &kind, &host, &password).map(|(_, _, u, _)| u).unwrap_or_default();
     Ok((200, json!({"ok": true, "keychain_service": service, "configured": true, "username": username})))
 }
 
@@ -988,7 +989,8 @@ mod tests {
     #[test]
     fn github_device_start_returns_structured_code_without_client_id() {
         if default_github_client_id().is_none() {
-            let (status, body) = github_device_start(&json!({})).unwrap();
+            let tmp = tempfile::tempdir().unwrap();
+            let (status, body) = github_device_start(tmp.path(), &json!({})).unwrap();
             assert_eq!((status, s(&body["code"]).as_str()), (400, "client_id_required"), "{body}");
         }
     }

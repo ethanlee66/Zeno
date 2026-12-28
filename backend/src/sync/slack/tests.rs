@@ -675,7 +675,8 @@ fn the_client_reads_only_and_reports_every_kind_of_answer() {
         http("429 Too Many Requests\r\nRetry-After: 17", ""), http("200 OK\r\nRetry-After: 9", r#"{"ok":false,"error":"ratelimited"}"#),
         http("503 Service Unavailable", "<html>"), http("302 Found\r\nLocation: http://127.0.0.1:1/", ""), http("200 OK", "<html>"),
     ]);
-    let client = Client::new(&json!({"api_base": format!("{base}/"), "no_proxy": true}), " xoxp-example ").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let client = Client::new(root.path(), &json!({"api_base": format!("{base}/"), "no_proxy": true}), " xoxp-example ").unwrap();
     // Refused before anything is sent.
     assert!(matches!(client.get("chat.postMessage", &[]), Outcome::Refused { .. }));
     let get = || client.get("users.info", &[("user", "U1".into())]);
@@ -686,7 +687,7 @@ fn the_client_reads_only_and_reports_every_kind_of_answer() {
     assert!(matches!(get(), Outcome::Limited(17)) && matches!(get(), Outcome::Limited(9)));
     for want in ["http_503", "http_302", "invalid_response"] { assert!(matches!(get(), Outcome::Refused { code, .. } if code == want), "{want}"); }
     let closed = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}", l.local_addr().unwrap()) };
-    let out = Client::new(&json!({"api_base": closed, "no_proxy": true}), "xoxp-example").unwrap().get("auth.test", &[]);
+    let out = Client::new(root.path(), &json!({"api_base": closed, "no_proxy": true}), "xoxp-example").unwrap().get("auth.test", &[]);
     assert!(matches!(&out, Outcome::Transport(e) if !e.contains("xoxp")), "{out:?}");
     // A bot token shows in the answer too.
     let mut sl = Slack::new();

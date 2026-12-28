@@ -318,6 +318,17 @@ fn merge_no_proxy(existing: Option<&str>, base: &str, extra: &[String]) -> Strin
     hosts.join(",")
 }
 
+/// A proxy variable that is set to something. On Unix the lowercase name counts when the uppercase one is unset or empty.
+fn proxy_var<'a>(map: &'a BTreeMap<String, String>, upper: &str, case_insensitive: bool) -> Option<&'a str> {
+    let filled = |v: &'a str| Some(v.trim()).filter(|v| !v.is_empty());
+    env_get_with_case(map, upper, case_insensitive).and_then(filled)
+        .or_else(|| map.get(&upper.to_ascii_lowercase()).and_then(|v| filled(v)))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxySource { Env, Config, System }
+
+/// Fills in the proxy variables of `out` and tells which proxy HTTPS traffic takes; `None` is a direct connection.
 fn apply_proxy_env(
     out: &mut BTreeMap<String, String>,
     configured_proxy: &str,
@@ -325,18 +336,19 @@ fn apply_proxy_env(
     base_no_proxy: &str,
     is_reachable: &dyn Fn(&str) -> bool,
     case_insensitive: bool,
-) {
-    let env_nonempty = |map: &BTreeMap<String, String>, upper: &str, lower: &str| -> Option<String> {
-        env_get_with_case(map, upper, case_insensitive)
-            .filter(|v| !v.trim().is_empty())
-            .or_else(|| (!case_insensitive).then(|| map.get(lower).map(String::as_str)).flatten().filter(|v| !v.trim().is_empty()))
-            .map(|v| v.trim().to_string())
-    };
-    if env_nonempty(out, "HTTPS_PROXY", "https_proxy").is_some() {
-        return;
+) -> Option<(ProxySource, String)> {
+    let env_nonempty = |map: &BTreeMap<String, String>, upper: &str| proxy_var(map, upper, case_insensitive).map(str::to_string);
+    if let Some(url) = env_nonempty(out, "HTTPS_PROXY") {
+        return Some((ProxySource::Env, url));
     }
-    let existing_no_proxy = env_nonempty(out, "NO_PROXY", "no_proxy");
+    let existing_no_proxy = env_nonempty(out, "NO_PROXY");
     let set_proxy = |out: &mut BTreeMap<String, String>, http_url: String, https_url: String, extra_no_proxy: &[String]| {
+        if !case_insensitive {
+            // Avoid leaving stale/empty lowercase keys on Unix that could shadow our canonical uppercase vars.
+            out.remove("http_proxy");
+            out.remove("https_proxy");
+            out.remove("no_proxy");
+        }
         env_set_with_case(out, "HTTP_PROXY", http_url, case_insensitive);
         env_set_with_case(out, "HTTPS_PROXY", https_url, case_insensitive);
         env_set_with_case(out, "NO_PROXY", merge_no_proxy(existing_no_proxy.as_deref(), base_no_proxy, extra_no_proxy), case_insensitive);
@@ -345,17 +357,17 @@ fn apply_proxy_env(
     let cfg_proxy = configured_proxy.trim();
     if !cfg_proxy.is_empty() && valid_proxy_url(cfg_proxy) && is_reachable(cfg_proxy) {
         set_proxy(out, cfg_proxy.to_string(), cfg_proxy.to_string(), &[]);
-        return;
+        return Some((ProxySource::Config, cfg_proxy.to_string()));
     }
-    if let Some(all) = env_nonempty(out, "ALL_PROXY", "all_proxy")
+    if let Some(all) = env_nonempty(out, "ALL_PROXY")
         && valid_proxy_url(&all)
         && is_reachable(&all)
     {
-        let http_url = env_nonempty(out, "HTTP_PROXY", "http_proxy")
+        let http_url = env_nonempty(out, "HTTP_PROXY")
             .filter(|h| valid_proxy_url(h) && is_reachable(h))
             .unwrap_or_else(|| all.clone());
-        set_proxy(out, http_url, all, &[]);
-        return;
+        set_proxy(out, http_url, all.clone(), &[]);
+        return Some((ProxySource::Env, all));
     }
     if let Some(sp) = system
         && let Some(https_p) = sp.https.as_deref().or(sp.http.as_deref())
@@ -366,24 +378,86 @@ fn apply_proxy_env(
             .filter(|h| valid_proxy_url(h) && is_reachable(h))
             .unwrap_or(https_p);
         set_proxy(out, http_p.to_string(), https_p.to_string(), &sp.no_proxy);
+        return Some((ProxySource::System, https_p.to_string()));
     }
+    None
 }
 
-pub fn environment(root: &Path) -> BTreeMap<String, String> {
+fn process_env() -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for (k, v) in env::vars() {
         env_set(&mut out, k, v);
     }
+    out
+}
+
+fn apply_root_proxy(root: &Path, out: &mut BTreeMap<String, String>, system: Option<&platform::SystemProxy>) -> Option<(ProxySource, String)> {
+    apply_proxy_env(out, &s(&config(root)["http_proxy"]), system, &no_proxy(root), &reachable, cfg!(windows))
+}
+
+/// The proxy [`environment`] hands out right now and where it comes from.
+pub fn effective_proxy(root: &Path, system: Option<&platform::SystemProxy>) -> Option<(ProxySource, String)> {
+    apply_root_proxy(root, &mut process_env(), system)
+}
+
+/// The proxy variables of a child environment: a process that stays alive keeps those it was started with.
+pub fn proxy_vars(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    env.iter()
+        .filter(|(k, _)| ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"].iter().any(|name| k.eq_ignore_ascii_case(name)))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+pub fn environment(root: &Path) -> BTreeMap<String, String> {
+    let mut out = process_env();
     env_set(&mut out, "ZENO_ROOT", root.to_string_lossy().into_owned());
     env_set(&mut out, "LARK_CLI_NO_PROXY_WARN", "1".into());
     let (mut path_entries, mut seen) = (vec![], HashSet::new());
     if let Some(dir) = exe_dir() { push_unique_path(&mut path_entries, &mut seen, dir); }
     for p in cli_search_paths(root) { push_unique_path(&mut path_entries, &mut seen, p); }
     env_set(&mut out, "PATH", platform::join_paths(&path_entries));
-    let configured_proxy = s(&config(root)["http_proxy"]).trim().to_string();
-    let sys_proxy = platform::system_proxy();
-    apply_proxy_env(&mut out, &configured_proxy, sys_proxy.as_ref(), &no_proxy(root), &reachable, cfg!(windows));
+    apply_root_proxy(root, &mut out, platform::system_proxy().as_ref());
     out
+}
+
+/// reqwest compares hosts only: an entry with a port would never match, so it covers every port of its host instead.
+fn no_proxy_without_ports(raw: &str) -> String {
+    raw.split(',').map(str::trim).map(|entry| {
+        if let Some((host, _)) = entry.strip_prefix('[').and_then(|rest| rest.split_once(']')) { return host; }
+        match entry.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') && port.parse::<u16>().is_ok() => host,
+            _ => entry,
+        }
+    }).collect::<Vec<_>>().join(",")
+}
+
+fn apply_http_proxy_from_env(
+    builder: reqwest::blocking::ClientBuilder,
+    env: &BTreeMap<String, String>,
+) -> Result<reqwest::blocking::ClientBuilder> {
+    let var = |name: &str| proxy_var(env, name, cfg!(windows));
+    let excluded = var("NO_PROXY").map(no_proxy_without_ports);
+    let with_exclusions = |proxy: reqwest::Result<reqwest::Proxy>| -> Result<reqwest::Proxy> {
+        Ok(proxy.map_err(|e| e.to_string())?.no_proxy(excluded.as_deref().and_then(reqwest::NoProxy::from_string)))
+    };
+    // Only what `env` says: reqwest must not read the process environment on its own.
+    let mut builder = builder.no_proxy();
+    if let Some(url) = var("HTTP_PROXY") { builder = builder.proxy(with_exclusions(reqwest::Proxy::http(url))?); }
+    if let Some(url) = var("HTTPS_PROXY") { builder = builder.proxy(with_exclusions(reqwest::Proxy::https(url))?); }
+    Ok(builder)
+}
+
+/// Applies Zeno's effective outbound proxy settings (process env → `config/runtime.json` → `ALL_PROXY` → OS system
+/// proxy) to a `reqwest` blocking client builder, or disables proxying when `disable_proxy` is true.
+pub fn configure_http_proxy(
+    builder: reqwest::blocking::ClientBuilder,
+    root: &Path,
+    disable_proxy: bool,
+) -> Result<reqwest::blocking::ClientBuilder> {
+    if disable_proxy {
+        return Ok(builder.no_proxy());
+    }
+    apply_http_proxy_from_env(builder, &environment(root))
 }
 
 pub struct Output { pub code: i32, pub stdout: String, pub stderr: String }
@@ -928,5 +1002,100 @@ mod tests {
         let mut env4 = BTreeMap::from([("ALL_PROXY".into(), "socks5://127.0.0.1:7898".into())]);
         apply_proxy_env(&mut env4, "", Some(&sys), "localhost", &|_| true, true);
         assert_eq!(env4.get("HTTPS_PROXY").map(String::as_str), Some("socks5://127.0.0.1:7898"));
+    }
+
+    #[test]
+    fn unix_system_proxy_fallback_clears_lowercase_shadows_and_merges_no_proxy() {
+        let mut env = BTreeMap::from([
+            ("https_proxy".into(), String::new()),
+            ("http_proxy".into(), String::new()),
+            ("no_proxy".into(), "intranet.example".into()),
+        ]);
+        let sys = platform::SystemProxy {
+            http: Some("http://127.0.0.1:7897".into()),
+            https: Some("http://127.0.0.1:7897".into()),
+            no_proxy: vec![".corp.example".into(), "192.168.0.0/16".into()],
+        };
+        apply_proxy_env(&mut env, "", Some(&sys), "localhost,127.0.0.1,::1", &|_| true, false);
+        assert!(!env.contains_key("https_proxy") && !env.contains_key("http_proxy") && !env.contains_key("no_proxy"));
+        assert_eq!(env.get("HTTP_PROXY").map(String::as_str), Some("http://127.0.0.1:7897"));
+        assert_eq!(env.get("HTTPS_PROXY").map(String::as_str), Some("http://127.0.0.1:7897"));
+        assert_eq!(env.get("NO_PROXY").map(String::as_str), Some("intranet.example,localhost,127.0.0.1,::1,.corp.example,192.168.0.0/16"));
+
+        // Unreachable system proxy falls back to direct without injecting proxy env vars.
+        let mut env_unreach = BTreeMap::new();
+        apply_proxy_env(&mut env_unreach, "", Some(&sys), "localhost", &|_| false, false);
+        assert!(!env_unreach.contains_key("HTTP_PROXY") && !env_unreach.contains_key("HTTPS_PROXY"));
+    }
+
+    #[test]
+    fn http_client_proxy_routes_through_configured_proxy_and_respects_no_proxy() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let Ok(Some((mut sock, _))) = crate::testkit::accept_with_timeout(&listener, crate::testkit::DEFAULT_ACCEPT_TIMEOUT) else {
+                return String::new();
+            };
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).unwrap_or(0);
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nvia proxy");
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let proxy_url = format!("http://{addr}");
+        let env = BTreeMap::from([
+            ("HTTP_PROXY".into(), proxy_url.clone()),
+            ("HTTPS_PROXY".into(), proxy_url),
+            ("NO_PROXY".into(), "localhost,127.0.0.1".into()),
+        ]);
+        // `.invalid` never resolves via DNS, so this request can only succeed through our local fake proxy.
+        let client = apply_http_proxy_from_env(
+            reqwest::blocking::Client::builder().timeout(Duration::from_secs(5)),
+            &env,
+        ).unwrap().build().unwrap();
+        let body = client.get("http://proxy-test.invalid/check").send().unwrap().text().unwrap();
+        assert_eq!(body, "via proxy");
+        let req_head = handle.join().unwrap();
+        assert!(req_head.starts_with("GET http://proxy-test.invalid/check "), "{req_head}");
+
+        // With `disable_proxy = true`, `.invalid` must not route through the proxy.
+        let direct = configure_http_proxy(
+            reqwest::blocking::Client::builder().timeout(Duration::from_secs(2)),
+            Path::new("/unused"),
+            true,
+        ).unwrap().build().unwrap();
+        assert!(direct.get("http://proxy-test.invalid/check").send().is_err());
+    }
+
+    #[test]
+    fn the_effective_proxy_names_its_source() {
+        let sys = platform::SystemProxy { https: Some("http://127.0.0.1:7897".into()), ..Default::default() };
+        let pick = |env: &[(&str, &str)], configured: &str, down: &str| {
+            let mut env = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            apply_proxy_env(&mut env, configured, Some(&sys), "localhost", &|url| url != down, false)
+        };
+        let (cfg, system) = ("http://127.0.0.1:8080", "http://127.0.0.1:7897");
+        assert_eq!(pick(&[], cfg, ""), Some((ProxySource::Config, cfg.into())));
+        assert_eq!(pick(&[], cfg, cfg), Some((ProxySource::System, system.into())), "an unreachable setting falls back to the system proxy");
+        assert_eq!(pick(&[], "", system), None);
+        assert_eq!(pick(&[("HTTPS_PROXY", "http://10.0.0.1:1")], cfg, ""), Some((ProxySource::Env, "http://10.0.0.1:1".into())));
+        assert_eq!(pick(&[("HTTPS_PROXY", ""), ("https_proxy", "http://10.0.0.1:2")], cfg, ""), Some((ProxySource::Env, "http://10.0.0.1:2".into())));
+        assert_eq!(pick(&[("all_proxy", "socks5://10.0.0.1:3")], "", ""), Some((ProxySource::Env, "socks5://10.0.0.1:3".into())));
+    }
+
+    #[test]
+    fn an_empty_uppercase_variable_does_not_hide_the_lowercase_one() {
+        let env = BTreeMap::from([("HTTPS_PROXY".into(), " ".into()), ("https_proxy".into(), "http://127.0.0.1:1".into())]);
+        assert_eq!(proxy_var(&env, "HTTPS_PROXY", false), Some("http://127.0.0.1:1"));
+        assert_eq!(proxy_var(&env, "HTTP_PROXY", false), None);
+    }
+
+    #[test]
+    fn exclusions_lose_their_port_for_reqwest() {
+        assert_eq!(
+            no_proxy_without_ports("localhost, .corp.example:8443,::1,[::1]:80,10.0.0.0/8,intranet:80"),
+            "localhost,.corp.example,::1,::1,10.0.0.0/8,intranet",
+        );
     }
 }

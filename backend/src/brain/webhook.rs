@@ -75,18 +75,11 @@ pub fn send(
     }
     let result = (|| -> Result<u16> {
         let url = resolve_url(root, brain_webhook, events_cfg).ok_or("webhook URL not configured")?;
-        let mut builder = reqwest::blocking::Client::builder()
+        let builder = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15));
-        let env = runtime::environment(root);
-        if let Some(proxy) = runtime::env_get(&env, "HTTPS_PROXY").or_else(|| env.get("https_proxy").map(String::as_str)) {
-            let excl = runtime::env_get(&env, "NO_PROXY").or_else(|| env.get("no_proxy").map(String::as_str));
-            builder = builder.proxy(
-                reqwest::Proxy::all(proxy).map_err(|e| e.to_string())?
-                    .no_proxy(excl.and_then(reqwest::NoProxy::from_string)),
-            );
-        }
-        let resp = builder.build().map_err(|e| e.to_string())?
+        let resp = runtime::configure_http_proxy(builder, root, false)?
+            .build().map_err(|e| e.to_string())?
             .post(url)
             .header("User-Agent", "zeno-event-router/1.0")
             .header("Accept", "application/json")
