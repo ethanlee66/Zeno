@@ -72,6 +72,8 @@ pub struct Entry {
     pub tried: String,
     pub attempts: u32,
     pub tried_at: i64,
+    /// The [`Self::basis`] the files of the to-do's messages were last fetched for.
+    #[serde(skip_serializing_if = "String::is_empty")] pub fetched: String,
     /// The instructions the owner started, also of earlier cards: sent again, they are still Zeno's words.
     #[serde(skip_serializing_if = "Vec::is_empty")] pub sent: Vec<String>,
     /// Hash of the reply draft written for the card: another one means somebody changed it.

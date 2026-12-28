@@ -285,6 +285,10 @@ pub struct Todo {
     pub children: Vec<String>,
     pub details: Vec<String>,
 }
+impl Todo {
+    /// The task line with the lines below it.
+    pub fn full_text(&self) -> String { format!("{}\n{}", self.text, self.details.join("\n")) }
+}
 
 pub fn parse(domain: &str, lines: &[String], now: DateTime<FixedOffset>) -> Vec<Todo> { parse_in(domain, lines, now, Locale::ZhCn) }
 

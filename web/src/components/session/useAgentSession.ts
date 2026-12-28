@@ -76,6 +76,9 @@ function resendInputFields(turn: ResendTurn, canReuse: boolean) {
   return canReuse ? { inputs: params } : { extra_inputs: params };
 }
 
+/** The prediction, a failed turn, or the id of an action on the to-do's card. */
+type ReadyMessage = { suggestion: SessionNextInput } | { again: ResendTurn } | { cardAction: string };
+
 export interface UseAgentSessionOptions {
   domain: DomainId;
   /** The to-do, or for a child topic without one the session itself: it keeps its own workspace and never starts another. */
@@ -599,8 +602,9 @@ export function useAgentSession({
     att, edit, editTargetSent, effectiveRunning, entityKey, modelSel, onChanged, onToast, reloadQueue, scope, showQueue, showSent, stopping, text, tw.sendFailed,
   ]);
 
-  /** Sends the composer's content, or instead `suggestion` (the prediction), `again` (a failed turn) or `cardAction` (its id). */
-  const submit = useCallback(async (action?: SendAction, suggestion?: SessionNextInput, again?: ResendTurn, cardAction?: string) => {
+  /** Sends what is in the message box, or `instead` of it something that is ready to go. */
+  const submit = useCallback(async (action?: SendAction, instead?: ReadyMessage) => {
+    const { suggestion, again, cardAction }: { suggestion?: SessionNextInput; again?: ResendTurn; cardAction?: string } = instead ?? {};
     const typed = !again && !cardAction;
     // While a message is being changed, the files in the box are its own.
     const withFiles = typed || (Boolean(cardAction) && !edit);
@@ -688,13 +692,13 @@ export function useAgentSession({
 
   /** Sends the predicted next input unchanged, the same way as a typed message. */
   const sendSuggestion = useCallback(() => {
-    if (nextInput?.text && nextInput !== sentNextRef.current) void submit(undefined, nextInput);
+    if (nextInput?.text && nextInput !== sentNextRef.current) void submit(undefined, { suggestion: nextInput });
   }, [nextInput, submit]);
 
-  const resend = useCallback((turn: ResendTurn) => { void submit(undefined, undefined, turn); }, [submit]);
+  const resend = useCallback((turn: ResendTurn) => { void submit(undefined, { again: turn }); }, [submit]);
 
   /** Starts an action of the to-do's card; what is typed in the composer stays there. */
-  const sendCardAction = useCallback((id: string) => submit(undefined, undefined, undefined, id), [submit]);
+  const sendCardAction = useCallback((id: string) => submit(undefined, { cardAction: id }), [submit]);
 
   const pickModel = useCallback((next: RunnerModelSelection) => {
     userPickedModelRef.current = true;

@@ -13,7 +13,7 @@ use crate::{
     task_session::{self, InputRef, SESSION_DIR}, todos::Todos, util::{self, Result, clip, s},
 };
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 /// What the owner (or Zeno) typed, without the lead text sent along to the runner.
 pub(crate) fn instruction_of(raw: &str) -> String {
@@ -98,13 +98,99 @@ fn previous_session(root: &Path, domain: &str, todo_id: &str, pid: &str) -> Opti
     earlier.into_iter().next()
 }
 
-/// Files of the to-do's messages that `session` does not have yet: they came later, or could not be fetched before.
+/// Files of the to-do's messages that `session` does not have yet. Only what is on this computer: the caller holds the
+/// session's lock, and `brain::todo_cards` has fetched them before the card can be clicked.
 fn later_source_inputs(root: &Path, domain: &str, todo_id: &str, session: &SessionProposalPayload) -> Result<Vec<InputRef>> {
     let Some(todo) = Todos::new(root).get(domain, todo_id)? else { return Ok(vec![]) };
     let known: Vec<InputRef> = session.inputs.iter().chain(&session.removed_inputs).cloned().collect();
-    let text = format!("{}\n{}", todo.text, todo.details.join("\n"));
-    let reference = |sid: &str| crate::attachments::reference(root, sid, domain);
-    Ok(task_session::collect_todo_attachments(root, domain, &todo.source_ids, &text, &known, reference).0)
+    let local = |sid: &str| crate::attachments::inspect_local(root, sid, domain);
+    Ok(task_session::collect_todo_attachments(root, domain, &todo.source_ids, &todo.full_text(), &known, local).0)
+}
+
+/// The message asks for another place than the one `session` works in.
+fn workspace_changes(root: &Path, domain: &str, session: &SessionProposalPayload, kind: Option<&str>, repo: Option<&str>) -> bool {
+    if session.is_session_dir() { return repo.is_some(); }
+    kind == Some(SESSION_DIR) || repo.is_some_and(|repo| !same_repo_target(root, domain, &session.repo_path, repo))
+}
+
+/// The runner and model a new session starts with.
+struct Engine {
+    runner_id: Option<String>, provider: Option<String>, model: Option<String>, model_options: BTreeMap<String, String>,
+    model_source: Option<&'static str>,
+}
+
+impl Engine {
+    fn asked(body: &Value) -> Self {
+        Self {
+            runner_id: non_empty_value(&body["runner_id"]), provider: non_empty_value(&body["provider"]), model: non_empty_value(&body["model"]),
+            model_options: parse_model_options_value(&body["model_options"]), model_source: body_model_source(body),
+        }
+    }
+
+    /// Keys the message leaves out keep the session's values (options belong to a model, so not across models).
+    fn keep(&mut self, session: &ActionProposal, body: &Value) {
+        let (provider, model) = session_model(session);
+        self.runner_id = session.receipt.as_ref().and_then(|r| non_empty_value(&json!(r.runner_id)));
+        if body.get("model").is_none() { self.model = model.clone(); }
+        if body.get("provider").is_none() { self.provider = provider; }
+        if self.model.is_none() { self.provider = None; }
+        if body.get("model_options").is_none() && self.model == model { self.model_options = session.payload.model_options.clone(); }
+        self.model_source = self.model_source.or(Some(picked_source(self.model.is_some())));
+    }
+}
+
+/// What a new session takes over from the to-do's earlier one.
+#[derive(Default)]
+struct Carried {
+    /// Directory and branch of its worktree.
+    worktree: Option<(String, Option<String>)>,
+    /// Where it worked, unless the message names another place.
+    repo: Option<String>,
+    workspace_kind: Option<String>,
+    /// What was said and done so far.
+    note: Option<String>,
+    /// Its files with those of the message, and the ones the owner had taken out. `None`: collected anew.
+    inputs: Option<(Vec<InputRef>, Vec<InputRef>)>,
+}
+
+impl Carried {
+    /// `added`: files that come with the message. `rewind_turn`: the turn the message replaces; 1 starts over.
+    fn from(root: &Path, session: &ActionProposal, added: impl IntoIterator<Item = InputRef>, moves: bool, rewind_turn: Option<u32>) -> Self {
+        let (payload, restart) = (&session.payload, rewind_turn == Some(1));
+        let mut out = Self::default();
+        if !moves && let Some(r) = &session.receipt {
+            out.worktree = r.worktree_path.as_ref().filter(|p| Path::new(p).is_dir()).map(|p| (p.clone(), r.branch.clone()));
+            if payload.is_session_dir() {
+                out.workspace_kind = Some(SESSION_DIR.into());
+            } else if !payload.repo_path.trim().is_empty() {
+                out.repo = Some(payload.repo_path.clone());
+            }
+        }
+        if restart {
+            // Started over: the message brings its own files.
+            let before = previous_session(root, &session.domain, session.todo_id.as_deref().unwrap_or_default(), &session.id);
+            out.note = before.and_then(|p| collect_prior_ade_context(root, &p, None));
+            return out;
+        }
+        // Exactly the files the session had: what the owner took out before the start stays out.
+        let mut inputs: Vec<InputRef> = payload.inputs.iter().filter(|i| i.kind != task_session::INPUT_GROUP).cloned().collect();
+        for i in added { if !inputs.iter().any(|x| x.same_source(&i)) { inputs.push(i); } }
+        out.inputs = Some((inputs, payload.removed_inputs.clone()));
+        out.note = collect_prior_ade_context(root, session, rewind_turn);
+        out
+    }
+}
+
+/// The message as the next turn of `session`; `later` goes along with its own files.
+fn follow_up(root: &Path, session: &ActionProposal, body: &Value, later: &[InputRef], speaker: Speaker) -> Result<Http> {
+    let mut follow = json!({"domain": session.domain, "id": session.id, "message": s(&body["message"])});
+    for k in ["provider", "model", "model_options", "model_source", "suggestion", "rewind_turn"] {
+        if let Some(v) = body.get(k) { follow[k] = v.clone(); }
+    }
+    let mut inputs = body.get("inputs").or_else(|| body.get("extra_inputs")).filter(|v| !v.is_null()).cloned();
+    if !later.is_empty() && let Some(list) = inputs.get_or_insert_with(|| json!([])).as_array_mut() { list.extend(later.iter().map(|i| json!(i))); }
+    if let Some(inputs) = inputs { follow["inputs"] = inputs; }
+    followup_session_as(root, &follow, speaker)
 }
 
 /// Session `new` took the place of `old`'s turns from `turn` on.
@@ -213,13 +299,6 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         };
     }
 
-    let mut prev_worktree_reuse: Option<(String, Option<String>)> = None;
-    let mut prev_repo_hint: Option<String> = None;
-    let mut prev_ws_kind: Option<String> = None;
-    let mut prev_summary_note: Option<String> = None;
-    let mut prev_exact_inputs: Option<Vec<InputRef>> = None;
-    let mut prev_removed_inputs: Vec<InputRef> = vec![];
-
     let explicit_pid = non_empty_value(&body["proposal_id"]);
     let explicit_ws_kind = non_empty_value(&body["workspace_kind"]);
     let explicit_repo = non_empty_value(&body["repo"]);
@@ -230,30 +309,17 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         Some(p) => Some(p),
         None => reusable_session(root, &domain, &todo_id, explicit_pid.as_deref())?,
     };
-    let mut workspace_switched = false;
     let rewind_turn = body["rewind_turn"].as_u64().and_then(|t| u32::try_from(t).ok());
     let restart = rewind_turn == Some(1);
     let rewound = reusable.clone().filter(|_| rewind_turn.is_some());
-    let mut runner_id = non_empty_value(&body["runner_id"]);
-    let (mut provider, mut model) = (non_empty_value(&body["provider"]), non_empty_value(&body["model"]));
-    let mut model_options = parse_model_options_value(&body["model_options"]);
-    let mut model_source = body_model_source(body);
-
     let via = speaker.via(root, reusable.as_ref().and_then(|p| p.receipt.as_ref()).map(|r| r.session_id.as_str()), body, &msg);
+    let mut engine = Engine::asked(body);
+    let mut carried = Carried::default();
 
     if let Some(existing) = reusable {
-        let req_runner = non_empty_value(&body["runner_id"]);
         let cur_runner = existing.receipt.as_ref().map(|r| r.runner_id.as_str()).unwrap_or("");
-        let runner_changed = req_runner.as_deref().is_some_and(|rr| !cur_runner.is_empty() && rr != cur_runner);
-        let ws_changed = if existing.payload.is_session_dir() {
-            explicit_repo.is_some()
-        } else if explicit_ws_kind.as_deref() == Some(SESSION_DIR) {
-            true
-        } else if let Some(rp) = explicit_repo.as_deref() {
-            !same_repo_target(root, &domain, &existing.payload.repo_path, rp)
-        } else {
-            false
-        };
+        let runner_changed = engine.runner_id.as_deref().is_some_and(|rr| !cur_runner.is_empty() && rr != cur_runner);
+        let moves = workspace_changes(root, &domain, &existing.payload, explicit_ws_kind.as_deref(), explicit_repo.as_deref());
         // An external session keeps the model it started with, so another one needs a new session (with carried context).
         let model_switched = !runner_changed && cur_runner.starts_with("external:") && model_changed(&existing, body);
         // A card's instruction may be about a picture that came after the session began. A turn sent again brings its own files.
@@ -262,75 +328,14 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         } else {
             vec![]
         };
-        if !restart && !runner_changed && !ws_changed && !model_switched {
-            let mut follow_body = json!({"domain": domain, "id": existing.id, "message": s(&body["message"])});
-            for k in ["provider", "model", "model_options", "model_source", "suggestion", "rewind_turn"] {
-                if let Some(v) = body.get(k) { follow_body[k] = v.clone(); }
-            }
-            let mut inputs = body.get("inputs").or_else(|| body.get("extra_inputs")).filter(|v| !v.is_null()).cloned();
-            if !later.is_empty() {
-                let list = inputs.get_or_insert_with(|| json!([]));
-                if let Some(list) = list.as_array_mut() { list.extend(later.iter().map(|i| json!(i))); }
-            }
-            if let Some(inputs) = inputs { follow_body["inputs"] = inputs; }
-            return followup_session_as(root, &follow_body, speaker);
-        }
-        if model_switched || restart && !runner_changed {
-            // Keys the message leaves out keep the session's values (options belong to a model, so not across models).
-            let (cur_provider, cur_model) = session_model(&existing);
-            runner_id = non_empty_value(&json!(cur_runner));
-            if body.get("model").is_none() { model = cur_model.clone(); }
-            if body.get("provider").is_none() { provider = cur_provider; }
-            if model.is_none() { provider = None; }
-            if body.get("model_options").is_none() && model == cur_model { model_options = existing.payload.model_options.clone(); }
-            model_source = model_source.or(Some(picked_source(model.is_some())));
-        }
-        workspace_switched = ws_changed;
-        // Switching runners or escalating/changing workspace mid-thread: preserve the previous session's exact input
-        // selection (honoring any Turn-1 removals of auto source attachments) plus any new Turn-N uploads.
-        let mut carried: Vec<InputRef> = existing.payload.inputs.iter().filter(|i| i.kind != task_session::INPUT_GROUP).cloned().collect();
-        for ext in extra_inputs.iter().chain(&later) {
-            if !carried.iter().any(|x| x.same_source(ext)) {
-                carried.push(ext.clone());
-            }
-        }
-        if let Some(arr) = body.get("inputs").filter(|v| v.is_array())
-            && let Ok(parsed) = task_session::parse_inputs(arr, true)
-        {
-            for ext in parsed {
-                if !carried.iter().any(|x| x.same_source(&ext)) {
-                    carried.push(ext);
-                }
-            }
-        }
-        // Started over: the message brings its own files.
-        if !restart {
-            prev_exact_inputs = Some(carried);
-            prev_removed_inputs = existing.payload.removed_inputs.clone();
-        }
-        if let Some(r) = existing.receipt.as_ref() {
-            if !ws_changed && let Some(wt) = r.worktree_path.as_deref().filter(|p| Path::new(p).is_dir()) {
-                prev_worktree_reuse = Some((wt.to_string(), r.branch.clone()));
-            }
-            if !ws_changed {
-                if existing.payload.is_session_dir() {
-                    prev_ws_kind = Some(SESSION_DIR.into());
-                } else if !existing.payload.repo_path.trim().is_empty() {
-                    prev_repo_hint = Some(existing.payload.repo_path.clone());
-                }
-            }
-        }
-        prev_summary_note = if restart {
-            previous_session(root, &domain, &todo_id, &existing.id).and_then(|p| collect_prior_ade_context(root, &p, None))
-        } else {
-            collect_prior_ade_context(root, &existing, rewind_turn)
-        };
+        if !restart && !runner_changed && !moves && !model_switched { return follow_up(root, &existing, body, &later, speaker); }
+        if model_switched || restart && !runner_changed { engine.keep(&existing, body); }
+        let own = body.get("inputs").filter(|v| v.is_array()).and_then(|v| task_session::parse_inputs(v, true).ok()).unwrap_or_default();
+        carried = Carried::from(root, &existing, extra_inputs.iter().cloned().chain(later).chain(own), moves, rewind_turn);
     }
 
     let mut extra_details: Vec<String> = speaker.relay().map(|r| r.context.to_vec()).unwrap_or_default();
-    if let Some(note) = prev_summary_note {
-        extra_details.push(note);
-    }
+    extra_details.extend(carried.note);
     if let Ok(open_drafts) = crate::outbox::list_filtered(root, Some(&domain), Some("draft"), Some(&todo_id))
         && let Some(d) = open_drafts.first()
     {
@@ -339,16 +344,16 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
     // Default Todo ADE turns without an explicit `repo` (and not continuing an existing repo session) to `session_dir`
     // lightweight chat so keyword collisions in todo titles never silently create git worktrees.
     let req_kind = explicit_ws_kind
-        .or(if workspace_switched { None } else { prev_ws_kind })
-        .or_else(|| (explicit_repo.is_none() && (workspace_switched || prev_repo_hint.is_none())).then(|| SESSION_DIR.into()));
+        .or(carried.workspace_kind)
+        .or_else(|| (explicit_repo.is_none() && carried.repo.is_none()).then(|| SESSION_DIR.into()));
     let repo_hint = if req_kind.as_deref() == Some(SESSION_DIR) {
         String::new()
     } else {
-        explicit_repo.or(if workspace_switched { None } else { prev_repo_hint }).unwrap_or_default()
+        explicit_repo.or(carried.repo).unwrap_or_default()
     };
-    // When `prev_exact_inputs` or `body["inputs"]` provides the full authoritative list, it replaces the drafted one below;
+    // When `carried.inputs` or `body["inputs"]` provides the full authoritative list, it replaces the drafted one below;
     // otherwise pass `extra_inputs` to `DraftInput` so auto-collected attachments merge with owner uploads.
-    let draft_inputs = if prev_exact_inputs.is_some() || body.get("inputs").is_some_and(Value::is_array) {
+    let draft_inputs = if carried.inputs.is_some() || body.get("inputs").is_some_and(Value::is_array) {
         vec![]
     } else {
         extra_inputs
@@ -361,7 +366,7 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         use_worktree: body["use_worktree"].as_bool(),
         base_ref: non_empty_value(&body["base_ref"]),
         branch: non_empty_value(&body["branch"]),
-        provider, model, model_options, model_source,
+        provider: engine.provider, model: engine.model, model_options: engine.model_options, model_source: engine.model_source,
         design_first: body["design_first"] == true || speaker.plan_only() || restart && rewound.as_ref().is_some_and(|p| p.payload.design_first),
         workspace_kind: req_kind,
         inputs: draft_inputs,
@@ -381,8 +386,8 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
     let mut approve_payload = serde_json::Map::new();
     {
         let _lock = proposal_lock(root, &domain, &proposal.id)?;
-        if let Some(carried) = prev_exact_inputs {
-            (proposal.payload.inputs, proposal.payload.removed_inputs) = (carried, prev_removed_inputs);
+        if let Some(files) = carried.inputs {
+            (proposal.payload.inputs, proposal.payload.removed_inputs) = files;
         } else if body["inputs"].is_array() {
             approve_payload.insert("inputs".into(), body["inputs"].clone());
         }
@@ -391,7 +396,7 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         save_proposal(root, &proposal)?;
     }
 
-    let (reuse_wt_val, reuse_br_val) = match prev_worktree_reuse {
+    let (reuse_wt_val, reuse_br_val) = match carried.worktree {
         Some((wt, br)) => (json!(wt), json!(br)),
         None => (Value::Null, Value::Null),
     };
@@ -421,7 +426,7 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
             "domain": domain,
             "id": proposal.id,
             "expected_hash": proposal.content_hash,
-            "runner_id": runner_id,
+            "runner_id": engine.runner_id,
             "display_prompt": display_prompt,
             "owner_text": msg,
             "via": via,

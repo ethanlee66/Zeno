@@ -100,12 +100,12 @@ fn a_pass_writes_the_newest_first_and_stops_at_its_limit() {
     let cards: Vec<Value> = (1..=PER_CALL).map(|n| json!({"n": n, "body": "问问题。"})).collect();
     let cfg = fake_replies(r, &[&json!({"cards": cards}).to_string()]);
     pass(r, Some(&cfg)).unwrap();
-    let doc = todo_card::load(r, "work").unwrap();
-    assert_eq!((calls(r), doc.cards.len()), (1, PER_CALL));
-    let ids: Vec<String> = doc.cards.values().map(|e| e.card.as_ref().unwrap().lead.message_id.clone()).collect();
+    let written = || todo_card::load(r, "work").unwrap().cards.into_values().filter_map(|e| Some(e.card?.lead.message_id)).collect::<Vec<_>>();
+    let ids = written();
+    assert_eq!((calls(r), ids.len()), (1, PER_CALL));
     assert!(!ids.contains(&"wx3:0".into()) && !ids.contains(&"wx3:1".into()), "{ids:?}");
     pass(r, Some(&cfg)).unwrap();
-    assert_eq!((calls(r), todo_card::load(r, "work").unwrap().cards.len()), (2, 12));
+    assert_eq!((calls(r), written().len()), (2, 12));
 }
 
 #[test]
@@ -173,6 +173,64 @@ fn an_action_about_code_names_its_repository_and_real_files() {
     assert_eq!((plain.repo.is_none(), plain.files.is_empty()), (true, true));
     assert!(log(r).contains("shop（店铺插件）") && !log(r).contains("secret-side"), "{}", log(r));
     assert_eq!(card_api(r, "work", &id).unwrap().1["card"]["actions"][0]["files"], json!(["src/chat_page.ts"]));
+
+    // One file has every word: there is nothing to ask.
+    let (words, vague) = (["openChat", "chat_page"].map(String::from), ["openChat", "missing"].map(String::from));
+    assert_eq!(code::clear_match(&code::find(r, &repo, &words), &words), Some(vec!["src/chat_page.ts".to_string()]));
+    assert_eq!(code::clear_match(&code::find(r, &repo, &vague), &vague), None);
+    assert_eq!(code::clear_match(&code::find(r, &repo, &words[..1]), &words[..1]), None, "one word says too little");
+    let id = add(r, "work", "聊天页白屏", "wx3:1");
+    let action = json!({"title": "查聊天页", "instruction": "先看现有实现。", "repo": "shop", "look_for": words});
+    let cfg = fake_replies(r, &[&json!({"cards": [{"n": 1, "body": "反馈白屏。", "actions": [action]}]}).to_string()]);
+    let asked = calls(r);
+    pass(r, Some(&cfg)).unwrap();
+    assert_eq!((calls(r) - asked, card(r, "work", &id).actions[0].files.clone()), (1, vec!["src/chat_page.ts".to_string()]));
+}
+
+#[test]
+fn a_card_waits_until_its_session_has_been_quiet() {
+    let root = guard_root(); let r = root.path();
+    store_rows(r, &[row("wx3:1", "work", "群一", "乙", 60, "选哪个"), row("wx3:2", "work", "群一", "丙", 50, "几点开会")]);
+    let id = add(r, "work", "选定方案", "wx3:1");
+    let cfg = fake_replies(r, &[&answer("问选哪个。", &["对比两版方案"], ""), &answer("问几点开会。", &["查日程"], ""), &answer("已对比完。", &["起草结论"], "")]);
+    let run = || { pass(r, Some(&cfg)).unwrap(); calls(r) };
+    assert_eq!(run(), 1);
+    session(r, &id, "succeeded", &at(1), "建议选乙版。");
+    assert_eq!(run(), 1, "the owner may go on");
+    // A first card does not wait.
+    let other = add(r, "work", "确认会议时间", "wx3:2");
+    session(r, &id, "succeeded", &at(1), "建议选乙版。");
+    assert_eq!((run(), card(r, "work", &other).body.as_str(), card(r, "work", &id).body.as_str()), (2, "问几点开会。", "问选哪个。"));
+    session(r, &id, "succeeded", &at(4), "建议选乙版。");
+    assert_eq!((run(), card(r, "work", &id).body.as_str()), (3, "已对比完。"));
+}
+
+#[test]
+fn a_pass_comes_after_a_change_once_more_when_it_is_quiet_and_for_retries() {
+    let start = Instant::now();
+    let mut pace = Pace::new(start);
+    let mut due = |stamps: usize, secs: u64| pace.due(vec![None; stamps], start + Duration::from_secs(secs));
+    assert!(due(1, 30) && !due(1, 60), "a change");
+    assert!(due(2, 90) && !due(2, 120) && !due(2, 260), "another one starts the wait again");
+    assert!(due(2, 270) && !due(2, 300) && !due(2, 840), "quiet, once");
+    assert!(due(2, 870) && !due(2, 900), "idle");
+}
+
+#[test]
+fn files_are_fetched_before_anyone_clicks() {
+    let root = guard_root(); let r = root.path();
+    store_rows(r, &[row("wx3:1", "work", "群一", "乙", 60, "看下这个文件"), row("wx3:2", "work", "群一", "乙", 59, "[文件] 报价.xlsx")]);
+    let id = add(r, "work", "核对报价文件", "wx3:1");
+    let noted = |id: &str| attachments::list(r, "work", id).unavailable.len();
+    pass(r, Some(&fake_replies(r, &[&answer("要核对报价。", &["核对报价"], "")]))).unwrap();
+    let e = entry(r, "work", &id);
+    assert_eq!((noted("wx3:2"), e.fetched == e.basis), (1, true), "the file next to the message was looked for");
+    // Also while an agent works, for what waits behind its turn.
+    store_rows(r, &[row("wx3:3", "work", "群一", "乙", 5, "[文件] 新报价.xlsx")]);
+    Todos::new(r).update("work", &id, &json!({"append_children": ["进展：又发来一份 `wx3:3`"]})).unwrap();
+    session(r, &id, "running", "", "");
+    pass(r, Some(&fake_replies(r, &[]))).unwrap();
+    assert_eq!(noted("wx3:3"), 1);
 }
 
 #[test]

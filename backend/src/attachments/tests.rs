@@ -144,6 +144,54 @@ fn feishu_files_download_once_through_lark_cli_into_a_temp_dir() {
 }
 
 #[test]
+fn a_failed_feishu_download_is_tried_again_later() {
+    let tmp = root();
+    let r = tmp.path();
+    let sid = "om_retry01";
+    feishu_rows(r, "inbox/work", &[json!({"id": sid, "content": "<file key=\"one\" name=\"a.pdf\"/><file key=\"two\" name=\"b.pdf\"/>"})]);
+    let (calls, reachable) = (std::cell::Cell::new(0), std::cell::RefCell::new(vec!["one"]));
+    let run = |args: &[String], cwd: &Path| -> Result<()> {
+        calls.set(calls.get() + 1);
+        let key = args[args.iter().position(|a| a == "--file-key").unwrap() + 1].clone();
+        if !reachable.borrow().contains(&key.as_str()) { return Err("rc=1".into()); }
+        fs::write(cwd.join("downloaded"), key.as_bytes()).map_err(|e| e.to_string())
+    };
+    let get = || { let v = reference_with(r, sid, "work", &run).unwrap(); (v.items.len(), v.unavailable.len(), calls.get()) };
+    let later = || {
+        let dir = domain_source_dir(r, "work", sid);
+        let mut m = read_manifest(&dir).unwrap();
+        m.collected_at = (now() - Duration::minutes(RETRY_MINUTES)).to_rfc3339();
+        write_manifest(&dir, &m).unwrap();
+    };
+    assert_eq!(get(), (1, 1, 2));
+    assert_eq!(get(), (1, 1, 2), "not right away");
+    later();
+    reachable.borrow_mut().clear();
+    assert_eq!(get(), (1, 1, 4), "what is there stays");
+    assert_eq!(get(), (1, 1, 4), "the pause starts again");
+    later();
+    reachable.replace(vec!["one", "two"]);
+    assert_eq!(get(), (2, 0, 6));
+    later();
+    assert_eq!(get(), (2, 0, 6), "complete");
+}
+
+#[test]
+fn files_near_an_open_to_do_are_kept() {
+    let tmp = root();
+    let r = tmp.path();
+    let row = |id: &str, mins: i64, content: &str| json!({"id": id, "chat_id": "oc_a", "sender": "甲", "create_time": (now() - Duration::minutes(mins)).to_rfc3339(), "content": content});
+    feishu_rows(r, "inbox/work", &[row("om_ask00001", 10, "看下这里"), row("om_shot0001", 9, "<image key=\"img_1\"/>")]);
+    store_bytes(r, "work", "om_shot0001", KIND_FEISHU, "shot.png", b"x", Match::exact()).unwrap();
+    let store = Todos::new(r);
+    let tid = s(&store.add("work", "triage", "P2", "看登录页 `om_ask00001`", &json!({})).unwrap()["todo"]["id"]);
+    let expired = || { gc(r, now()); gc(r, now() + Duration::days(RETENTION_DAYS) + Duration::minutes(1))["domain_removed"].clone() };
+    assert_eq!(expired(), 0);
+    store.update("work", &tid, &json!({"done": true})).unwrap();
+    assert_eq!(expired(), 1);
+}
+
+#[test]
 fn wechat_mentions_without_a_plugin_are_unsupported() {
     let tmp = root();
     let r = tmp.path();

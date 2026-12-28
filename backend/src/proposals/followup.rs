@@ -99,12 +99,11 @@ pub fn todo_attachments_api(root: &Path, raw_domain: &str, raw_todo_id: &str, re
         }
     }
 
-    let todo_text = format!("{}\n{}", todo.text, todo.details.join("\n"));
     let (auto, notes) = task_session::collect_todo_attachments(
         root,
         &domain,
         &todo.source_ids,
-        &todo_text,
+        &todo.full_text(),
         &inputs,
         |sid| {
             if refresh {

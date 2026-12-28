@@ -5,16 +5,20 @@
 //! repositories and session results only; a second one picks the files of actions about code ([`code`]). A card is
 //! written again once its [`Workspace::basis`] changed. One with reply points also gets a draft through
 //! [`crate::draft_compose`]. Nothing is ever sent.
+mod api;
 mod code;
+mod replies;
 use super::{BrainConfig, oneshot, providers::redact_secrets};
 use crate::{
-    chat_rows, config::Domains, context::Context, domain_guard, draft_compose, events::{self, array}, evidence, feishu_ids,
-    http::{self, Http}, i18n::{self, Locale}, memory, next_input, outbox, overview, perf_cache::{self, FileStamp}, prompts,
-    projects::{self, ProjectRepo}, proposals, runners::managed_cli, sessions::{self, Scope},
-    signals::Signals, sources::{self, Collector}, sources_api, timestamps, todo_card::{self, Action, Card, Entry, Lead, Replied},
+    attachments, chat_rows, config::Domains, context::Context, domain_guard, draft_compose, events::{self, array}, evidence, feishu_ids,
+    i18n::{self, Locale}, memory, next_input, outbox, perf_cache::{self, FileStamp},
+    projects::{self, ProjectRepo}, prompts, proposals, runners::managed_cli, sessions::{self, Scope},
+    signals::Signals, sources::{self, Collector}, sources_api, task_session, timestamps, todo_card::{self, Action, Card, Entry, Lead, Replied},
     todos::{self, Todo, Todos}, untrusted, usage::{self, UsageRow}, util::{self, Lock, Result, s},
 };
+pub use api::card_api;
 use chrono::Local;
+use replies::{chat_of, find_reply};
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path, time::{Duration, Instant}};
 
@@ -23,22 +27,23 @@ const WORDING: u32 = 2;
 const EVERY_SECS: u64 = 30;
 /// Without any change on disk a pass is only due this often, for the retries.
 const IDLE_SECS: u64 = 600;
+/// A card waits this long after a turn of its session: the owner often goes on, and every writing costs engine calls.
+const QUIET_SECS: u64 = 180;
 /// Cards written in one pass, and in one call.
 const PER_PASS: usize = 20;
 const PER_CALL: usize = 6;
 const CALL_SECONDS: u64 = 180;
+/// No further to-do gets its files in a pass after this: a slow network must not hold up the cards.
+const FETCH_SECS: u64 = 60;
 const EFFORT: &str = "low";
 /// Pauses after the first, second and third failed attempt; a to-do gets no further one.
 const RETRY_SECS: [i64; 3] = [600, 3_600, 21_600];
-/// How far back every pass looks for the owner's replies. A new card also looks at everything since its message.
-const REPLY_HOURS: i64 = 72;
 const BEFORE: usize = 4;
 const AFTER: usize = 3;
 const MSG_CHARS: usize = 600;
 const NEAR_CHARS: usize = 200;
 const DETAIL_CHARS: usize = 600;
 const BODY_CHARS: usize = 240;
-const REPLIED_CHARS: usize = 200;
 const POINTS_CHARS: usize = 400;
 const MAX_ACTIONS: usize = 3;
 /// Messages triage noted on the to-do after the first one, newest last.
@@ -47,14 +52,33 @@ const RESULT_CHARS: usize = 800;
 /// A longer instruction is dropped: a cut one would say something else.
 const INSTRUCTION_CHARS: usize = 900;
 
+/// When the next pass is due.
+struct Pace { seen: Vec<Option<FileStamp>>, changed: Instant, ran: Instant, settled: bool }
+
+impl Pace {
+    fn new(now: Instant) -> Self { Self { seen: vec![], changed: now, ran: now, settled: true } }
+
+    /// After every change, once more when the sessions that ended with it have been quiet, and now and then for the retries.
+    fn due(&mut self, stamps: Vec<Option<FileStamp>>, now: Instant) -> bool {
+        let quiet = !self.settled && now - self.changed >= Duration::from_secs(QUIET_SECS);
+        if stamps != self.seen {
+            (self.seen, self.changed, self.settled) = (stamps, now, false);
+        } else if quiet {
+            self.settled = true;
+        } else if now - self.ran < Duration::from_secs(IDLE_SECS) {
+            return false;
+        }
+        self.ran = now;
+        true
+    }
+}
+
 /// Never returns: keeps the cards current while the server runs.
 pub fn watch(root: &Path) {
-    let (mut last, mut seen, mut ran) = (String::new(), vec![], Instant::now());
+    let (mut last, mut pace) = (String::new(), Pace::new(Instant::now()));
     while !crate::runtime::cancelled() {
         std::thread::sleep(Duration::from_secs(EVERY_SECS));
-        let now = stamps(root);
-        if now == seen && ran.elapsed() < Duration::from_secs(IDLE_SECS) { continue; }
-        (seen, ran) = (now, Instant::now());
+        if !pace.due(stamps(root), Instant::now()) { continue; }
         let error = run(root).err().map(|e| events::redact(&e, 200)).unwrap_or_default();
         // A lasting problem is logged once.
         if !error.is_empty() && error != last { events::log_warn(root, &format!("To-do cards: {error}")); }
@@ -87,7 +111,9 @@ pub(crate) fn pass(root: &Path, cfg: Option<&BrainConfig>) -> Result<()> {
         let done = store.list(&d.id, true).and_then(|todos| {
             let ws = Workspace { root, reg: &reg, id: &d.id, label: &d.label, inbox: &d.inbox, signals: Signals::load(root) };
             ws.tidy(&todos)?;
-            match cfg { Some(cfg) => ws.write(cfg, &todos, &mut left), None => Ok(()) }
+            let Some(cfg) = cfg else { return Ok(()) };
+            ws.fetch_files(&todos)?;
+            ws.write(cfg, &todos, &mut left)
         });
         // One workspace's problem does not stop the others.
         if let Err(e) = done { failed.get_or_insert(format!("{}: {e}", d.id)); }
@@ -116,27 +142,19 @@ fn due(e: Option<&Entry>, basis: &str, now: i64) -> bool {
     match pause { None => true, Some(Some(secs)) => now - e.tried_at >= secs, Some(None) => false }
 }
 
+/// The session's last turn ended less than [`QUIET_SECS`] ago.
+fn just_ended(session: Option<&Value>, now: i64) -> bool {
+    let ended = session.and_then(|v| micros(v["finished_at"].as_str()?));
+    ended.is_some_and(|at| (0..QUIET_SECS as i64).contains(&(now - at.div_euclid(1_000_000))))
+}
+
 fn micros(raw: &str) -> Option<i64> { timestamps::parse_str(raw).map(|t| t.micros) }
 fn row_time(row: &Value) -> &str { util::first_str(row, &["timestamp", "create_time", "received_at", "date"]).unwrap_or("") }
-fn chat_of(row: &Value) -> String { util::first_str(row, &["chat_id", "chat_username", "wx_chat_hash"]).unwrap_or("").into() }
 /// A stored WeChat group without a type says `p2p`, so its id decides.
 fn is_direct(row: &Value) -> bool { s(&row["chat_type"]).eq_ignore_ascii_case("p2p") && !s(&row["chat_username"]).ends_with("@chatroom") }
 /// The row of an answer about item `i`, which the prompt numbered from 1.
 fn numbered(rows: &Value, i: usize) -> Option<&Value> { array(rows).iter().find(|r| s(&r["n"]).trim().trim_start_matches('#').parse() == Ok(i + 1)) }
 fn tidy_text(raw: &str, cap: usize) -> String { util::clip(&util::clean(&redact_secrets(raw)), cap) }
-
-/// The owner's answer among `rows` (their own messages) to what they were asked last: a quote or thread reply to one of
-/// the to-do's messages, or a message of the same chat that triage noted on the to-do. The earliest counts.
-fn find_reply(e: &Entry, todo: &Todo, rows: &[Value]) -> Option<Replied> {
-    let asked = micros(&e.asked).unwrap_or(i64::MAX);
-    rows.iter().filter(|r| {
-        let id = s(&r["id"]);
-        if id.is_empty() || micros(row_time(r)).is_none_or(|at| at < asked) { return false; }
-        if ["reply_to", "thread_id"].iter().any(|k| r[*k].as_str().is_some_and(|q| q != id && todo.source_ids.iter().any(|i| i == q))) { return true; }
-        !e.chat.is_empty() && chat_of(r) == e.chat && todo.source_ids.contains(&id)
-    }).min_by_key(|r| micros(row_time(r)).unwrap_or(i64::MAX))
-        .map(|r| Replied { text: tidy_text(&s(&r["content"]), REPLIED_CHARS), message_id: s(&r["id"]), at: row_time(r).into() })
-}
 
 /// Link that opens the chat in the Feishu (or Lark) app.
 fn chat_url(row: &Value, cols: &[Collector], domain: &str) -> Option<String> {
@@ -172,25 +190,6 @@ impl Workspace<'_> {
         })
     }
 
-    fn mine(&self, row: &Value) -> bool { self.signals.is_self(row) }
-
-    /// The owner's messages of the last [`REPLY_HOURS`] in this workspace.
-    fn own_messages(&self) -> Vec<Value> {
-        let mut rows = array(&overview::feishu(self.root, self.inbox, (REPLY_HOURS / 24) as usize)["window_messages"]).to_vec();
-        rows.extend(overview::wechat_rows(self.root, REPLY_HOURS, 1000).into_iter().filter(|r| events::message_domain(self.reg, &r["domain"]).as_deref() == Some(self.id)));
-        rows.extend(chat_rows::recent(self.root, self.inbox, REPLY_HOURS).into_iter().map(|(_, r)| r));
-        rows.retain(|r| self.mine(r));
-        rows
-    }
-
-    /// The owner's messages in the chat of `id` since it was sent.
-    fn own_since(&self, id: &str, time: &str) -> Vec<Value> {
-        let Some(at) = micros(time) else { return vec![] };
-        let window = (Local::now().timestamp() - at.div_euclid(1_000_000)).max(0) + 60;
-        evidence::chat_neighbours(self.root, id, window).filter(|n| n.domain == self.id)
-            .map(|n| n.rows.into_iter().map(|(_, r)| r).filter(|r| self.mine(r)).collect()).unwrap_or_default()
-    }
-
     /// What the to-do's card depends on: its text, the messages noted on it and where its session stands.
     fn basis(&self, todo: &Todo, session: Option<&Value>) -> String {
         let details: Vec<&str> = todo.details.iter().map(String::as_str).filter(|d| !todos::is_workbench_note(d)).collect();
@@ -205,13 +204,34 @@ impl Workspace<'_> {
         !queue.paused && !queue.items.is_empty()
     }
 
+    /// Gets the pictures and files of the to-dos' messages, so a click never waits for a download. Again with every new
+    /// basis: messages may have come, and what could not be fetched may be there now.
+    fn fetch_files(&self, todos: &[Todo]) -> Result<()> {
+        let (cards, sessions) = (todo_card::load(self.root, self.id)?.cards, proposals::todo_session_summaries(self.root, self.id));
+        let started = Instant::now();
+        let mut fetched = vec![];
+        for t in todos.iter().filter(|t| is_open(t) && message_id(t).is_some()) {
+            let basis = self.basis(t, sessions.get(&t.id));
+            if cards.get(&t.id).is_some_and(|e| e.fetched == basis) { continue; }
+            // The next pass goes on.
+            if started.elapsed() >= Duration::from_secs(FETCH_SECS) { break; }
+            let fetch = |sid: &str| attachments::reference(self.root, sid, self.id);
+            task_session::collect_todo_attachments(self.root, self.id, &t.source_ids, &t.full_text(), &[], fetch);
+            fetched.push((t.id.clone(), basis));
+        }
+        if fetched.is_empty() { return Ok(()); }
+        todo_card::update(self.root, self.id, |doc| for (id, basis) in fetched { doc.cards.entry(id).or_default().fetched = basis; })
+    }
+
     fn write(&self, cfg: &BrainConfig, todos: &[Todo], left: &mut usize) -> Result<()> {
         let (before, now) = (todo_card::load(self.root, self.id)?.cards, Local::now().timestamp());
-        let running = proposals::todo_session_summaries(self.root, self.id);
+        let sessions = proposals::todo_session_summaries(self.root, self.id);
         let mut open: Vec<(&Todo, &str, String)> = todos.iter().filter(|t| is_open(t)).filter_map(|t| {
-            let (id, session) = (message_id(t)?, running.get(&t.id));
+            let (id, session, old) = (message_id(t)?, sessions.get(&t.id), before.get(&t.id));
             let basis = self.basis(t, session);
-            (due(before.get(&t.id), &basis, now) && !self.is_busy(t, session)).then_some((t, id, basis))
+            // A first card is never held back.
+            let waits = old.is_some_and(|e| e.card.is_some()) && just_ended(session, now);
+            (due(old, &basis, now) && !waits && !self.is_busy(t, session)).then_some((t, id, basis))
         }).collect();
         open.sort_by_cached_key(|(t, ..)| std::cmp::Reverse(newest_time(t)));
         open.truncate(PER_CALL.min(*left));
@@ -224,10 +244,12 @@ impl Workspace<'_> {
             (e.tried, e.tried_at) = (basis.clone(), now);
         })?;
         let (_, cols) = sources::load(self.root, self.reg)?;
+        // One for all: it keeps the message files it has read.
+        let mut context = Context::new(self.root);
         let items: Vec<Item> = open.iter().filter_map(|(t, id, basis)| {
-            let mut it = self.gather(t, id, &cols)?;
-            self.progress(&mut it, running.get(&t.id), before.get(&t.id));
-            (it.entry.basis, it.fresh) = (basis.clone(), !running.contains_key(&t.id));
+            let mut it = self.gather(&mut context, t, id, &cols)?;
+            self.progress(&mut context, &mut it, sessions.get(&t.id), before.get(&t.id));
+            (it.entry.basis, it.fresh) = (basis.clone(), !sessions.contains_key(&t.id));
             Some(it)
         }).collect();
         if items.is_empty() { return Ok(()); }
@@ -249,14 +271,14 @@ impl Workspace<'_> {
     }
 
     /// What has happened since the to-do was made: later messages, the session's result and the files it changed.
-    fn progress(&self, it: &mut Item, session: Option<&Value>, old: Option<&Entry>) {
+    fn progress(&self, context: &mut Context, it: &mut Item, session: Option<&Value>, old: Option<&Entry>) {
         let (todo, lines) = (it.todo, &mut it.lines);
         let loc = crate::runtime::locale(self.root);
         let tr = |key: &str, text: &str| prompts::tr(loc, key, &[("text", &untrusted::line_full(text))]);
         let first = message_id(todo).unwrap_or_default();
         let later: Vec<&String> = todo.source_ids.iter().filter(|id| *id != first).collect();
         for id in &later[later.len().saturating_sub(LATER)..] {
-            let Ok((200, doc)) = Context::new(self.root).query(events::date(), self.id, id) else { continue };
+            let Ok((200, doc)) = context.query(events::date(), self.id, id) else { continue };
             let m = &doc["message"];
             let own = m["direction"] == "out";
             let (who, time) = (if own { prompts::text(loc, "triage.me").into() } else { s(&m["sender"]) }, s(&m["timestamp"]));
@@ -276,8 +298,8 @@ impl Workspace<'_> {
     }
 
     /// The source message with a few lines around it; `None` when this workspace does not hold it.
-    fn gather<'t>(&self, todo: &'t Todo, id: &str, cols: &[Collector]) -> Option<Item<'t>> {
-        let (200, doc) = Context::new(self.root).query(events::date(), self.id, id).ok()? else { return None };
+    fn gather<'t>(&self, context: &mut Context, todo: &'t Todo, id: &str, cols: &[Collector]) -> Option<Item<'t>> {
+        let (200, doc) = context.query(events::date(), self.id, id).ok()? else { return None };
         let raw = evidence::source_row(self.root, id).filter(|(d, _)| d == self.id).map_or(Value::Null, |(_, row)| row);
         let (loc, m) = (crate::runtime::locale(self.root), &doc["message"]);
         let own = m["direction"] == "out" || self.mine(&raw);
@@ -357,10 +379,12 @@ impl Workspace<'_> {
         }).collect())
     }
 
-    /// Lets the engine pick the files of actions about code, among those that hold the words it asked for.
+    /// The files of actions about code. When git's answer is not clear, the engine picks among the files that hold the
+    /// words it asked for.
     fn pick_files(&self, cfg: &BrainConfig, loc: Locale, cards: &mut [(Entry, Vec<Planned>)]) -> Result<()> {
         let mut found: Vec<(&mut Planned, Vec<code::Found>)> = cards.iter_mut().flat_map(|(_, plan)| plan).filter_map(|p| {
             let files = code::find(self.root, Path::new(&p.repo.as_ref().filter(|r| r.is_git)?.path), &p.terms);
+            if let Some(clear) = code::clear_match(&files, &p.terms) { p.files = clear; return None; }
             (!files.is_empty()).then_some((p, files))
         }).collect();
         if found.is_empty() { return Ok(()); }
@@ -468,29 +492,6 @@ fn clean_actions(loc: Locale, raw: &[Value], repos: &[ProjectRepo]) -> Vec<Plann
     }
     out.truncate(MAX_ACTIONS);
     out
-}
-
-fn target(root: &Path, domain: &str, todo_id: &str) -> Result<std::result::Result<(String, Todo), Http>> {
-    let store = Todos::new(root);
-    let Some(domain) = store.lookup(domain.trim())? else { return Ok(Err(http::error(400, "domain 必须为单一明确域"))) };
-    Ok(match store.get(&domain, todo_id.trim())? {
-        Some(todo) => Ok((domain, todo)),
-        None => Err(http::error(404, format!("todo_id {} 不属于域 {domain}", todo_id.trim()))),
-    })
-}
-
-/// The draft a card shows: the to-do's newest one the owner did not discard.
-fn draft_of(root: &Path, domain: &str, todo_id: &str) -> Result<Option<outbox::Draft>> {
-    Ok(outbox::list_filtered(root, Some(domain), None, Some(todo_id))?.into_iter().find(|d| d.status != "discarded"))
-}
-
-/// `GET /api/todos/card?domain=&todo_id=` → `{ok, card}`; `card.draft` is the reply draft when there is one.
-pub fn card_api(root: &Path, domain: &str, todo_id: &str) -> Result<Http> {
-    let (domain, todo) = match target(root, domain, todo_id)? { Ok(t) => t, Err(e) => return Ok(e) };
-    let Some(card) = todo_card::load(root, &domain)?.cards.remove(&todo.id).and_then(|e| e.card) else { return Ok((200, json!({"ok": true, "card": null}))) };
-    let mut view = json!(card);
-    if let Some(d) = draft_of(root, &domain, &todo.id)? { view["draft"] = json!({"id": d.id, "text": d.text, "to": d.to, "channel": d.channel, "status": d.status}); }
-    Ok((200, json!({"ok": true, "card": view})))
 }
 
 #[cfg(test)]

@@ -145,7 +145,7 @@ pub(crate) fn infer_todo_draft_defaults(root: &Path, domain: &str, todo_id: &str
         else if crate::wechat_policy::is_wechat_id(sid) { "wechat" }
         else { crate::chat_rows::of_id(sid).map_or("other", |k| k.kind) }
     }).unwrap_or("other").to_string();
-    let blob = format!("{}\n{}", todo.text, todo.details.join("\n"));
+    let blob = todo.full_text();
     if channel == "other" {
         if blob.contains("飞书") { channel = "feishu".into(); }
         else if blob.contains("微信") && !blob.contains("企业微信") { channel = "wechat".into(); }

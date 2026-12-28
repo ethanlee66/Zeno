@@ -173,7 +173,7 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
     if let Some(tid) = todo_id.as_deref() {
         if !artifacts::valid_todo_id(tid) { return Err("todo_id 格式无效".into()); }
         let Some(todo) = store.get(&domain, tid)? else { return Err(format!("todo_id {tid} 不属于域 {domain} 或不存在")) };
-        todo_text = format!("{}\n{}", todo.text, todo.details.join("\n"));
+        todo_text = todo.full_text();
         todo_sources = todo.source_ids;
     }
     let clean_title = util::clean(input.title.trim());

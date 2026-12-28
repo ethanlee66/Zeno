@@ -35,6 +35,12 @@ pub(super) fn clean_terms(raw: impl IntoIterator<Item = String>) -> Vec<String> 
     out
 }
 
+/// The files to start from when a few hold every word, so the model need not be asked again.
+pub(super) fn clear_match(found: &[Found], terms: &[String]) -> Option<Vec<String>> {
+    let all: Vec<String> = found.iter().filter(|f| f.terms.len() == terms.len()).map(|f| f.path.clone()).collect();
+    (terms.len() > 1 && (1..=MAX_FILES).contains(&all.len())).then_some(all)
+}
+
 /// Tracked files that hold or are named after `terms`, the ones with the most of them first.
 pub(super) fn find(root: &Path, repo: &Path, terms: &[String]) -> Vec<Found> {
     if terms.is_empty() { return vec![]; }

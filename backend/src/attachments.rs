@@ -47,6 +47,8 @@ pub const RETENTION_DAYS: i64 = 7;
 /// Non-mail references (downloads) the periodic sweep starts per tick.
 const SWEEP_DOWNLOADS_PER_TICK: usize = 5;
 const DOWNLOAD_TIMEOUT_SECS: f64 = 120.0;
+/// A Feishu download that failed is not tried again before this, so a start right after a failed one does not wait for it.
+const RETRY_MINUTES: i64 = 5;
 const NAME_MAX_CHARS: usize = 200;
 
 pub const KIND_MAIL: &str = "mail";
@@ -644,8 +646,15 @@ fn download_feishu(root: &Path, run: Runner, profile: &str, message_id: &str, r:
     Ok((name, bytes))
 }
 
+/// Something could not be downloaded, and the last attempt was a while ago.
+fn feishu_retry_due(m: &Manifest) -> bool {
+    m.unavailable.iter().any(|u| u.reason == REASON_NOT_FOUND)
+        && parse_at(&m.collected_at).is_none_or(|t| now() - t >= Duration::minutes(RETRY_MINUTES))
+}
+
 fn reference_feishu(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Path, run: Runner) -> Result<()> {
-    if read_manifest(dir).is_some() { return Ok(()); }
+    let earlier = read_manifest(dir);
+    if earlier.as_ref().is_some_and(|m| !feishu_retry_due(m)) { return Ok(()); }
     let message_id = s(&row["id"]);
     if !message_id.starts_with("om_") || message_id.len() > 128 || !message_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
         return Err("飞书消息 id 无效".into());
@@ -661,6 +670,13 @@ fn reference_feishu(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Pat
         }
     }
     let _lock = Lock::acquire(root, LOCK)?;
+    if let Some(mut m) = earlier {
+        m.collected_at = util::iso_now();
+        // Nothing more than before: what was recorded stays true.
+        if fetched.len() <= read_metas(dir).len() { return write_manifest(dir, &m); }
+        m.unavailable.clear();
+        write_manifest(dir, &m)?;
+    }
     for (name, bytes) in fetched {
         if let Err(r) = store_in(dir, sid, KIND_FEISHU, &name, &bytes, Match::exact(), Some(MAX_PER_MESSAGE)) {
             missing.push(Unavailable { name: clean_name(&name), size: bytes.len() as u64, reason: r.into() });
@@ -963,6 +979,12 @@ fn referenced_sources(root: &Path, domain: &str) -> Option<HashSet<String>> {
     Some(out)
 }
 
+/// Files near the messages of the open to-dos ([`sibling_sources`]): fetched ahead for a session that has not begun.
+fn siblings_of_open(root: &Path, domain: &str) -> HashSet<String> {
+    let todos = Todos::new(root).list(domain, true).unwrap_or_default();
+    todos.iter().filter(|t| !t.done && !t.rejected).flat_map(|t| sibling_sources(root, domain, &t.source_ids, &t.full_text(), &[])).collect()
+}
+
 /// Deletes expired cache entries (24 h after triage, 7 days untriaged), domain copies unreferenced for 7 days and
 /// stale download temp dirs. Returns counts.
 pub fn gc(root: &Path, at: DateTime<FixedOffset>) -> Value {
@@ -991,6 +1013,8 @@ pub fn gc(root: &Path, at: DateTime<FixedOffset>) -> Value {
     for ddir in dirs(&b) {
         let Some(domain) = ddir.file_name().and_then(|n| n.to_str()).filter(|n| valid_dir_name(n)).map(str::to_string) else { continue };
         let Some(refs) = referenced_sources(root, &domain) else { continue };
+        // Read only when something is about to go.
+        let siblings = std::cell::LazyCell::new(|| siblings_of_open(root, &domain));
         for d in dirs(&ddir) {
             let Some(mut m) = read_manifest(&d) else { continue };
             if refs.contains(&m.source_id) {
@@ -998,7 +1022,10 @@ pub fn gc(root: &Path, at: DateTime<FixedOffset>) -> Value {
                 continue;
             }
             match m.unreferenced_since.as_deref().and_then(parse_at) {
-                Some(since) if since + Duration::days(RETENTION_DAYS) <= at => { if fs::remove_dir_all(&d).is_ok() { domain_removed += 1; } }
+                Some(since) if since + Duration::days(RETENTION_DAYS) <= at => {
+                    if siblings.contains(&m.source_id) { m.unreferenced_since = None; let _ = write_manifest(&d, &m); continue; }
+                    if fs::remove_dir_all(&d).is_ok() { domain_removed += 1; }
+                }
                 Some(_) => {}
                 None => { m.unreferenced_since = Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)); let _ = write_manifest(&d, &m); }
             }
