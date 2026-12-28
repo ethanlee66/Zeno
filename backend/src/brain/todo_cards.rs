@@ -18,6 +18,8 @@ use chrono::Local;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path, time::{Duration, Instant}};
 
+/// Raised when the prompt changes so much that the cards are worth writing again.
+const WORDING: u32 = 2;
 const EVERY_SECS: u64 = 30;
 /// Without any change on disk a pass is only due this often, for the retries.
 const IDLE_SECS: u64 = 600;
@@ -144,8 +146,8 @@ fn chat_url(row: &Value, cols: &[Collector], domain: &str) -> Option<String> {
     Some(format!("https://applink.{}/client/chat/open?openChatId={chat}", if lark { "larksuite.com" } else { "feishu.cn" }))
 }
 
-/// A to-do on its way to a card.
-struct Item<'a> { todo: &'a Todo, entry: Entry, lead: Lead, lines: Vec<String> }
+/// A to-do on its way to a card. `fresh`: it has no session yet.
+struct Item<'a> { todo: &'a Todo, entry: Entry, lead: Lead, lines: Vec<String>, fresh: bool }
 
 struct Workspace<'a> { root: &'a Path, reg: &'a Domains, id: &'a str, label: &'a str, inbox: &'a str, signals: Signals }
 
@@ -193,7 +195,7 @@ impl Workspace<'_> {
     fn basis(&self, todo: &Todo, session: Option<&Value>) -> String {
         let details: Vec<&str> = todo.details.iter().map(String::as_str).filter(|d| !todos::is_workbench_note(d)).collect();
         let turn = session.map(|v| json!([v["session_id"], v["session_status"], v["finished_at"]]));
-        util::sha256(json!([todo.text, details, todo.source_ids, turn]).to_string(), 16)
+        util::sha256(json!([WORDING, todo.text, details, todo.source_ids, turn]).to_string(), 16)
     }
 
     /// An agent works on the to-do or is about to: its card would be outdated right away.
@@ -225,7 +227,7 @@ impl Workspace<'_> {
         let items: Vec<Item> = open.iter().filter_map(|(t, id, basis)| {
             let mut it = self.gather(t, id, &cols)?;
             self.progress(&mut it, running.get(&t.id), before.get(&t.id));
-            it.entry.basis = basis.clone();
+            (it.entry.basis, it.fresh) = (basis.clone(), !running.contains_key(&t.id));
             Some(it)
         }).collect();
         if items.is_empty() { return Ok(()); }
@@ -294,7 +296,7 @@ impl Workspace<'_> {
         lines.push(tr("card.source", &format!("{place}{}", line(&json!({"direction": if own { "out" } else { "in" }, "sender": m["sender"], "timestamp": m["timestamp"], "content": m["content"]}), MSG_CHARS))));
         lines.extend(array(&doc["after"]).iter().take(AFTER).map(|m| tr("card.after", &line(m, NEAR_CHARS))));
         Some(Item {
-            todo, lines,
+            todo, lines, fresh: false,
             entry: Entry { chat: chat_of(&raw), asked: s(&m["timestamp"]), own, ..Default::default() },
             lead: Lead {
                 sender: s(&m["sender"]), chat_name, chat_type: if raw.is_null() { s(&m["chat_type"]) } else if is_direct(&raw) { "p2p".into() } else { s(&raw["chat_type"]) },
@@ -385,7 +387,8 @@ impl Workspace<'_> {
     fn card(&self, loc: Locale, it: Item, raw: &Value, facts: &[String], repos: &[ProjectRepo]) -> Option<(Entry, Vec<Planned>)> {
         let body = tidy_text(&s(&raw["body"]), BODY_CHARS);
         if body.is_empty() { return None; }
-        let actions = clean_actions(loc, array(&raw["actions"]), repos);
+        let mut actions = clean_actions(loc, array(&raw["actions"]), repos);
+        if actions.is_empty() && it.fresh { actions.push(Planned::any(loc)); }
         let mut points = Some(tidy_text(&s(&raw["reply_points"]), POINTS_CHARS)).filter(|p| !p.is_empty() && !it.entry.own);
         if let Some(p) = &points {
             let title = title_of(it.todo);
@@ -425,6 +428,11 @@ impl Workspace<'_> {
 }
 
 impl Planned {
+    /// Nothing better came: a to-do can still be started without typing.
+    fn any(loc: Locale) -> Self {
+        Self { text: prompts::text(loc, "card.action.any").into(), prompt: prompts::text(loc, "card.action.any.prompt").into(), repo: None, terms: vec![], files: vec![] }
+    }
+
     /// The button and its whole instruction: where the code is and which files to start from are added as facts.
     fn into_action(self, loc: Locale) -> Action {
         let mut prompt = self.prompt;

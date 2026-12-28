@@ -208,6 +208,21 @@ fn a_card_follows_new_messages_and_finished_turns() {
 }
 
 #[test]
+fn a_new_to_do_always_has_something_to_click() {
+    let root = guard_root(); let r = root.path();
+    store_rows(r, &[row("wx3:1", "work", "群一", "乙", 60, "明天三点开会")]);
+    let id = add(r, "work", "参加会议", "wx3:1");
+    let cfg = fake_replies(r, &[&answer("通知明天三点开会。", &[], "")]);
+    pass(r, Some(&cfg)).unwrap();
+    let a = card(r, "work", &id).actions;
+    assert_eq!((a.len(), a[0].text.as_str(), a[0].prompt.as_str()), (1, "帮我处理这条待办", prompts::text(Locale::ZhCn, "card.action.any.prompt")));
+    // Once Zeno has worked on it, no next step means that there is none.
+    session(r, &id, "succeeded", "2026-12-28T10:00:00+08:00", "都准备好了。");
+    pass(r, Some(&cfg)).unwrap();
+    assert!(card(r, "work", &id).actions.is_empty());
+}
+
+#[test]
 fn a_click_during_the_writing_keeps_the_old_card() {
     let root = guard_root(); let r = root.path();
     store_rows(r, &[row("wx3:1", "work", "群一", "乙", 60, "选哪个")]);
@@ -355,7 +370,7 @@ fn sample_prompt(r: &Path, loc: Locale, texts: [&str; 6]) -> String {
     let repo: ProjectRepo = serde_json::from_value(json!({"name": "portal", "path": "/x", "exists": true, "is_git": true, "about": about, "source": "registered"})).unwrap();
     let lines = vec![tr("card.detail", detail), tr("card.before", before), tr("card.source", source), tr("card.after", after)];
     let ws = Workspace { root: r, reg: &reg, id: "work", label: &reg.domains[0].label, inbox: &reg.domains[0].inbox, signals: Signals { aliases: vec!["Owner".into()], allow_filehelper: false } };
-    ws.prompt(loc, &[Item { todo: &todo, entry: Entry::default(), lead: Lead::default(), lines }], &[detail.into()], &[repo])
+    ws.prompt(loc, &[Item { todo: &todo, entry: Entry::default(), lead: Lead::default(), lines, fresh: true }], &[detail.into()], &[repo])
 }
 
 #[test]

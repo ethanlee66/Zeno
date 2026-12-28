@@ -71,10 +71,9 @@ function Meta({ card, now }: { card: TodoCard; now: number }) {
   );
 }
 
-/** A tap on the row starts it; the arrow at its end only shows what it would send. */
-function ActionRow({ action, first, disabled, starting, onStart }: {
+/** A tap on the button starts it; the arrow beside it only shows what it would send. */
+function ActionRow({ action, disabled, starting, onStart }: {
   action: CardAction;
-  first: boolean;
   disabled: boolean;
   starting: boolean;
   onStart: () => void;
@@ -87,11 +86,11 @@ function ActionRow({ action, first, disabled, starting, onStart }: {
     setOpen(!open);
   };
   return (
-    <View style={!first && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line }}>
+    <View>
       <View style={local.row}>
-        <Press flat disabled={disabled || action.used} busy={starting} onPress={onStart} style={styles.fill}>
+        <Press flat disabled={disabled || action.used} busy={starting} onPress={onStart} style={local.action}>
           {(pressed) => (
-            <View style={[local.start, pressed && { backgroundColor: c.held }]}>
+            <View style={[local.start, { borderColor: c.line, backgroundColor: action.used ? "transparent" : pressed ? c.held : c.card }]}>
               <View style={local.mark}>
                 {starting ? (
                   <Spinner size={16} />
@@ -99,7 +98,7 @@ function ActionRow({ action, first, disabled, starting, onStart }: {
                   <Icon name={action.used ? "check" : "send"} size={16} color={action.used ? c.inkMuted : c.brandInk} />
                 )}
               </View>
-              <View style={styles.fill}>
+              <View style={local.label}>
                 <Txt tone={action.used ? "inkMuted" : "ink"}>{action.text}</Txt>
                 {repo !== "" && (
                   <Txt size="small" tone="inkMuted">
@@ -167,12 +166,11 @@ export function TodoCardView({ card, now, canSend, running, busy, problem, onAct
       {parts.actions && canSend && (
         <View style={local.part}>
           <Txt bold>{words.actions}</Txt>
-          <View>
-            {card.actions.map((a, i) => (
+          <View style={local.part}>
+            {card.actions.map((a) => (
               <ActionRow
                 key={a.id}
                 action={a}
-                first={i === 0}
                 disabled={busy}
                 starting={busy && starting === a.id}
                 onStart={() => void start(a.id)}
@@ -203,11 +201,21 @@ const local = StyleSheet.create({
   part: { gap: 8 },
   asked: { gap: 6 },
   row: { flexDirection: "row", alignItems: "center" },
-  start: { minHeight: 44, flexDirection: "row", gap: 10, paddingVertical: 10, borderRadius: 10, borderCurve: "continuous" },
+  action: { flexShrink: 1 },
+  start: {
+    minHeight: 44,
+    flexDirection: "row",
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 14,
+    borderCurve: "continuous",
+  },
+  label: { flexShrink: 1 },
   /** As high as the first line of the label beside it. */
   mark: { width: 16, height: 22, justifyContent: "center" },
   more: { width: 44, height: 44, borderRadius: 10, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
   turned: { transform: [{ rotate: "180deg" }] },
-  /** Lines up with the label. */
-  prompt: { paddingLeft: 26, paddingRight: 12, paddingBottom: 12 },
+  prompt: { paddingTop: 8, paddingHorizontal: 14 },
 });

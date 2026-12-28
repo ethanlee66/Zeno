@@ -28,16 +28,19 @@ function ActionRow({ action, disabled, starting, onStart }: { action: CardAction
   const { repo, files } = actionTarget(action);
   const used = Boolean(action.used_at);
   return (
-    <li className="py-1">
+    <li>
       <div className="flex items-center gap-1">
         <button
           type="button"
           disabled={disabled || used}
           onClick={onStart}
-          className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-2 text-left transition enabled:hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
+          className={cn(
+            "group inline-flex max-w-full min-w-0 items-center gap-3 rounded-lg border px-3.5 py-2 text-left transition focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none",
+            used ? "border-line" : "border-line-strong bg-surface enabled:hover:bg-hover enabled:active:scale-[0.99]",
+          )}
         >
-          <span className="min-w-0 flex-1 space-y-0.5">
-            <span className={cn("block text-sm font-medium break-words", used ? "text-ink-3" : "text-ink")}>{action.text}</span>
+          <span className="min-w-0 space-y-0.5">
+            <span className={cn("block text-sm break-words", used ? "text-ink-3" : "text-ink")}>{action.text}</span>
             {repo && <RepoFiles repo={repo} files={files} />}
           </span>
           {used ? <Check className="h-4 w-4 shrink-0 text-ink-3" role="img" aria-label={tc.actionUsed} />
@@ -51,7 +54,7 @@ function ActionRow({ action, disabled, starting, onStart }: { action: CardAction
         </Tooltip>
       </div>
       <Collapsible open={open} mountOnFirstOpen>
-        <p className="px-2 pt-1 pb-2 text-sm leading-[1.7] break-words whitespace-pre-wrap text-ink-2">{renderInlineRich(action.prompt)}</p>
+        <p className="pt-2 pb-1 text-sm leading-[1.7] break-words whitespace-pre-wrap text-ink-2">{renderInlineRich(action.prompt)}</p>
       </Collapsible>
     </li>
   );
@@ -67,7 +70,7 @@ export function TodoCardActions({ actions, busy, onAction }: { actions: CardActi
   }
 
   return (
-    <ul className="-mx-2 divide-y divide-line">
+    <ul className="space-y-2">
       {actions.filter((a) => a.text.trim()).map((a) => (
         <ActionRow key={a.id} action={a} disabled={busy} starting={starting === a.id} onStart={() => void start(a.id)} />
       ))}

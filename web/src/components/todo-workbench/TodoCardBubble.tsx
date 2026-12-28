@@ -14,7 +14,7 @@ import { RepoFiles, TodoCardActions } from "./TodoCardActions";
 /** Files named per repository; the window has them all. */
 const FILES_SHOWN = 4;
 const LINK_CLS = "font-medium text-blue-600 transition hover:text-blue-700 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none";
-const Heading = ({ children }: { children: ReactNode }) => <h3 className="text-xs font-medium text-ink-3">{children}</h3>;
+const Heading = ({ children }: { children: ReactNode }) => <h3 className="text-sm font-semibold text-ink">{children}</h3>;
 
 /** Who asked, where and when; the chat opens there or shows the message here. */
 function LeadLine({ card, onMsg }: { card: TodoCard; onMsg: (id: string) => void }) {
@@ -104,14 +104,14 @@ export function TodoCardBubble({ card, title, changes, busy, children, original,
         <ChangedFiles changes={changes} />
 
         {parts.actions && (
-          <section className="space-y-1">
+          <section className="space-y-2">
             <Heading>{tc.actions}</Heading>
             <TodoCardActions actions={card.actions} busy={busy} onAction={onAction} />
           </section>
         )}
 
         {parts.reply && draft && (
-          <section className="space-y-1.5">
+          <section className="space-y-2">
             <div className="flex items-center justify-between gap-3">
               <Heading>{tc.reply(draft.to.trim() || card.lead.sender.trim())}</Heading>
               <div className="-mr-2 flex shrink-0 items-center gap-0.5">
@@ -121,7 +121,7 @@ export function TodoCardBubble({ card, title, changes, busy, children, original,
                 <Button variant="ghost" size="xs" onClick={onEditReply}><Pencil className="h-3 w-3" />{tc.edit}</Button>
               </div>
             </div>
-            <p className="border-l-2 border-line-strong pl-3 text-sm leading-[1.75] break-words whitespace-pre-wrap text-ink">{draft.text}</p>
+            <p className="rounded-lg bg-surface px-3.5 py-3 text-sm leading-[1.75] break-words whitespace-pre-wrap text-ink">{draft.text}</p>
           </section>
         )}
 
