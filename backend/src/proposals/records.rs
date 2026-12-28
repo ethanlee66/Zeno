@@ -23,6 +23,9 @@ pub(super) fn domain_dir(root: &Path, domain: &str) -> PathBuf { root.join("stat
 pub(super) fn proposal_path(root: &Path, domain: &str, id: &str) -> PathBuf { domain_dir(root, domain).join(format!("{id}.json")) }
 pub(crate) fn proposal_lock(root: &Path, domain: &str, id: &str) -> Result<Lock> { Lock::acquire(root, &format!("proposal-{domain}-{id}.lock")) }
 pub(crate) fn read_domain_proposals(root: &Path, domain: &str) -> Vec<ActionProposal> { cache::load_domain_proposals_cached(&domain_dir(root, domain)) }
+/// The order of sessions by their last change. A session often ends in the same second as the one that takes over begins:
+/// then the newer one is the later.
+pub(crate) fn by_time(a: &ActionProposal, b: &ActionProposal) -> std::cmp::Ordering { (&a.updated_at, &a.created_at).cmp(&(&b.updated_at, &b.created_at)) }
 /// `a` (else `b`, when `a` does not parse) is at or after `cutoff`: the periodic harvest's live window.
 pub(crate) fn is_recent(a: &str, b: &str, cutoff: chrono::DateTime<chrono::Utc>) -> bool {
     [a, b].into_iter().find_map(|r| chrono::DateTime::parse_from_rfc3339(r).ok()).is_some_and(|at| at >= cutoff)
@@ -134,7 +137,7 @@ pub fn list(root: &Path, domain: Option<&str>, todo_id: Option<&str>, session_id
             items.push(doc);
         }
     }
-    items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    items.sort_by(|a, b| by_time(b, a));
     Ok(json!({ "ok": true, "proposals": items }))
 }
 
@@ -212,7 +215,7 @@ pub fn todo_session_summaries(root: &Path, domain: &str) -> BTreeMap<String, Val
         return cached.clone();
     }
     let mut list = read_domain_proposals(root, domain);
-    list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    list.sort_by(|a, b| by_time(b, a));
     let mut map = BTreeMap::new();
     for p in list {
         if p.kind != KIND_TASK_SESSION || p.replaced_by.is_some()

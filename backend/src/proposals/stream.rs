@@ -2,7 +2,7 @@
 use super::{
     ActionProposal, KIND_TASK_SESSION, harvest::run_post_harvest_hooks, harvest_probed, harvest_target,
     read_domain_proposals, read_proposal, read_session_summary,
-    records::{non_empty_str, not_found, resolve_proposal_target, runner_opt},
+    records::{by_time, non_empty_str, not_found, resolve_proposal_target, runner_opt},
 };
 use crate::{http::Http, runners, util::Result};
 use serde_json::json;
@@ -103,7 +103,7 @@ pub fn active_session_for_todo(root: &Path, domain: &str, todo_id: &str) -> Opti
     let tid = non_empty_str(Some(todo_id))?;
     let mut matching: Vec<_> = read_domain_proposals(root, domain).into_iter()
         .filter(|p| p.kind == KIND_TASK_SESSION && p.todo_id.as_deref() == Some(tid)).collect();
-    matching.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    matching.sort_by(|a, b| by_time(b, a));
     matching.into_iter().find_map(|p| active_turn(root, p))
 }
 

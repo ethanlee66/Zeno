@@ -167,6 +167,11 @@ mod tests {
         let left = managed_cli::read_messages(r, &s(&p["receipt"]["session_id"]), 9);
         assert_eq!(left.iter().map(|m| m.turn.unwrap()).collect::<Vec<_>>(), [1, 1]);
         assert_eq!(e.listed().len(), 2);
+        // The new one goes on, also when it began in the second the old one ended.
+        for (id, created) in [(&p["id"], "2026-12-01T10:00:00+09:00"), (&out["proposal"]["id"], "2026-12-01T10:05:00+09:00")] {
+            proposals::update_proposal(r, "work", id.as_str().unwrap(), |p| { (p.created_at, p.updated_at) = (created.into(), "2026-12-01T10:05:00+09:00".into()); true }).unwrap();
+        }
+        assert_eq!(Scope::todo("work", &e.tid).current_session(r).unwrap().unwrap().id, s(&out["proposal"]["id"]));
         // The new session keeps its own conversation: nothing there can be replaced.
         super::super::settle_finished_turn(r, &Scope::todo("work", &e.tid));
         assert_eq!(e.send(json!({"message": "改", "rewind_turn": 1})).1["code"], "rewind_unsupported");

@@ -6,7 +6,7 @@ use super::{
     followup::format_display_with_uploads, followup_session_as,
     message_model::{body_model_source, model_changed, picked_source, session_model}, parse_model_options_value,
     proposal_lock, read_domain_proposals, read_proposal, read_session_summary,
-    records::{non_empty_value, resolve_single_domain, runner_opt}, save_proposal, start_record, update_proposal,
+    records::{by_time, non_empty_value, resolve_single_domain, runner_opt}, save_proposal, start_record, update_proposal,
 };
 use crate::{
     artifacts, brain::providers, http::Http, i18n::Locale, projects, prompts, runners, task_models,
@@ -80,22 +80,21 @@ fn is_reusable(p: &ActionProposal, todo_id: &str) -> bool {
 /// The latest (or named) started session of a todo whose workspace still exists: what a workbench message continues.
 pub(crate) fn reusable_session(root: &Path, domain: &str, todo_id: &str, proposal_id: Option<&str>) -> Result<Option<ActionProposal>> {
     if let Some(pid) = proposal_id { return Ok(read_proposal(root, domain, pid)?.filter(|p| is_reusable(p, todo_id))); }
-    Ok(read_domain_proposals(root, domain).into_iter().filter(|p| is_reusable(p, todo_id)).max_by(|a, b| a.updated_at.cmp(&b.updated_at)))
+    Ok(read_domain_proposals(root, domain).into_iter().filter(|p| is_reusable(p, todo_id)).max_by(by_time))
 }
 
 /// The todo's latest session in `repo`, also when it has been elsewhere since: its unmerged work is there.
 fn session_in_repo(root: &Path, domain: &str, todo_id: &str, repo: &str) -> Option<ActionProposal> {
     read_domain_proposals(root, domain).into_iter()
         .filter(|p| is_reusable(p, todo_id) && !p.payload.is_session_dir() && same_repo_target(root, domain, &p.payload.repo_path, repo))
-        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        .max_by(by_time)
 }
 
 /// The session the to-do had before `pid`.
 fn previous_session(root: &Path, domain: &str, todo_id: &str, pid: &str) -> Option<ActionProposal> {
-    let mut earlier: Vec<_> = read_domain_proposals(root, domain).into_iter()
-        .filter(|p| p.id != pid && p.kind == KIND_TASK_SESSION && p.todo_id.as_deref() == Some(todo_id) && p.status == "executed" && p.replaced_by.is_none()).collect();
-    earlier.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    earlier.into_iter().next()
+    read_domain_proposals(root, domain).into_iter()
+        .filter(|p| p.id != pid && p.kind == KIND_TASK_SESSION && p.todo_id.as_deref() == Some(todo_id) && p.status == "executed" && p.replaced_by.is_none())
+        .max_by(by_time)
 }
 
 /// Files of the to-do's messages that `session` does not have yet. Only what is on this computer: the caller holds the

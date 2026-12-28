@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- **The next message stays with the new session**: when a to-do changed to another session within the same second its earlier one ended, the next message could go to the earlier one.
 - **A to-do can go back to a repository it worked in before**: starting a second session there failed because the branch name was already taken. It now gets a name of its own.
 - **A Feishu picture or file that could not be downloaded is tried again**: after one failure, for example while offline, it stayed missing for good. Files near the messages of an open to-do are also no longer cleaned up after a week.
 - **Background triage picks up memory changes during the day**: a continued conversation got the workspace's memory only at the start. It now also gets the memory that matters for the new messages, each line once, and starts afresh when a rule or preference changes or a line it has seen is edited or removed.
