@@ -1,6 +1,6 @@
 //! Editing a sent message of a task session: which messages allow it, and what the record forgets with the removed turns.
 use super::{ActionProposal, CREATED_BY_TODO_ADE, prompt::write_session_summary, read_proposal};
-use crate::{next_input::{VIA_OWNER, VIA_SUGGESTED}, runners::SessionMessage, session_store::runner as store, sessions::Scope, util::Result, verify};
+use crate::{next_input::{VIA_CARD, VIA_OWNER, VIA_SUGGESTED}, runners::SessionMessage, session_store::runner as store, sessions::Scope, util::Result, verify};
 use std::path::Path;
 
 /// The session can go back: Zeno runs its turns itself, its workspace is there, and it is the one the next message
@@ -13,7 +13,7 @@ fn can_rewind(root: &Path, p: &ActionProposal) -> bool {
 
 /// The owner wrote it. The first message only where a new session can take its place.
 fn is_editable(p: &ActionProposal, m: &SessionMessage) -> bool {
-    m.role == "user" && matches!(m.via.as_deref(), None | Some(VIA_OWNER | VIA_SUGGESTED))
+    m.role == "user" && matches!(m.via.as_deref(), None | Some(VIA_CARD | VIA_OWNER | VIA_SUGGESTED))
         && m.turn.is_some_and(|t| t > 1 || t == 1 && p.todo_id.is_some() && p.created_by == CREATED_BY_TODO_ADE)
 }
 

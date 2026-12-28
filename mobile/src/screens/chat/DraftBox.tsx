@@ -20,8 +20,9 @@ function voiceLine(draft: OutboxDraft): string | null {
   }
 }
 
-/** Interactive outbox draft card shared by Ask Zeno and to-do details: edit, copy, discard + reply-voice note. */
-export function DraftBox({ draft: given, canEdit }: { draft: OutboxDraft; canEdit: boolean }): ReactNode {
+/** Interactive outbox draft card shared by Ask Zeno and to-do details: edit, copy, discard + reply-voice note.
+ *  `bare`: what it is and for whom stands above it already. */
+export function DraftBox({ draft: given, canEdit, bare }: { draft: OutboxDraft; canEdit: boolean; bare?: boolean }): ReactNode {
   const c = useTheme();
   const draft = useSyncExternalStore(watchDrafts, () => newestDraft(given));
   /** What the owner typed and the computer does not have yet. A chat that is read again leaves it alone. */
@@ -91,18 +92,20 @@ export function DraftBox({ draft: given, canEdit }: { draft: OutboxDraft; canEdi
   return (
     <Card>
       <View style={local.box}>
-        <View style={[styles.wrap, local.head]}>
-          <Txt size="small" medium tone="amber">
-            {channel}
-          </Txt>
-          <Txt size="small" medium style={styles.shrink} lines={1}>
-            {t.chat.draft(draft.to)}
-          </Txt>
-          <Txt size="small" tone={draft.status === "copied" ? "live" : "inkMuted"}>
-            {status}
-          </Txt>
-        </View>
-        {draft.intent ? (
+        {!bare && (
+          <View style={[styles.wrap, local.head]}>
+            <Txt size="small" medium tone="amber">
+              {channel}
+            </Txt>
+            <Txt size="small" medium style={styles.shrink} lines={1}>
+              {t.chat.draft(draft.to)}
+            </Txt>
+            <Txt size="small" tone={draft.status === "copied" ? "live" : "inkMuted"}>
+              {status}
+            </Txt>
+          </View>
+        )}
+        {draft.intent && !bare ? (
           <Txt size="small" tone="inkMuted">
             {draft.intent}
           </Txt>

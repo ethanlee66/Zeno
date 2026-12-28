@@ -136,6 +136,7 @@ pub fn watched_stamps(root: &Path, part: Part) -> Vec<(PathBuf, Option<FileStamp
             for d in reg.iter().flat_map(|r| &r.domains) {
                 paths.push(root.join("todos").join(format!("{}.md", d.id)));
                 for dir in ["proposals", "outbox", "attachments"] { paths.push(root.join("state").join(dir).join(&d.id)); }
+                paths.push(crate::todo_card::path(root, &d.id));
                 paths.push(root.join(&d.inbox).join("feishu/latest.json"));
             }
         }
@@ -214,9 +215,12 @@ fn workbench_summaries(root: &Path, reg: &crate::config::Domains, todos: &Value)
     let att_root = root.join("state/attachments");
     for d in &reg.domains {
         let mut dom_map: serde_json::Map<String, Value> = serde_json::Map::new();
+        let cards = crate::todo_card::load(root, &d.id).unwrap_or_default().cards;
+        // The card's own reply no longer waits once the owner has answered in the original chat.
+        let answered: std::collections::HashSet<&str> = cards.values().filter_map(|e| e.card.as_ref().filter(|c| c.replied.is_some())?.draft_id.as_deref()).collect();
         if let Ok(drafts) = crate::outbox::list(root, Some(&d.id), Some("draft")) {
             for dr in drafts {
-                let Some(tid) = dr.todo_id.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { continue };
+                let Some(tid) = dr.todo_id.as_deref().map(str::trim).filter(|t| !t.is_empty() && !answered.contains(dr.id.as_str())) else { continue };
                 let entry = dom_map.entry(tid.to_string()).or_insert_with(|| json!({"open_draft_count": 0}));
                 let count = entry["open_draft_count"].as_u64().unwrap_or(0) + 1;
                 entry["open_draft_count"] = json!(count);
@@ -236,6 +240,9 @@ fn workbench_summaries(root: &Path, reg: &crate::config::Domains, todos: &Value)
             entry["session_id"] = ses["session_id"].clone();
             entry["session_status"] = ses["session_status"].clone();
             entry["finished_at"] = ses["finished_at"].clone();
+        }
+        for (tid, e) in cards.iter().filter(|(_, e)| e.card.is_some()) {
+            dom_map.entry(tid.clone()).or_insert_with(|| json!({"open_draft_count": 0}))["card_rev"] = json!(e.rev);
         }
         if att_root.join(&d.id).is_dir() {
             let existing_digests = crate::attachments::existing_source_digests(root, &d.id);
@@ -303,5 +310,25 @@ mod tests {
         util::write_json(&r.join("state/event_state.json"), &json!({"last_reminders_at": "2026-12-08T09:00:00+08:00", "seen": {"wx3:2": 1}})).unwrap();
         util::write_json(&r.join("state/health.json"), &json!({"updated_at": "z", "sources": {}, "alerts": [{"kind": "brain"}], "brain": {"last_ok_at": "y"}})).unwrap();
         assert_eq!(build(&api, Part::Status).unwrap(), status);
+    }
+
+    #[test]
+    fn a_changed_card_shows_in_the_todos() {
+        let root = crate::testkit::root_with_domains(json!([{"id": "work", "is_default": true}]));
+        let r = root.path();
+        let id = s(&Todos::new(r).add("work", "triage", "P1", "x", &json!({})).unwrap()["todo"]["id"]);
+        let rev = || build(&Api::new(r), Part::Todos).unwrap()["todo_workbenches"]["work"][&id]["card_rev"].clone();
+        assert!(rev().is_null(), "no card yet");
+        for want in 1..=2 {
+            crate::todo_card::update(r, "work", |d| d.cards.entry(id.clone()).or_default().card.get_or_insert_default().body.push('x')).unwrap();
+            assert_eq!(rev(), want);
+        }
+        let draft = crate::outbox::create_unnoted(r, crate::outbox::NewDraft { domain: "work".into(), to: "A".into(), text: "好".into(), todo_id: Some(id.clone()), ..Default::default() }).unwrap();
+        let waiting = || build(&Api::new(r), Part::Todos).unwrap()["todo_workbenches"]["work"][&id]["open_draft_count"].clone();
+        let set = |f: &dyn Fn(&mut crate::todo_card::Card)| crate::todo_card::update(r, "work", |d| f(d.cards.get_mut(&id).unwrap().card.as_mut().unwrap())).unwrap();
+        set(&|c| c.draft_id = Some(draft.id.clone()));
+        assert_eq!(waiting(), 1);
+        set(&|c| c.replied = Some(Default::default()));
+        assert_eq!(waiting(), 0, "answered in the original chat");
     }
 }

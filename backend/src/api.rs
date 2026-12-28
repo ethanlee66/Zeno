@@ -139,6 +139,7 @@ impl Api {
             "/api/usage/breakdown" => Ok((200, crate::usage::breakdown(&self.root, q.get("range")))),
             "/api/todos/artifacts" => ok_or_400(crate::artifacts::list(&self.root, q.opt("domain"), q.opt("todo_id"))),
             "/api/todos/attachments" => crate::proposals::todo_attachments_api(&self.root, q.get("domain"), q.get("todo_id"), q.flag("refresh")),
+            "/api/todos/card" => crate::brain::todo_cards::card_api(&self.root, q.get("domain"), q.get("todo_id")),
             "/api/files/preview" => crate::file_preview::preview_api(&self.root, q.0),
             "/api/outbox" => {
                 crate::outbox::list_api_filtered(&self.root, q.get("domain"), q.get("status"), q.get("todo_id"))
@@ -286,6 +287,7 @@ impl Api {
             "/api/sessions/changes/open" => crate::sessions::changes::open_api(&self.root, body),
             "/api/reclaim/preview" => crate::reclaim::preview_api(&self.root, body),
             "/api/reclaim" => crate::reclaim::execute_api(&self.root, body),
+            "/api/todos/card/feedback" => crate::brain::todo_cards::feedback_api(&self.root, body),
             "/api/todos/add" => {
                 let sec = s(&body["section"]);
                 ok_status(self.todos.add(&s(&body["domain"]), if sec.is_empty() { "triage" } else { &sec }, &s(&body["priority"]), &s(&body["text"]), &json!({"due": body["due"]}))?)

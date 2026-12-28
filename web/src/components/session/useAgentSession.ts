@@ -548,14 +548,12 @@ export function useAgentSession({
     sentNextRef.current = nextInput;
     setReportedNext(null);
     if (res.queue) showQueue(res.queue);
-    if (res.mode === "queued") {
-      onToast?.(tw.queuedToast);
-    } else if (res.proposal) {
+    if (res.mode !== "queued" && res.proposal) {
       // Show what the send resolved to, also when it equals the previous model.
       setModelSel(proposalSelection(res.proposal));
       applyDispatchedProposal(res.proposal, res.mode, res.todo_moved, replaced);
     }
-  }, [applyDispatchedProposal, nextInput, onToast, showQueue, tw.queuedToast]);
+  }, [applyDispatchedProposal, nextInput, showQueue]);
 
   /** Saves a queued message in its place, or sends a changed message again in place of its turn. */
   const submitEdit = useCallback(async () => {
@@ -598,12 +596,14 @@ export function useAgentSession({
     att, edit, editTargetSent, effectiveRunning, entityKey, modelSel, onChanged, onToast, reloadQueue, scope, showQueue, showSent, stopping, text, tw.sendFailed,
   ]);
 
-  /** Sends the composer's content, or instead `suggestion` (the prediction) or `again` (a failed turn). */
-  const submit = useCallback(async (interrupt = false, suggestion?: SessionNextInput, again?: ResendTurn) => {
-    if (edit && !suggestion && !again) { await submitEdit(); return; }
+  /** Sends the composer's content, or instead `suggestion` (the prediction), `again` (a failed turn) or `cardAction` (its id). */
+  const submit = useCallback(async (interrupt = false, suggestion?: SessionNextInput, again?: ResendTurn, cardAction?: string) => {
+    const typed = !again && !cardAction;
+    if (edit && typed && !suggestion) { await submitEdit(); return; }
     const body = (again ? again.text : suggestion ? suggestion.text ?? "" : text).trim();
     if (stopping || getComposerDraft(entityKey).sending) return;
-    if (again ? !body || effectiveRunning : (!body && !att.hasUserUploads) || att.uploading) return;
+    if (again && (!body || effectiveRunning)) return;
+    if (typed && ((!body && !att.hasUserUploads) || att.uploading)) return;
     if (effectiveRunning && !activeProposal) return;
     const key = entityKey;
     updateComposerDraft(key, () => ({ sending: true }));
@@ -617,7 +617,7 @@ export function useAgentSession({
 
       const res = await sendSessionMessage({
         scope,
-        message: body,
+        ...(cardAction ? { card_action: cardAction } : { message: body }),
         ...(suggestion ? { suggestion: true } : {}),
         ...(interrupt ? { interrupt: true } : {}),
         ...(passWorkspace && effectiveWs.kind === "repo"
@@ -626,15 +626,15 @@ export function useAgentSession({
             ? { workspace_kind: "session_dir" as const }
             : {}),
         ...modelSendFields(modelSel, userPickedModelRef.current, canReuse),
-        ...(again ? resendInputFields(again, canReuse) : att.buildPayloadFields()),
+        ...(typed ? att.buildPayloadFields() : again ? resendInputFields(again, canReuse) : {}),
       });
-      if (!again) clearComposerDraft(key, text);
+      if (typed) clearComposerDraft(key, text);
       if (!mountedRef.current || entityKeyRef.current !== key) {
         onChanged?.();
         return;
       }
       showSent(res);
-      if (!again) att.clearNotes();
+      if (typed) att.clearNotes();
       const ww = res.workspace_warning;
       if (ww) {
         const [todoLabel, repoLabel] = [domains.labelOf(ww.todo_domain), domains.labelOf(ww.repo_workspace)];
@@ -676,6 +676,9 @@ export function useAgentSession({
   }, [nextInput, submit]);
 
   const resend = useCallback((turn: ResendTurn) => { void submit(false, undefined, turn); }, [submit]);
+
+  /** Starts an action of the to-do's card; what is typed in the composer stays there. */
+  const sendCardAction = useCallback((id: string) => submit(false, undefined, undefined, id), [submit]);
 
   const pickModel = useCallback((next: RunnerModelSelection) => {
     userPickedModelRef.current = true;
@@ -732,6 +735,7 @@ export function useAgentSession({
     submit,
     sendSuggestion,
     resend,
+    sendCardAction,
     handleStop,
     handleQueueResume,
     removeQueued,

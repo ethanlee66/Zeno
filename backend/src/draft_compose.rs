@@ -1,5 +1,5 @@
 //! The one composing step behind every reply draft (docs/design/reply-voice.md): Ask Zeno (`zeno_draft_reply`), to-do
-//! sessions (`zeno_save_todo_draft`) and deliveries (`task_session::draft_reply`).
+//! sessions (`zeno_save_todo_draft`), deliveries (`task_session::draft_reply`) and to-do cards (`brain::todo_cards`).
 //! Fresh tool-less sandboxed single shot (the configured brain's `Need::Text` engine, see `brain::oneshot::plan`) with
 //! target-domain context only: the points, the owner's own messages as tone reference ([`crate::reply_voice`]) and the
 //! messages being answered. The output is checked against its sources and guarded by [`crate::domain_guard`].
@@ -341,6 +341,25 @@ pub(crate) fn compose_for_todo_with(root: &Path, input: outbox::NewDraft, style:
     outbox::upsert_for_todo(root, draft)
 }
 
+/// The reply on a to-do's card (`brain::todo_cards`): `input.text` holds only the points, so nothing is saved when
+/// writing fails. `None`: the to-do got a draft in the meantime, which stays as it is.
+pub(crate) fn compose_for_card(root: &Path, input: outbox::NewDraft, cfg: &BrainConfig) -> Result<Option<outbox::Draft>> {
+    let mut draft = outbox::resolve_for_todo(root, input)?;
+    let points = std::mem::take(&mut draft.text);
+    let (text, voice) = compose_text(root, &Job { draft: &draft, points: &points, style: "", inferred_sources: true }, cfg)
+        .map_err(|e| match e { Fail::Refused(e) | Fail::Failed(e) => e })?;
+    if !outbox::list_filtered(root, Some(&draft.domain), None, draft.todo_id.as_deref())?.is_empty() { return Ok(None); }
+    (draft.intent, draft.text, draft.voice) = (points, text, voice);
+    outbox::create_unnoted(root, draft).map(Some)
+}
+
+/// Links and numbers in `text` that none of `known` contains.
+pub(crate) fn unknown_facts(known: &[&str], text: &str) -> Vec<String> {
+    let mut e = Evidence::default();
+    for k in known { e.add(k); }
+    e.unsupported(text)
+}
+
 static BACKGROUND: Mutex<Vec<JoinHandle<()>>> = Mutex::new(vec![]);
 /// Background rewrites run one after another: a harvest can finish several sessions at once.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -515,7 +534,7 @@ pub(crate) mod tests {
     }
 
     /// Fake agy answering with `replies` in turn (the last one repeats); every prompt is appended to `prompt.log`.
-    fn fake_replies(dir: &Path, replies: &[&str]) -> BrainConfig {
+    pub(crate) fn fake_replies(dir: &Path, replies: &[&str]) -> BrainConfig {
         let cases: String = replies.iter().enumerate().map(|(i, text)| {
             let res = json!({"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","num_turns":1,"response":text,"usage":{}}});
             format!("  {}) cat <<'EOF'\n{res}\nEOF\n  ;;\n", if i + 1 == replies.len() { "*".to_string() } else { (i + 1).to_string() })
@@ -524,7 +543,7 @@ pub(crate) mod tests {
             "#!/bin/sh\ncd '{}'\ncat >> prompt.log\necho x >> calls.log\nn=$(wc -l < calls.log | tr -d ' ')\ncase \"$n\" in\n{cases}esac\n", dir.display()));
         BrainConfig { provider: "agy".into(), binary: script.to_string_lossy().into_owned(), ..BrainConfig::default() }
     }
-    fn calls(r: &Path) -> usize { util::read_text(&r.join("calls.log")).map_or(0, |t| t.lines().count()) }
+    pub(crate) fn calls(r: &Path) -> usize { util::read_text(&r.join("calls.log")).map_or(0, |t| t.lines().count()) }
     fn todo_input(r: &Path, text: &str) -> outbox::NewDraft {
         let tid = util::s(&Todos::new(r).add("work", "triage", "P1", "回复接口排期", &json!({})).unwrap()["todo"]["id"]);
         outbox::NewDraft { text: text.into(), intent: String::new(), todo_id: Some(tid), ..input("work", "", &[]) }

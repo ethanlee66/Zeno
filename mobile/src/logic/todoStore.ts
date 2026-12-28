@@ -216,14 +216,16 @@ export class TodoStore {
     return null;
   }
 
-  /** Gives a to-do to Zeno. Returns the card to open, or `null`; `starts` says why. */
-  async start(todo: Todo, message: string): Promise<{ id: string; card: Json | null } | null> {
+  /** Gives a to-do to Zeno, with a message or an action of its card. Returns the task to open, or `null`; `starts` says why. */
+  async start(todo: Todo, what: string | { cardAction: string }): Promise<{ id: string; card: Json | null } | null> {
     const key = todoKey(todo);
     if (this.state.starts[key] === null) return null;
     const life = this.life;
     const before = this.taskOf(key);
     this.setStart(key, null);
-    const body = { domain: todo.domain, todo_id: todo.id, message, ...taskFields(this.picked.get(key), false) };
+    const typed = typeof what === "string";
+    const said = typed ? { message: what } : { card_action: what.cardAction };
+    const body = { domain: todo.domain, todo_id: todo.id, ...said, ...taskFields(this.picked.get(key), false) };
     const path = "/api/sessions/send";
     const reply = await this.once(path, body);
     if (life !== this.life) return null;
@@ -239,7 +241,7 @@ export class TodoStore {
       if (now !== before || accepted(reply)) id = now;
     }
     if (id || accepted(reply)) {
-      this.unsent.delete(key);
+      if (typed) this.unsent.delete(key);
       this.picked.delete(key);
     }
     if (id) {

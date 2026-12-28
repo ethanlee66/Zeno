@@ -8,6 +8,7 @@ import { stringsFor } from "../i18n.ts";
 import { message, type Message } from "./chat.ts";
 import { answerOf, joinAnswers, latestQuestion, pickedOptions, splitChoices, type Choice } from "./choice.ts";
 import { pictureLine } from "./replyImages.ts";
+import { cardLead, cardParts, parseTodoCard } from "./todoCard.ts";
 import { dueState, isSnoozed, parseTodo, type Todo } from "./todos.ts";
 
 const samples = (name: string) => JSON.parse(readFileSync(new URL(`../../../web/tests/shared/${name}.json`, import.meta.url), "utf8"));
@@ -50,3 +51,14 @@ for (const c of todo.due) test(`due: ${c.name}`, () => assert.equal(dueState(tod
 for (const c of todo.snoozed) test(`snoozed: ${c.name}`, () => assert.equal(isSnoozed(todoOf(c.todo), Date.parse(c.now)), c.snoozed));
 
 for (const c of pictures.cases) test(`pictures: ${c.name}`, () => assert.deepEqual(pictureLine(c.line), c.out));
+
+const card: {
+  leads: { name: string; lead: object; now: string; out: object }[];
+  parts: { name: string; card: object; out: object }[];
+} = samples("todo-card");
+const cardOf = (raw: object) => parseTodoCard({ body: "asks something", ...raw })!;
+
+for (const c of card.leads)
+  test(`card lead: ${c.name}`, () => assert.deepEqual(cardLead(cardOf({ lead: c.lead }), Date.parse(c.now)), c.out));
+
+for (const c of card.parts) test(`card parts: ${c.name}`, () => assert.deepEqual(cardParts(cardOf(c.card)), c.out));

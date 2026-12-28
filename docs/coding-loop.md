@@ -28,7 +28,7 @@ In `config/events.json` → `coding_loop`:
 | --- | --- |
 | `queue` | `max_running` (1–10, default 3) and `paused` for work that Ask Zeno hands out |
 | `models_by_runner` | Default models per [runner](coding-runners.md) |
-| `auto_draft_reply` | Save a reply draft when a session with a source message finishes |
+| `auto_draft_reply` | Save a reply draft when a session with a source message finishes, and with a new to-do whose answer is already known |
 | `allow_auto_detect_gates` | Default for `allow_auto_detect` |
 | `general.max_delivery_mb` | Size limit for the results kept of a session (1–1024) |
 

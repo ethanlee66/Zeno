@@ -19,6 +19,7 @@ export interface TodoDraftSectionHandle {
   /** Closes the panel the draft sits in; false when it was not open. */
   closePanel: () => boolean;
   copyAndComplete: () => Promise<boolean>;
+  copy: () => Promise<boolean>;
   /** Text of the draft still to be sent, with unsaved typing, once a running save has finished. */
   settledOpenText: () => Promise<string>;
   /** Shows a draft that was just written on the owner's request, replacing whatever is in the box. */
@@ -29,7 +30,7 @@ export interface TodoDraftSectionProps {
   domain: DomainId;
   todoId: string;
   todoDone: boolean;
-  refreshNonce: number;
+  refreshNonce: string;
   onDraftChange?: (draft: Draft | null) => void;
   /** Brings the section on screen before it takes the focus. */
   onReveal?: () => void;
@@ -211,6 +212,7 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
       if (!visible) return false;
       return copyDraft(!todoDone && Boolean(onCompleteTodo));
     },
+    copy: () => copyDraft(false),
     settledOpenText: async () => {
       await savingRef.current?.catch(() => null);
       const cur = latestRef.current;

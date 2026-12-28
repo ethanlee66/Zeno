@@ -2642,14 +2642,14 @@ fn send_now_steers_or_interrupts_and_never_loses_the_message() {
     run.flags.steer().approval_locked = true;
     let (code, doc) = now("s_now01", &before[1]);
     assert!(code == 409 && doc["code"] == "needs_owner" && ids("s_now01") == before && !run.is_cancelled(), "{doc}");
-    // Steered: it leaves the queue once accepted; what the reply never took goes back to its old place.
+    // Steered: it leaves the queue once accepted; what the reply never took is next in the queue.
     run.flags.steer().approval_locked = false;
     let (code, doc) = now("s_now01", &before[1]);
     assert!(code == 200 && doc["mode"] == "steered" && ids("s_now01") == [before[0].clone(), before[2].clone()], "{doc}");
     assert_eq!(run.flags.steer().pending[0], (s(&doc["steer_id"]), "乙".to_string()));
     let taken = std::mem::take(&mut run.flags.steer().queued);
-    chat_queue::restore_steers(&r, "s_now01", || taken.into_values().collect());
-    assert_eq!(ids("s_now01"), before);
+    chat_queue::restore_steers(&r, "s_now01", || taken.into_iter().map(|(_, item)| item).collect());
+    assert_eq!(ids("s_now01"), [before[1].clone(), before[0].clone(), before[2].clone()]);
     assert_eq!(now("s_now01", "q_0000000000000000").0, 404);
     drop(run);
 

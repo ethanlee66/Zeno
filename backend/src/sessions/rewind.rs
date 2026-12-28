@@ -1,7 +1,7 @@
 //! `rewind_turn` of [`super::send_api`]: the owner changes a message that was already sent. Its turn and everything
 //! after it are removed, and the session goes on with the new message. The first message starts the to-do over.
-use super::{Scope, queue, send_now};
-use crate::{http::{self, Http}, proposals::{self, Speaker}, util::Result};
+use super::{Scope, queue, send_now, speaker_of};
+use crate::{http::{self, Http}, proposals, util::Result};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -14,7 +14,7 @@ pub(super) fn send(root: &Path, scope: &Scope, body: &Value) -> Result<Http> {
     // The console names the session it shows: another one may have taken over since.
     if body["proposal_id"].as_str().is_some_and(|id| !id.trim().is_empty() && id.trim() != p.id) { return refuse("rewind_conflict"); }
     if let Some(code) = proposals::rewind_refusal(root, &p, turn)? { return refuse(code); }
-    let (code, mut out) = send_now(root, scope, body, Speaker::Owner)?;
+    let (code, mut out) = send_now(root, scope, body, speaker_of(root, scope, body))?;
     if let Some(o) = out.as_object_mut() { o.insert("queue".into(), json!(queue::load_queue(root, scope))); }
     Ok((code, out))
 }
@@ -212,6 +212,9 @@ mod tests {
         let (code, out) = call(queue::send_now_api, &ids[1], json!({}));
         assert!(code == 200 && out["mode"] == "interrupted" && out["queue"]["paused"] == false, "{out}");
         assert_eq!((texts(), managed_cli::read_messages(r, &sid, 1)[0].text.as_str()), (vec!["丙".to_string(), "甲".into()], "乙二"));
+        // The stopped turn reports its end late: the queue still goes on after the new one.
+        queue::on_turn_settled(r, &scope, "cancelled");
+        assert!(!queue::load_queue(r, &scope).paused);
         // A message that cannot be sent stays where it was.
         let queue_file = r.join(format!("state/sessions/queues/todo__work__{}.json", e.tid));
         let mut stored = util::read_json(&queue_file);

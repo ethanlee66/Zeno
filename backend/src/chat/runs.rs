@@ -53,8 +53,8 @@ pub(super) struct SteerSlot {
     /// The turn already produced a task card or draft: a steered "好" must never read as its approval.
     pub(super) approval_locked: bool,
     pub(super) started_iso: String,
-    /// Steers taken from the queue (id → item and its place): back to it unless the reply took them.
-    pub(super) queued: HashMap<String, (usize, QueueItem)>,
+    /// Steers taken from the queue (id and item, in the order they were sent): back to it unless the reply took them.
+    pub(super) queued: Vec<(String, QueueItem)>,
 }
 
 #[derive(Clone, Debug)]
@@ -128,12 +128,12 @@ fn steer_refusal(status: u16, code: &str, msg: &str) -> Result<Http> { Ok((statu
 /// computed once from the turn's first message (so a steered "开始改" cannot auto-start a task card).
 pub fn steer_run(root: &Path, body: &Value) -> Result<Http> { steer(root, body, None) }
 
-/// Steers with the queue's item at `place`; the caller holds the queue lock and removes the item once accepted.
-pub(crate) fn steer_queued(root: &Path, sid: &str, place: usize, item: &QueueItem) -> Result<Http> {
-    steer(root, &json!({"session_id": sid, "message": item.text, "attachment_ids": item.attachment_ids}), Some((place, item)))
+/// Steers with a queued message; the caller holds the queue lock and removes the item once accepted.
+pub(crate) fn steer_queued(root: &Path, sid: &str, item: &QueueItem) -> Result<Http> {
+    steer(root, &json!({"session_id": sid, "message": item.text, "attachment_ids": item.attachment_ids}), Some(item))
 }
 
-fn steer(root: &Path, body: &Value, queued: Option<(usize, &QueueItem)>) -> Result<Http> {
+fn steer(root: &Path, body: &Value, queued: Option<&QueueItem>) -> Result<Http> {
     let sid = s(&body["session_id"]).trim().to_string();
     if !valid_session_id(&sid) { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])); }
     if ["attachments", "attachment_ids"].iter().any(|k| body[*k].as_array().is_some_and(|a| !a.is_empty())) {
@@ -164,7 +164,7 @@ fn steer(root: &Path, body: &Value, queued: Option<(usize, &QueueItem)>) -> Resu
         SteerMode::Preparing | SteerMode::Fast => slot.pending.push((id.clone(), text.clone())),
     }
     slot.accepted.insert(id.clone(), text);
-    if let Some((place, item)) = queued { slot.queued.insert(id.clone(), (place, item.clone())); }
+    if let Some(item) = queued { slot.queued.push((id.clone(), item.clone())); }
     Ok((200, json!({"ok": true, "steer_id": id, "mode": "steer"})))
 }
 

@@ -1,0 +1,53 @@
+{
+ "leads": [
+  {
+   "name": "today, in a group with a link",
+   "lead": { "sender": "Alice", "chat_name": "Demo group", "chat_type": "group", "time": "2026-12-24 14:29", "message_id": "om_a1", "chat_url": "https://applink.feishu.cn/client/chat/open?openChatId=oc_1" },
+   "now": "2026-12-24T18:00:00+09:00",
+   "out": { "sender": "Alice", "when": "14:29", "chat": "Demo group", "direct": false, "url": "https://applink.feishu.cn/client/chat/open?openChatId=oc_1" }
+  },
+  {
+   "name": "another day, a direct chat is named by its kind",
+   "lead": { "sender": "@Bob", "chat_name": "Bob", "chat_type": "p2p", "time": "2026-12-23T23:59:10+09:00", "message_id": "om_b1" },
+   "now": "2026-12-24T00:01:00+09:00",
+   "out": { "sender": "Bob", "when": "12-23 23:59", "chat": "", "direct": true, "url": null }
+  },
+  {
+   "name": "another year, only https links open",
+   "lead": { "sender": "Carol", "chat_name": "Demo group", "chat_type": "group", "time": "2025-12-24 09:05:00", "message_id": "om_c1", "chat_url": "javascript:alert(1)" },
+   "now": "2026-12-24T10:00:00+09:00",
+   "out": { "sender": "Carol", "when": "2025-12-24 09:05", "chat": "Demo group", "direct": false, "url": null }
+  },
+  {
+   "name": "nothing known but the message",
+   "lead": { "sender": "", "chat_name": "", "chat_type": "", "time": "", "message_id": "om_d1", "chat_url": null },
+   "now": "2026-12-24T10:00:00+09:00",
+   "out": { "sender": "", "when": "", "chat": "", "direct": false, "url": null }
+  }
+ ],
+ "parts": [
+  {
+   "name": "only the body",
+   "card": { "actions": [], "draft": null, "replied": null },
+   "out": { "actions": false, "reply": false, "replied": false }
+  },
+  {
+   "name": "everything, also a used action and a copied draft",
+   "card": {
+    "actions": [{ "id": "a1", "text": "Draft a plan", "used_at": "2026-12-24T10:00:00+09:00" }],
+    "draft": { "id": "d1", "text": "On it.", "to": "Alice", "channel": "feishu", "status": "copied" },
+    "replied": { "text": "Not yet", "message_id": "om_e1", "at": "2026-12-24 15:00" }
+   },
+   "out": { "actions": true, "reply": true, "replied": true }
+  },
+  {
+   "name": "a discarded draft and blank texts are left out",
+   "card": {
+    "actions": [{ "id": "a1", "text": " " }],
+    "draft": { "id": "d1", "text": "On it.", "to": "Alice", "channel": "feishu", "status": "discarded" },
+    "replied": { "text": "", "message_id": "om_e1", "at": "" }
+   },
+   "out": { "actions": false, "reply": false, "replied": false }
+  }
+ ]
+}

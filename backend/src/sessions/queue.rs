@@ -15,7 +15,7 @@ use crate::{
     brain::providers,
     dispatch,
     i18n::Locale,
-    proposals::Speaker,
+    todo_card,
     util::{self, Lock, Result, iso_now, s},
 };
 use serde::{Deserialize, Serialize};
@@ -271,8 +271,11 @@ pub fn enqueue(root: &Path, scope: &Scope, body: &Value) -> Result< std::result:
     Ok(Ok(SessionQueueView::from(&q)))
 }
 
-/// Marks a non-empty queue as paused when the running turn is manually stopped or fails.
-pub fn pause_if_non_empty(root: &Path, scope: &Scope, reason: &str) {
+/// Marks a non-empty queue as paused when the running turn is manually stopped.
+pub fn pause_if_non_empty(root: &Path, scope: &Scope, reason: &str) { pause_unless(root, scope, reason, || false); }
+
+/// `skip` is asked under the queue lock.
+fn pause_unless(root: &Path, scope: &Scope, reason: &str, skip: impl FnOnce() -> bool) {
     let Some(path) = queue_path(root, scope) else { return };
     if !path.is_file() {
         return;
@@ -283,12 +286,14 @@ pub fn pause_if_non_empty(root: &Path, scope: &Scope, reason: &str) {
         let _ = fs::remove_file(&path);
         return;
     }
+    if skip() { return; }
     q.paused = true;
     q.pause_reason = Some(reason.to_string());
     let _ = write_stored(root, scope, &q);
 }
 
 /// Clears `paused` after an explicit owner interrupt-and-send so remaining queued items continue after the new turn.
+/// Call it once that turn runs: from then on a late end of the stopped one no longer pauses the queue ([`on_turn_settled`]).
 pub fn unpause_if_present(root: &Path, scope: &Scope) {
     let Some(path) = queue_path(root, scope) else { return };
     if !path.is_file() {
@@ -312,7 +317,8 @@ pub fn on_turn_settled(root: &Path, scope: &Scope, status: &str) {
     }
     let normalized = status.trim().to_ascii_lowercase();
     if normalized != "completed" && normalized != "idle" && normalized != "done" {
-        pause_if_non_empty(root, scope, &normalized);
+        // A stopped turn may report its end only after the message that replaced it is running.
+        pause_unless(root, scope, &normalized, || scope.active(root).is_some());
         return;
     }
     let _ = drain_next_if_idle(root, scope);
@@ -349,7 +355,7 @@ pub(crate) fn drain_next_under_dispatch_lock(root: &Path, scope: &Scope) -> Resu
         };
         let sent = match popped.dispatch_id() {
             Some(id) => dispatch::send_queued(root, scope, id, &popped.payload),
-            None => super::send_now(root, scope, &popped.payload, Speaker::Owner),
+            None => super::send_now(root, scope, &popped.payload, super::speaker_of(root, scope, &popped.payload)),
         };
         let error = match sent {
             Ok((200, resp)) if resp["ok"] == true => return Ok(Some(resp)),
@@ -420,7 +426,7 @@ pub fn update_api(root: &Path, body: &Value) -> Result<Http> {
     };
     let Some(old) = read_stored(root, &scope).items.into_iter().find(|it| it.id == id) else { return Ok(not_found(&load_queue(root, &scope))) };
     let mut asked = body.clone();
-    if let Some(o) = asked.as_object_mut() { o.retain(|k, _| !super::INTERNAL_KEYS.contains(&k.as_str()) && !matches!(k.as_str(), "id" | "interrupt" | "rewind_turn" | "proposal_id")); }
+    if let Some(o) = asked.as_object_mut() { o.retain(|k, _| !super::INTERNAL_KEYS.contains(&k.as_str()) && !matches!(k.as_str(), "id" | "interrupt" | "rewind_turn" | "proposal_id" | "card_action")); }
     let mut asked = super::with_default_model(root, &scope, &asked)?;
     let mut payload = old.payload.clone();
     if let (Some(payload), Some(asked)) = (payload.as_object_mut(), asked.as_object_mut()) {
@@ -478,7 +484,7 @@ pub fn send_now_api(root: &Path, body: &Value) -> Result<Http> {
     let stopped = super::stop_active_turn(root, &scope);
     let (code, mut resp) = match item.dispatch_id() {
         Some(record) => dispatch::send_kept(root, &scope, record, &item.payload),
-        None => super::send_now(root, &scope, &item.payload, Speaker::Owner),
+        None => super::send_now(root, &scope, &item.payload, super::speaker_of(root, &scope, &item.payload)),
     }?;
     if code == 200 && resp["ok"] == true {
         take(root, &scope, &id)?;
@@ -499,6 +505,9 @@ pub fn remove_api(root: &Path, body: &Value) -> Result<Http> {
     let (removed, view) = take(root, &scope, &id)?;
     let Some(item) = removed else { return Ok(not_found(&view)) };
     if let Some(id) = item.dispatch_id() { dispatch::on_recalled(root, id); }
+    if let (Some(action), Some(todo_id)) = (item.payload["card_action"].as_str(), scope.todo_id()) {
+        todo_card::release_action(root, scope.domain(), todo_id, action)?;
+    }
     Ok((200, json!({"ok": true, "removed": QueuedTurnView::from(&item), "queue": view})))
 }
 

@@ -220,7 +220,7 @@ pub fn send_now_api(root: &Path, body: &Value) -> Result<Http> {
         let Some(at) = q.items.iter().position(|i| i.id == id) else { return Ok(SendNow::Missing) };
         if chat::session_running(&sid) {
             if chat::run_needs_owner(root, &sid) { return Ok(SendNow::NeedsOwner); }
-            let (code, doc) = chat::steer_queued(root, &sid, at, &q.items[at])?;
+            let (code, doc) = chat::steer_queued(root, &sid, &q.items[at])?;
             if code == 200 {
                 q.items.remove(at);
                 return Ok(SendNow::Steered(doc["steer_id"].clone()));
@@ -245,12 +245,11 @@ pub fn send_now_api(root: &Path, body: &Value) -> Result<Http> {
     }
 }
 
-/// Puts back what `untaken` answers (asked under the queue lock, so that no steer is missed), each at its old place.
-pub(crate) fn restore_steers(root: &Path, sid: &str, untaken: impl FnOnce() -> Vec<(usize, QueueItem)>) {
+/// Puts back what `untaken` answers (asked under the queue lock, so that no steer is missed). The owner
+/// wanted these sent at once, so they come first, in the order they were sent.
+pub(crate) fn restore_steers(root: &Path, sid: &str, untaken: impl FnOnce() -> Vec<QueueItem>) {
     let restored = with_queue(root, sid, |q| {
-        let mut items = untaken();
-        items.sort_by_key(|(at, _)| *at);
-        for (at, item) in items { q.items.insert(at.min(q.items.len()), item); }
+        q.items.splice(0..0, untaken());
     });
     if let Err(e) = restored { events::log_error(root, &format!("Ask Zeno queue: {}", events::redact(&e, 160))); }
 }

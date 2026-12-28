@@ -64,6 +64,7 @@
 - **API 锚点**：
   - `GET /api/overview`：返回 `200`，包含 `todos`（按域聚合的数组）、`todo_versions`、`todo_workbenches`、`merge_hints`、`demo`。
   - `GET /api/sessions/next_stats`：返回 `200`，按域返回预测下一句的回应数与命中数（`domains.<id>.answered` / `hits`）。
+  - `GET /api/todos/card`：返回 `200` 与 `card`（没有时为 `null`）；`todo_workbenches.<域>.<id>.card_rev` 变化时重新读取。反馈走 `POST /api/todos/card/feedback`，点动作走 `POST /api/sessions/send` 的 `card_action`（`docs/design/todo-card.md`）。
   - `GET /api/domains`：返回 `200`，包含当前生效的工作区清单（`--demo` 下为 `work` / `side` / `personal`）。
   - `GET /api/outbox`、`GET /api/todos/attachments`、`GET /api/message/context`：均严格按单域隔离返回，跨域查询不泄漏数据。
 - **DOM / 行为锚点**：
@@ -177,7 +178,7 @@
 - **隔离**：聚焦某个工作区时只能派到该工作区；指令里出现其他严格隔离工作区的标识时拒绝。Git 仓库一律使用独立 worktree，未登记的也一样。
 - **会话详情与交付物（`SessionDetailDrawer` + `TaskDeliveryPanel`）**：通过 `GET /api/proposals/session/stream`（SSE）订阅运行快照与工具步骤，降级轮询 `/api/proposals/session/events`。结束后展示总结与产物清单，下载走 `/api/deliverables/<domain>/<proposal_id>/<index>`（按工作区与索引强校验并强制 `Content-Security-Policy: sandbox`）。
 - **设置 → 执行器（`CodingLoopPanel`）**：执行器选择与插件包、每个执行器的「允许问 Zeno 派活」、默认模型、「并发与排队」（同时运行上限、暂停派活、运行与排队数）、「干完活自动写回复草稿」；第二个标签是工作树清单（`WorktreeInventory`）。
-- **已删除**：审批卡片、任务组、自动起草、按工作区全自动。新消息只变成待办。
+- **已删除**：审批卡片、任务组、自动起草、按工作区全自动。新消息只变成待办，附一张消息卡片。
 
 ### 验证锚点
 - **源码锚点**：`web/src/components/ask/ChildTopicPage.tsx`、`web/src/components/ask/ChildTopicRows.tsx`、`web/src/components/ask/childTopics.ts`、`web/src/components/ask/usePlanApproval.ts`、`web/src/components/SessionDetailDrawer.tsx`、`web/src/components/TaskSessionSections.tsx`、`web/src/components/CodingLoopPanel.tsx`、`web/src/components/CodingLoopRunnerSection.tsx`、`web/src/components/plugins/`（插件包拖放、确认与安装）、`web/src/components/WorktreeInventory.tsx`；后端 `backend/src/dispatch/`、`backend/src/sessions/`、`backend/src/verify/design.rs`。

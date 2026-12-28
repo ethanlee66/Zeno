@@ -182,7 +182,7 @@ pub(super) fn deliver_steer(steers: &mut Vec<DeliveredSteer>, emit: &mut dyn FnM
 
 /// Status `queued`: the message came from the server's queue and goes back to it (`chat_queue::restore_steers`).
 fn push_undelivered(ctx: &TurnCtx, st: &mut TurnState, emit: &mut dyn FnMut(&str, Value), id: String, status: &str) {
-    let status = if ctx.steer().queued.contains_key(&id) { "queued" } else { status };
+    let status = if ctx.steer().queued.iter().any(|(q, _)| *q == id) { "queued" } else { status };
     let ev = json!({"steer_id": id, "status": status});
     emit("steer", ev.clone());
     st.undelivered_steers.push(ev);

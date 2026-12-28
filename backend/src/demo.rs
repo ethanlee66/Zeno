@@ -2,7 +2,7 @@
 //! can be explored without connecting anything. Collectors are disabled and the AI engine is paused, so nothing
 //! leaves the machine or costs money until the user explicitly asks Zeno something.
 use crate::{
-    i18n::Locale, todos::Todos,
+    i18n::Locale, outbox, todo_card::{self, Action, Card, Entry, Lead, Replied}, todos::Todos,
     util::{self, Result},
 };
 use chrono::{Duration, Local, NaiveDate};
@@ -122,6 +122,34 @@ pub fn seed(root: &Path, locale: Locale, today: NaiveDate) -> Result<()> {
         &[format!("- [x] **{}**", p("Pay the electricity bill", "缴电费"))],
     ])?;
 
+    // Message cards of two to-dos: one with something to start, one with a ready reply the owner already gave.
+    let card = |dom: &str, source: &str, card: Card| -> Result<()> {
+        let Some(id) = store.list(dom, false)?.into_iter().find(|t| t.source_ids.iter().any(|i| i == source)).map(|t| t.id) else { return Ok(()) };
+        let mut card = Card { todo_id: id.clone(), ..card };
+        if let Some(text) = card.reply_points.clone() {
+            card.draft_id = Some(outbox::create_unnoted(root, outbox::NewDraft {
+                domain: dom.into(), channel: "wechat".into(), to: card.lead.sender.clone(), text, todo_id: Some(id.clone()), source_ids: vec![source.into()], ..Default::default()
+            })?.id);
+        }
+        todo_card::update(root, dom, |doc| { doc.cards.insert(id, Entry { card: Some(card), ..Default::default() }); })
+    };
+    let lead = |sender: &str, chat: &str, time: &str, id: &str| Lead { sender: sender.into(), chat_name: chat.into(), chat_type: "group".into(), time: time.into(), message_id: id.into(), chat_url: None };
+    let act = |id: &str, text: &str| Action { id: id.into(), text: text.into(), used_at: None };
+    card("work", "om_demo0000000001", Card {
+        lead: lead(p("Mira", "林晓"), p("Lumenfield roadmap", "澄光路线图群"), &format!("{} 16:20", d(-1)), "om_demo0000000001"),
+        body: p("asks you to review the Q3 roadmap draft before tomorrow's meeting. The order of the two platform projects is still open. The capacity numbers are a good place to start.",
+            "请你在明天开会前审阅三季度路线图草案。两个平台项目谁先做还没定，可以先从人力估算看起。").into(),
+        actions: vec![act("a1", p("List the open questions in the roadmap draft", "列出路线图草案里的待定问题")), act("a2", p("Compare the draft with the Q2 roadmap", "对比草案和二季度路线图"))],
+        ..Default::default()
+    })?;
+    card("side", "wx3:900000000000000201", Card {
+        lead: lead(p("Ava", "王可"), p("Pebbleboard pilot", "卵石试点客户群"), &format!("{} 10:05", d(0)), "wx3:900000000000000201"),
+        body: p("asks for the team plan pricing before Thursday. The price list is final, so you can answer right away.", "问周四前能不能给团队版报价。价目表已经定稿，可以直接答复。").into(),
+        reply_points: Some(p("Sure, I'll send you the team plan pricing today.", "可以的，团队版报价我今天发你").into()),
+        replied: Some(Replied { text: p("Will send it today!", "今天发你").into(), message_id: "wx3:900000000000000202".into(), at: format!("{} 10:32", d(0)) }),
+        ..Default::default()
+    })?;
+
     let ts = |offset_min: i64| (Local::now() - Duration::minutes(offset_min)).to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     let queue: Vec<Value> = vec![
         json!({"id": "demo_q1", "timestamp": ts(95), "chat_name": p("Pebbleboard pilot", "卵石试点客户群"), "chat_type": "group",
@@ -172,6 +200,10 @@ mod tests {
             assert!(items.iter().any(|t| t.is_new && !t.source_ids.is_empty()), "{dom}");
         }
         assert!(store.list("work", false).unwrap().iter().any(|t| t.snoozed), "snooze token parsed");
+        let cards = |dom: &str| todo_card::load(&root, dom).unwrap().cards.into_values().filter_map(|e| e.card).collect::<Vec<_>>();
+        let (work, side) = (cards("work"), cards("side"));
+        assert_eq!((work.len(), work[0].actions.len(), side.len(), side[0].replied.is_some()), (1, 2, 1, true));
+        assert_eq!(outbox::list_filtered(&root, Some("side"), None, Some(&side[0].todo_id)).unwrap()[0].id, *side[0].draft_id.as_ref().unwrap());
         assert!(!root.join("briefs").exists());
         let queued = util::read_text(&root.join("inbox/wechat/queue/demo.jsonl")).unwrap();
         assert_eq!(queued.lines().filter(|l| serde_json::from_str::<Value>(l).is_ok()).count(), 4);

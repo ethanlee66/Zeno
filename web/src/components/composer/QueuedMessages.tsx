@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowDown, ArrowUp, ChevronDown, Paperclip, Pencil, X, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, CornerUpRight, Paperclip, Pencil, X, type LucideIcon } from "lucide-react";
 import { useT } from "../../i18n";
 import { cn } from "../../utils/cn";
 import { formatStamp } from "../../utils/common";
@@ -119,7 +119,7 @@ export function QueuedMessages({
                           </span>
                           <Tooltip content={sendNowTip(m)}>
                             <Button variant="ghost" size="xs" loading={busyId === m.id} disabled={busy} onClick={() => onSendNow(m.id)}>
-                              {busyId !== m.id && <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />}{t.sendNow}
+                              {busyId !== m.id && <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />}{t.sendNow}
                             </Button>
                           </Tooltip>
                           <IconAction Icon={Pencil} label={t.edit} disabled={busy} onClick={() => onEdit(m.id)} />
