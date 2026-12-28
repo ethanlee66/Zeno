@@ -41,6 +41,7 @@ pub use todo_ade::todo_ade_send_direct;
 pub use followup::todo_ade_send;
 pub(crate) use create::default_worktree_base_ref;
 pub(crate) use followup::followup_session_as;
+pub(crate) use message_model::model_changed;
 pub(crate) use harvest::{harvest_probed, harvest_target, probe_session};
 pub(crate) use prompt::design_plan_path;
 pub(crate) use records::{

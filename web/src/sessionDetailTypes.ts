@@ -4,7 +4,7 @@ export interface SessionEventRecord {
   seq: number;
   turn: number;
   ts: string;
-  kind: "turn_start" | "tool_start" | "tool_done" | "text" | "thinking" | "error" | "turn_end" | "rewind" | string;
+  kind: "turn_start" | "tool_start" | "tool_done" | "text" | "thinking" | "error" | "turn_end" | "steer" | "rewind" | string;
   /** `rewind`: the turns from this one on were removed. */
   from_turn?: number;
   step_id?: string;
@@ -38,6 +38,8 @@ export interface SessionMessageItem {
   turn?: number;
   /** The owner may change this message and send it again; everything after it is then removed. */
   editable?: boolean;
+  /** Went into the turn while it ran. */
+  steer?: boolean;
   inputs?: TaskInputRef[];
   images?: ReplyImage[];
   /** Who wrote a user message: `owner` / `suggested` / `zeno`. */

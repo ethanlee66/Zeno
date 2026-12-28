@@ -270,11 +270,11 @@ pub fn read_messages(root: &Path, session_id: &str, limit: usize) -> Vec<Session
 }
 
 /// A message as it is stored: secrets redacted, the `zeno-next` block of a reply taken out. `None` when nothing is left.
-fn new_message(role: &str, text: &str, turn: u32, inputs: &[crate::task_session::InputRef], via: Option<&str>) -> Option<SessionMessage> {
+pub(crate) fn new_message(role: &str, text: &str, turn: u32, inputs: &[crate::task_session::InputRef], via: Option<&str>) -> Option<SessionMessage> {
     let cleaned = providers::redact_secrets(text.trim());
     let (text, next) = if role == "assistant" { crate::next_input::extract(&cleaned) } else { (cleaned, None) };
     if text.is_empty() && inputs.is_empty() && next.is_none() { return None; }
-    Some(SessionMessage { role: role.into(), text, turn: Some(turn), inputs: inputs.to_vec(), via: via.map(str::to_string), at: Some(iso_now()), next, images: vec![], editable: false })
+    Some(SessionMessage { role: role.into(), text, turn: Some(turn), inputs: inputs.to_vec(), via: via.map(str::to_string), at: Some(iso_now()), next, images: vec![], editable: false, steer: false })
 }
 
 fn new_session_id(runner_id: &str) -> String {
@@ -960,14 +960,9 @@ fn build_unresumed_turn_prompt(root: &Path, session_id: &str, turn: u32, current
                 history_lines.push(format!("### 第 {t} 轮（主人）\n{}", p.trim()));
             }
         }
-        if let Some(asst) = existing.iter().find(|m| m.role == "assistant" && m.turn == Some(t))
-            && !asst.text.trim().is_empty()
-        {
-            if en {
-                history_lines.push(format!("### Turn {t} (assistant)\n{}", asst.text.trim()));
-            } else {
-                history_lines.push(format!("### 第 {t} 轮（助手）\n{}", asst.text.trim()));
-            }
+        for m in existing.iter().filter(|m| m.turn == Some(t) && (m.steer || m.role == "assistant") && !m.text.trim().is_empty()) {
+            let who = match (en, m.steer) { (true, true) => "owner, during the turn", (true, false) => "assistant", (false, true) => "主人，过程中补充", (false, false) => "助手" };
+            history_lines.push(if en { format!("### Turn {t} ({who})\n{}", m.text.trim()) } else { format!("### 第 {t} 轮（{who}）\n{}", m.text.trim()) });
         }
     }
     let mut out = base_trimmed.to_string();
@@ -1141,10 +1136,10 @@ fn stopped_marker(root: &Path) -> &'static str {
     }
 }
 
-/// A stopped turn keeps user and assistant messages paired 1:1: true while `turn` still has no reply.
+/// A stopped turn keeps user and assistant messages paired: true while the last message of `turn` still has no reply.
 fn lacks_reply(s: &SessionTx<'_>, turn: u32) -> Result<bool> {
     let existing = s.messages(Some(200))?;
-    if existing.iter().any(|m| m.role == "assistant" && m.turn == Some(turn)) { return Ok(false); }
+    if existing.iter().rev().take_while(|m| m.role != "user").any(|m| m.role == "assistant" && m.turn == Some(turn)) { return Ok(false); }
     let count = |role: &str| existing.iter().filter(|m| m.role == role).count();
     let paired = existing.iter().all(|m| m.turn.is_none()) && count("user") > 0 && count("assistant") >= count("user");
     Ok(!paired)

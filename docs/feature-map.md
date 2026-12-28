@@ -188,7 +188,8 @@
   - `POST /api/chat/dispatch/stop`（`{id}`，派发 id）：等待的直接停，排队的撤回，运行中的停止；已结束或正在启动返回 `409`。
   - `POST /api/chat/dispatch/retry`（`{id}`）：只用于 `failed` / `not_started` / `stopped`，按原指令再派一次；其他状态返回 `409`。
   - `POST /api/sessions/send`、`GET /api/sessions/queue`、`POST /api/sessions/queue/remove`、`POST /api/sessions/queue/resume`：用 `todo_id` 或 `proposal_id` 指明会话。
-  - `POST /api/sessions/queue/update`、`/move`（`{id, to}`）、`/send_now`（`{id}`，会停止运行中的一轮）：同样指明会话；消息已发出返回 `404`，`code: not_found`。
+  - `POST /api/sessions/queue/update`、`/move`（`{id, to}`）、`/send_now`（`{id}`，引擎支持时插入运行中的一轮，返回 `mode: steered`，否则先停止那一轮）：同样指明会话；消息已发出返回 `404`，`code: not_found`；正在插入的消息不能再改，返回 `409`，`code: steering`。
+  - 插入运行中的一轮（`sessions/steer.rs`）：`/api/sessions/send` 带 `steer: true`，适用于 Claude、Codex 与 Fast Brain；引擎收下之前消息一直留在队列最前面，没收下就成为下一条；不能插入时照常排队，`steer_refused` 说明原因。
   - `POST /api/sessions/send` 带 `rewind_turn: N`：移除第 N 轮及之后的内容，再发送新消息；N 为 1 时待办重新开始。运行中、消息已变化或会话不支持时返回 `409`（`run_active` / `rewind_conflict` / `rewind_unsupported`），内容不变。
   - `GET /api/sessions/changes`、`GET /api/sessions/changes/file`、`POST /api/sessions/changes/open`：同样指明会话，目录只从会话记录得出；手机的远程接口不开放。
   - `GET /api/proposals/<domain>/<id>/design`：方案全文与 `plan_hash`；`POST …/design/approve` 必须带 `expected_hash`（缺少返回 `400`，不一致返回 `409`，`code: hash_mismatch`）；`POST …/design/revise`（`{note}`）。

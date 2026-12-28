@@ -55,6 +55,15 @@ const claudeTurn = (turn: number, id: string): Json[] => [
   ev(turn, "tool_done", { step_id: id, ok: true, summary: "ok" }),
 ];
 
+test("messages sent while a turn ran stand between its question and its reply", () => {
+  const r = read("completed", [ev(1, "turn_start", { text: "Fix it" }), ev(1, "steer", { text: "by month" })], [
+    user(1, "Fix it"), zeno(1, "Fixed."), user(1, "by month", { steer: true }), zeno(1, "By month now."),
+  ]);
+  assert.deepEqual(shape(r), [
+    ["t1:u", "user", "Fix it", ""], ["t1:s0", "user", "by month", ""], ["t1:a", "assistant", "Fixed.\n\nBy month now.", "done"],
+  ]);
+});
+
 test("a running turn shows its text and steps as they come", () => {
   const r = read("running", [...claudeTurn(1, "toolu_1"), ev(1, "tool_start", { step_id: "t2", name: "Read", arguments: { file_path: "/Users/me/code/a-long-project/src/main.rs" } })]);
   assert.deepEqual(shape(r), [

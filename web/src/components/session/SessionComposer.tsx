@@ -8,7 +8,8 @@ import type { ToastFn } from "../../utils/useTodoActions";
 import { ZenoComposerBox } from "../ask/ZenoComposerBox";
 import { EditNotice } from "../composer/EditNotice";
 import { focusEnd } from "../composer/focusEnd";
-import { sendAction } from "../composer/sendAction";
+import { sendAction, type SendSituation } from "../composer/sendAction";
+import { useSteerMode } from "../composer/steerMode";
 import { invalidateRunnerModelsCache, RunnerModelPicker } from "../RunnerModelPicker";
 import { TodoAttachmentStrip } from "../todo-workbench/TodoAttachmentStrip";
 import { Popover, PopoverContent, PopoverTrigger, Switch, Tooltip } from "../ui";
@@ -32,7 +33,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
   { domain, controller, extraLeftActions, placeholder: ownPlaceholder, onToast },
   ref,
 ) {
-  const tw = useT().todos.workbench;
+  const t = useT(), tw = t.todos.workbench;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [wsOpen, setWsOpen] = useState(false);
 
@@ -67,6 +68,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
     queue,
     nextInput,
     submit,
+    takesSteer,
     sendSuggestion,
     handleStop,
     edit,
@@ -101,7 +103,13 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
 
   const hasPayload = Boolean(text.trim()) || att.hasUserUploads;
   const running = effectiveRunning && activeProposal !== null;
-  const actionOf = (alt: boolean) => sendAction({ editing: edit !== undefined, running, steerLive: false, mode: "queue", hasAttachments: att.hasUserUploads }, alt);
+  const situation: SendSituation = { editing: edit !== undefined, running, steerLive: takesSteer, mode: useSteerMode(), hasAttachments: att.hasUserUploads };
+  const actionOf = (alt: boolean) => sendAction(situation, alt);
+  const send = (alt: boolean) => {
+    const action = actionOf(alt);
+    if (action === "queue" && sendAction({ ...situation, hasAttachments: false }, alt) === "steer") onToast(t.ask.composer.steerTextOnly, { tone: "warning" });
+    void submit(action);
+  };
   const canSend = hasPayload
     && !att.uploading
     && !sending
@@ -161,7 +169,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
           variant="thread"
           value={text}
           onChange={setText}
-          onSubmit={(alt) => void submit(Boolean(alt))}
+          onSubmit={(alt) => send(Boolean(alt))}
           onPaste={att.handlePaste}
           placeholder={placeholder}
           ariaLabel={tw.composerAria}

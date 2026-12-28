@@ -40,7 +40,7 @@ pub use sessions::{
 };
 pub use text::strip_choice_block;
 pub use tools::record_chat_action;
-pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_queued};
+pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_engine_text, steer_queued};
 pub(crate) use sessions::{ResultRoute, bound_workspace, read_session, result_route, session_exists};
 use cli::run_local_cli;
 use compaction::compact_main_outside_lock;

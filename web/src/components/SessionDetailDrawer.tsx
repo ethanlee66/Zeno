@@ -474,6 +474,13 @@ export function SessionDetailDrawer({
                           </div>
                         );
                       }
+                      if (item.kind === "steer") {
+                        return (
+                          <div key={item.id} className="py-1.5">
+                            <DetailPreviewBox title={tt.ask.steer.inserted} content={item.text} monospace={false} />
+                          </div>
+                        );
+                      }
                       return (
                         <div key={item.id} className="py-1.5">
                           <DetailPreviewBox title={td.assistantLabel} content={item.text} monospace={false} session={sessionId} images={imagesByTurn.get(group.turn)} running={isActive && group === groups.at(-1)} />

@@ -9,6 +9,7 @@
 pub mod changes;
 pub mod queue;
 mod rewind;
+pub mod steer;
 
 use crate::{
     http::Http,
@@ -112,23 +113,23 @@ impl Scope {
     }
 }
 
+fn non_empty(v: &Option<String>) -> Option<&str> { v.as_deref().map(str::trim).filter(|s| !s.is_empty()) }
+fn meta_domain(meta: &ManagedSessionMeta) -> Option<&str> { non_empty(&meta.domain).filter(|d| !d.eq_ignore_ascii_case("all")) }
+
+/// Whose messages a stored session gets; `None` for one that belongs to no task.
+fn meta_scope(meta: &ManagedSessionMeta) -> Option<Scope> {
+    let domain = meta_domain(meta)?;
+    non_empty(&meta.todo_id).map(|id| Scope::todo(domain, id)).or_else(|| non_empty(&meta.proposal_id).map(|id| Scope::session(domain, id)))
+}
+
 /// Hook invoked at the end of `managed_cli::run_worker` so finished turns settle their proposal summary
 /// immediately and drain any queued follow-up turn without waiting for a browser SSE connection.
 pub fn on_managed_turn_finished(root: &Path, meta: &ManagedSessionMeta) {
-    let Some(dom) = meta.domain.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all")) else {
-        return;
-    };
-    let id = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let (pid, tid) = (id(&meta.proposal_id), id(&meta.todo_id));
-    let harvested = pid.as_deref().is_some_and(|pid| crate::runners::managed_cli::poll_status(root, &meta.session_id, 200)
+    let Some(dom) = meta_domain(meta) else { return };
+    let harvested = non_empty(&meta.proposal_id).is_some_and(|pid| crate::runners::managed_cli::poll_status(root, &meta.session_id, 200)
         .is_ok_and(|snap| proposals::harvest_stream_completion(root, dom, pid, &snap)));
     if harvested { return; }
-    let scope = match (tid, pid) {
-        (Some(tid), _) => Scope::todo(dom, &tid),
-        (None, Some(pid)) => Scope::session(dom, &pid),
-        _ => return,
-    };
-    queue::on_turn_settled(root, &scope, meta.state.as_str());
+    if let Some(scope) = meta_scope(meta) { queue::on_turn_settled(root, &scope, meta.state.as_str()); }
 }
 
 /// Hook invoked by `proposals::persist_harvest` so both managed CLI and external runners (`external:*`)
@@ -165,7 +166,7 @@ fn send_card_action(root: &Path, scope: &Scope, id: &str, body: &Value) -> Resul
         Err(http) => return Ok(http),
     };
     let mut body = body.clone();
-    if let Some(o) = body.as_object_mut() { for k in ["interrupt", "suggestion", "inputs", "extra_inputs"] { o.remove(k); } }
+    if let Some(o) = body.as_object_mut() { for k in ["interrupt", "steer", "suggestion", "inputs", "extra_inputs"] { o.remove(k); } }
     body["message"] = json!(text);
     let sent = send_as(root, scope, &body, Origin::Owner);
     if !matches!(sent, Ok((200, _))) { let _ = todo_card::release_action(root, domain, todo_id, id); }
@@ -187,6 +188,8 @@ fn speaker_of(root: &Path, scope: &Scope, body: &Value) -> Speaker<'static> {
 ///   duplicate sessions.
 /// - When no turn is running (and queue has no paused backlog): starts or resumes the session immediately (`mode: "started" | "followup"`).
 /// - When a turn is running and `interrupt != true` (default `Enter`): enqueues into the persistent FIFO turn queue (`mode: "queued"`).
+/// - With `steer: true` (the owner only) and a turn that can take it: hands the message to that turn (`mode: "steered"`),
+///   see [`steer`]. Otherwise it is queued and `steer_refused` says why.
 /// - With `rewind_turn` (the owner only): replaces a message already sent, see [`rewind`].
 /// - When `interrupt == true` (`⌘/Ctrl + Enter` or Interrupt button): stops the active turn, sends immediately, and
 ///   unpauses any queue. The owner only: a dispatch waits for the running turn.
@@ -214,7 +217,10 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
     // A dispatch also waits behind messages that are already queued: it must not overtake the owner's.
     let behind = if origin == Origin::Owner { cur_queue.paused && !cur_queue.items.is_empty() } else { !cur_queue.items.is_empty() };
     if active.is_some() || behind {
-        let q_view = match queue::enqueue(root, scope, body)? {
+        let steer = (origin == Origin::Owner && active.is_some() && body["steer"] == true).then(|| steer::target(root, scope, body));
+        let (mark, refused) = match steer { Some(Ok(key)) => (Some(key), None), Some(Err(code)) => (None, Some(code)), None => (None, None) };
+        let mode = if mark.is_some() { "steered" } else { "queued" };
+        let q_view = match queue::enqueue(root, scope, body, mark)? {
             Ok(q_view) => q_view,
             Err(http) => return Ok(http),
         };
@@ -232,7 +238,7 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
                 v["session_active"] = json!(true);
                 v
             });
-        return Ok((200, json!({"ok": true, "mode": "queued", "queue": q_view, "proposal": active_prop})));
+        return Ok((200, json!({"ok": true, "mode": mode, "steer_refused": refused, "queue": q_view, "proposal": active_prop})));
     }
     match origin {
         Origin::Owner => send_now(root, scope, body, speaker_of(root, scope, body)),

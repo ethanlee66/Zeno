@@ -43,6 +43,8 @@ interface Said {
   byZeno: boolean;
   /** Written by Zeno in the chat and passed on for the owner. */
   relayed: boolean;
+  /** Sent while the turn ran, which took it in. */
+  steer: boolean;
   files: Attachment[];
   images: StoredImage[];
   next: NextInput | null;
@@ -122,6 +124,7 @@ function parseSaid(raw: unknown): Said[] {
       turn: (numbered && whole(m.turn)) || nth,
       byZeno: m.via === "zeno" || (m.via !== VIA_CHAT && FROM_ZENO.test(text)),
       relayed: m.via === VIA_CHAT,
+      steer: m.steer === true,
       files: parseFiles(m.inputs),
       images: parseImages(m.images),
       next: role === "assistant" ? parseNextInput(m.next) : null,
@@ -371,7 +374,7 @@ function replyOf(n: number, turn: Turn, reading: Reading, isLast: boolean): Mess
 }
 
 function questionOf(n: number, turn: Turn, reading: Reading, prompt: string): { shown: Message; full: boolean } | null {
-  const said = reading.said.find((s) => s.turn === n && s.role === "user");
+  const said = reading.said.find((s) => s.turn === n && s.role === "user" && !s.steer);
   const raw = said?.text ?? turn.asked;
   const files = said?.files ?? [];
   const at = said?.at ?? turn.at;
@@ -401,6 +404,9 @@ export function linesOf(reading: Reading, events: SessionEvent[], prompt: string
       if (before && asked.shown.role === "user") before.answer = asked.shown.text;
       lines.push({ message: asked.shown, question: null, answer: null });
     }
+    reading.said.filter((s) => s.turn === n && s.steer).forEach((s, i) => {
+      lines.push({ message: message("user", s.text, { key: `t${n}:s${i}`, at: s.at }), question: null, answer: null });
+    });
     if (reply) lines.push({ message: reply, question: asked?.full ? asked.shown.text : null, answer: null });
   }
   return lines;

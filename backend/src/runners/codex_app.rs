@@ -2,7 +2,7 @@
 //! start, live reasoning / message deltas / tool items and native `turn/interrupt`.
 use super::{
     resident::{
-        Profile, TurnStop,
+        Profile, Steers, TurnStop,
         rpc::{Launch, Lease, Protocol, RpcClient, RpcError, Slot, unsupported},
     },
     trim_opt,
@@ -26,6 +26,7 @@ use std::{
 const INIT_TIMEOUT: Duration = Duration::from_secs(15);
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
+const STEER_ANSWER_TIMEOUT: Duration = Duration::from_secs(1);
 
 static PROTOCOL: Protocol = Protocol {
     label: "codex app-server",
@@ -223,11 +224,12 @@ impl TurnUsage {
     }
 }
 
-/// Runs one turn on the resident `codex app-server`.
+/// Runs one turn on the resident `codex app-server`; `steers` join it with `turn/steer`.
 pub fn execute_turn(
     root: &Path,
     binary: &Path,
     req: &CodexTurnRequest<'_>,
+    steers: &mut dyn Steers,
     sink: &mut dyn CodexEventSink,
 ) -> Result<CodexTurnResult, CodexAppError> {
     let client = lease(root, binary, req.profile).map_err(CodexAppError::Unavailable)?;
@@ -255,7 +257,7 @@ pub fn execute_turn(
         .ok_or_else(|| CodexAppError::Unavailable("codex app-server 未返回 threadId".into()))?;
 
     let stream = client.open_stream(&tid);
-    let out = run_turn(&client, &tid, req, &stream, sink);
+    let out = run_turn(&client, &tid, req, &stream, steers, sink);
     client.close_stream(&tid);
     if out.is_err() {
         client.retire();
@@ -267,11 +269,34 @@ pub fn execute_turn(
     out.map_err(|message| CodexAppError::Turn { message, thread_id: tid })
 }
 
+/// Messages sent with `turn/steer` whose answer is still open.
+#[derive(Default)]
+struct OpenSteers(Vec<(String, mpsc::Receiver<Value>)>);
+
+impl OpenSteers {
+    fn send(&mut self, client: &Lease<()>, tid: &str, turn_id: &str, steers: &mut dyn Steers) {
+        for (id, text) in steers.waiting() {
+            let params = json!({ "threadId": tid, "expectedTurnId": turn_id, "input": [{ "type": "text", "text": text }] });
+            if let Ok((_, answer)) = client.start("turn/steer", params) { self.0.push((id, answer)); }
+        }
+    }
+
+    /// Codex refuses a message when the turn is ending or cannot take one (a review, a compaction, an old version).
+    fn settle(&mut self, steers: &mut dyn Steers, wait: Duration) {
+        self.0.retain(|(id, answer)| match answer.recv_timeout(wait) {
+            Ok(doc) if doc["error"].is_null() => { steers.delivered(id, None); false }
+            Ok(_) => { steers.refused(id); false }
+            Err(e) => e == mpsc::RecvTimeoutError::Timeout,
+        });
+    }
+}
+
 fn run_turn(
     client: &Lease<()>,
     tid: &str,
     req: &CodexTurnRequest<'_>,
     stream: &mpsc::Receiver<Value>,
+    steers: &mut dyn Steers,
     sink: &mut dyn CodexEventSink,
 ) -> Result<CodexTurnResult, String> {
     let mut params = json!({
@@ -303,6 +328,7 @@ fn run_turn(
     let (mut started_tools, mut finished_tools) = (HashSet::new(), HashSet::new());
     let mut usage = TurnUsage::default();
     let mut err: Option<String> = None;
+    let mut open = OpenSteers::default();
 
     loop {
         if stop.due() {
@@ -310,6 +336,8 @@ fn run_turn(
         } else if stop.waited().is_some_and(|w| client.end_if_stuck(w)) {
             break;
         }
+        if !stop.stopped() { open.send(client, tid, turn_id, steers); }
+        open.settle(steers, Duration::ZERO);
         let doc = match stream.recv_timeout(Duration::from_millis(40)) {
             Ok(doc) => doc,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -364,6 +392,7 @@ fn run_turn(
             _ => {}
         }
     }
+    open.settle(steers, STEER_ANSWER_TIMEOUT);
     if let Some(e) = err.filter(|_| !stop.stopped()) { return Err(e); }
     if answer.is_empty() {
         answer = streamed.trim().to_string();
@@ -466,6 +495,7 @@ for line in sys.stdin:
                 timeout: Some(Duration::from_secs(10)),
                 raw_log_path: None,
             },
+            &mut (),
             &mut s1,
         )
         .unwrap();
@@ -492,6 +522,7 @@ for line in sys.stdin:
                 timeout: Some(Duration::from_secs(10)),
                 raw_log_path: None,
             },
+            &mut (),
             &mut s2,
         )
         .unwrap();
@@ -553,12 +584,43 @@ for line in sys.stdin:
         note("turn/completed", turn={"id": "t2", "status": "completed"})
 "#);
         let mut sink = Sink::default();
-        let res = execute_turn(dir.path(), &bin, &request(dir.path(), None), &mut sink).unwrap();
+        let res = execute_turn(dir.path(), &bin, &request(dir.path(), None), &mut (), &mut sink).unwrap();
         assert_eq!((res.full_text.as_str(), sink.text.as_str(), res.cancelled), ("new", "new", false));
         assert_eq!((res.usage.input_tokens, res.usage.cache_read_tokens, res.usage.output_tokens, res.usage.calls), (120, 80, 10, 1));
         let sent = fs::read_to_string(&log).unwrap();
         assert!(sent.contains(r#""decision":"decline""#) && !sent.contains("accept"), "{sent}");
         assert!(sent.contains("thread/unsubscribe"), "a loaded thread ignores the MCP config of the next resume: {sent}");
+        shutdown_all();
+    }
+
+    #[derive(Default)]
+    struct Sent { texts: Vec<&'static str>, delivered: Vec<String>, refused: Vec<String> }
+    impl Steers for Sent {
+        fn waiting(&mut self) -> Vec<(String, String)> { std::mem::take(&mut self.texts).into_iter().map(|t| (t.to_string(), t.to_string())).collect() }
+        fn delivered(&mut self, id: &str, _answered: Option<&str>) { self.delivered.push(id.into()); }
+        fn refused(&mut self, id: &str) { self.refused.push(id.into()); }
+    }
+
+    #[test]
+    fn messages_join_the_running_turn_unless_codex_refuses_them() {
+        let _g = test_guard();
+        shutdown_all();
+        let dir = crate::util::test_root();
+        let (bin, log) = mock(dir.path(), r#"
+        steers = [json.loads(sys.stdin.readline()) for _ in range(2)]
+        open(LOG, "a").write("".join(json.dumps(s) + "\n" for s in steers))
+        send({"id": steers[1]["id"], "error": {"code": -32600, "message": "cannot steer"}})
+        note("item/completed", turnId="t2", item={"type": "agentMessage", "id": "m1", "text": "with more"})
+        note("turn/completed", turn={"id": "t2", "status": "completed"})
+        time.sleep(0.2)
+        send({"id": steers[0]["id"], "result": {"turnId": "t2"}})
+"#.replace("LOG", &format!("{:?}", dir.path().join("rpc.log").to_string_lossy())).as_str());
+        let mut sent = Sent { texts: vec!["more", "no"], ..Default::default() };
+        let res = execute_turn(dir.path(), &bin, &request(dir.path(), None), &mut sent, &mut Sink::default()).unwrap();
+        assert_eq!((res.full_text.as_str(), sent.delivered, sent.refused), ("with more", vec!["more".to_string()], vec!["no".to_string()]));
+        let rpc = fs::read_to_string(&log).unwrap();
+        let steer: Value = rpc.lines().filter_map(|l| serde_json::from_str(l).ok()).find(|d: &Value| d["method"] == "turn/steer").unwrap();
+        assert_eq!(steer["params"], json!({"threadId": "th-1", "expectedTurnId": "t2", "input": [{"type": "text", "text": "more"}]}));
         shutdown_all();
     }
 
@@ -568,7 +630,7 @@ for line in sys.stdin:
         shutdown_all();
         let dir = crate::util::test_root();
         let (bin, log) = mock(dir.path(), "        pass");
-        let err = execute_turn(dir.path(), &bin, &request(dir.path(), Some("gone")), &mut Sink::default()).unwrap_err();
+        let err = execute_turn(dir.path(), &bin, &request(dir.path(), Some("gone")), &mut (), &mut Sink::default()).unwrap_err();
         assert!(matches!(&err, CodexAppError::Unavailable(m) if m.contains("no rollout found")), "{err:?}");
         let sent = fs::read_to_string(&log).unwrap();
         assert!(!sent.contains("thread/start") && !sent.contains("turn/start"), "{sent}");
@@ -583,7 +645,7 @@ for line in sys.stdin:
         let (bin, _) = mock(dir.path(), "        pass");
         let mut req = request(dir.path(), None);
         req.cancel = Some(&|| true);
-        let res = execute_turn(dir.path(), &bin, &req, &mut Sink::default()).unwrap();
+        let res = execute_turn(dir.path(), &bin, &req, &mut (), &mut Sink::default()).unwrap();
         assert!(res.cancelled);
         assert!(STANDARD.running().is_none(), "the stuck turn must not go on in the background");
         shutdown_all();

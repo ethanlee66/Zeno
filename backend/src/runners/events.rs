@@ -723,6 +723,14 @@ impl SessionEventRecorder {
         });
     }
 
+    /// A message of the owner that joined the running turn.
+    pub fn emit_steer(&self, text: &str) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.flush_thinking();
+        g.flush_text();
+        g.emit(SessionEvent { kind: "steer".into(), text: Some(redact_multiline(text, MAX_TEXT_CHARS)), ..Default::default() });
+    }
+
     pub fn on_stdout_line(&self, line: &str) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.decode_line(line);

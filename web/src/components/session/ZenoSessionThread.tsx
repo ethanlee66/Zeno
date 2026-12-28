@@ -3,12 +3,12 @@ import { openSessionExternal } from "../../api";
 import { useT } from "../../i18n";
 import { bareToolName } from "../../legacy";
 import type { SessionMessageItem, SessionNextInput } from "../../sessionDetailTypes";
-import type { ActionProposal, ChatThoughtRecord, ChatToolRecord, DomainId, RunnerSummary } from "../../types";
+import type { ActionProposal, DomainId, RunnerSummary } from "../../types";
 import { errMsg, stableStringify } from "../../utils/common";
 import { previewItemsFromTaskInputs } from "../../utils/filePreviewBus";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { SessionDetailDrawer } from "../SessionDetailDrawer";
-import { buildTurnGroups, type TimelineNoteItem, type TimelineToolStep } from "../sessionDetailHelpers";
+import { buildTurnGroups } from "../sessionDetailHelpers";
 import { isSessionStateActive, useSessionDetailStream } from "../useSessionDetailStream";
 import { changedSomething } from "../ask/askModelHelpers";
 import { formatRunnerShort, stripAttachmentDisplayTag } from "./draftExtract";
@@ -16,6 +16,7 @@ import { readOwnerMessage } from "./ownerText";
 import { lastNextInput, stripNextInput } from "./nextInput";
 import { SessionTurnRow } from "./SessionTurnRow";
 import type { EditableTurn, ResendTurn, SessionTurnItem, TurnRef } from "./sessionTypes";
+import { answersOf, splitTurn } from "./turnParts";
 
 /** Name of the engine a session was started on ("" when unknown). */
 function sessionEngineName(p: ActionProposal, runners?: RunnerSummary[]): string {
@@ -58,6 +59,8 @@ interface SessionSegmentStreamProps extends TurnEditProps {
   onNextInputChange?: (proposalId: string, next: SessionNextInput | null) => void;
   onTurnSettled?: () => void;
   onDraftSaved?: () => void;
+  /** The running turn took a message the owner sent meanwhile. */
+  onSteered?: () => void;
   onApplyDraft?: (text: string) => Promise<void> | void;
   /** Sends a failed latest turn again; only passed while the session is idle. */
   onRetry?: (turn: ResendTurn) => void;
@@ -78,6 +81,7 @@ function SessionSegmentStream({
   onNextInputChange,
   onTurnSettled,
   onDraftSaved,
+  onSteered,
   onApplyDraft,
   onRetry,
   onPickReply,
@@ -125,22 +129,17 @@ function SessionSegmentStream({
     prevActiveRef.current = isActive;
   }, [isActive, isLatestProposal, onActiveChange, onTurnSettled]);
 
-  const completedDraftSteps = useMemo(() => {
-    let count = 0;
-    for (const ev of stream.events) {
-      if (ev.kind === "tool_done" && ev.ok !== false && ev.name && bareToolName(ev.name) === "save_todo_draft") {
-        count += 1;
-      }
-    }
-    return count;
-  }, [stream.events]);
-  const prevDraftStepsRef = useRef(0);
+  const [drafts, steered] = useMemo(() => [
+    stream.events.filter((ev) => ev.kind === "tool_done" && ev.ok !== false && ev.name && bareToolName(ev.name) === "save_todo_draft").length,
+    stream.events.filter((ev) => ev.kind === "steer").length,
+  ], [stream.events]);
+  const seenRef = useRef({ drafts: 0, steered: 0 });
   useEffect(() => {
-    if (completedDraftSteps > prevDraftStepsRef.current) {
-      prevDraftStepsRef.current = completedDraftSteps;
-      onDraftSaved?.();
-    }
-  }, [completedDraftSteps, onDraftSaved]);
+    const seen = seenRef.current;
+    seenRef.current = { drafts: Math.max(drafts, seen.drafts), steered: Math.max(steered, seen.steered) };
+    if (drafts > seen.drafts) onDraftSaved?.();
+    if (steered > seen.steered) onSteered?.();
+  }, [drafts, steered, onDraftSaved, onSteered]);
 
   const groups = useMemo(
     () => buildTurnGroups(stream.events, isActive, isFailed || isCancelled),
@@ -194,7 +193,11 @@ function SessionSegmentStream({
     let seqUserTurn = 0;
     let seqAsstTurn = 0;
     for (const m of messages) {
-      if (m.role === "user") {
+      if (m.steer) {
+        // The reply before it is shown in front of it ({@link answersOf}); its pictures stay with the turn.
+        const earlier = asstByTurn.get(m.turn ?? 0);
+        if (earlier) asstByTurn.set(m.turn ?? 0, { ...earlier, text: "" });
+      } else if (m.role === "user") {
         seqUserTurn += 1;
         const tNum = hasStampedTurns && m.turn && m.turn > 0 ? m.turn : seqUserTurn;
         userByTurn.set(tNum, m);
@@ -202,7 +205,7 @@ function SessionSegmentStream({
         seqAsstTurn += 1;
         const tNum = hasStampedTurns && m.turn && m.turn > 0 ? m.turn : seqAsstTurn;
         const prev = asstByTurn.get(tNum);
-        asstByTurn.set(tNum, prev ? { ...prev, text: `${prev.text}\n\n${m.text}`, images: [...(prev.images ?? []), ...(m.images ?? [])] } : m);
+        asstByTurn.set(tNum, prev ? { ...prev, text: [prev.text, m.text].filter(Boolean).join("\n\n"), images: [...(prev.images ?? []), ...(m.images ?? [])] } : m);
       }
     }
 
@@ -219,29 +222,7 @@ function SessionSegmentStream({
       if (!g && !userMsg && !asstMsg && turnNum < maxTurn) {
         continue;
       }
-      const steps = (g?.items ?? []).filter((it): it is TimelineToolStep => it.kind === "tool");
-      const toolCalls: ChatToolRecord[] = steps.map((s) => ({
-        id: s.id,
-        name: s.name,
-        status: s.status === "done" ? "complete" : s.status,
-        summary: s.summary || undefined,
-        arguments: s.arguments,
-        order: s.seq,
-        at: s.startedTs || undefined,
-        duration_ms: s.durationMs,
-      }));
-      const thoughts: ChatThoughtRecord[] = (g?.items ?? [])
-        .filter((it): it is TimelineNoteItem => it.kind === "thinking")
-        .map((it) => ({
-          id: it.id,
-          text: it.text,
-          order: it.seq,
-          at: it.ts || undefined,
-        }));
-      const textNotes = (g?.items ?? [])
-        .filter((it) => it.kind === "text")
-        .map((it) => (it.kind === "text" ? it.text : ""))
-        .join("\n\n");
+      const { before, last } = splitTurn(g?.items ?? [], answersOf(messages.filter((m) => m.turn === turnNum)));
       const recordedErr = (g?.items ?? []).find((it) => it.kind === "error");
       const turnInputs = (userMsg?.inputs?.length ?? 0) > 0
         ? (userMsg?.inputs ?? [])
@@ -255,7 +236,7 @@ function SessionSegmentStream({
       );
       const allowFallbackSummary = asstByTurn.size === 0 && turnNum === maxTurn && !isActive && !isFailed;
       const fallbackSummary = allowFallbackSummary ? (stream.summary || proposal.receipt?.result_summary || "") : "";
-      const stepSumMs = steps.reduce((acc, s) => acc + (s.durationMs ?? 0), 0);
+      const stepSumMs = [...before, last].flatMap((p) => p.toolCalls).reduce((acc, c) => acc + (c.duration_ms ?? 0), 0);
       const durationSeconds = turnMeta.durations.get(turnNum)
         ?? (stepSumMs > 0 ? Math.max(1, Math.round(stepSumMs / 1000)) : undefined);
       const fallbackStart = turnNum === maxTurn
@@ -270,11 +251,12 @@ function SessionSegmentStream({
         turn: turnNum,
         userText,
         saidBy: said.by,
-        assistantText: stripNextInput(asstMsg?.text || "") || textNotes || stripNextInput(fallbackSummary),
+        assistantText: stripNextInput(asstMsg?.text || "") || last.text || stripNextInput(fallbackSummary),
         // Every snapshot is parsed anew: the same pictures keep their object, so shown replies do not render again.
         images: images && prev?.images && stableStringify(prev.images) === stableStringify(images) ? prev.images : images,
-        toolCalls,
-        thoughts: thoughts.length > 0 ? thoughts : undefined,
+        before,
+        toolCalls: last.toolCalls,
+        thoughts: last.thoughts,
         previewItems,
         turnError: recordedErr && recordedErr.kind === "error" ? recordedErr.text : undefined,
         durationSeconds,
@@ -296,16 +278,14 @@ function SessionSegmentStream({
         prev.durationSeconds === item.durationSeconds &&
         prev.startedAt === item.startedAt &&
         prev.toolCalls.length === item.toolCalls.length &&
-        (prev.thoughts?.length ?? 0) === (item.thoughts?.length ?? 0) &&
+        prev.thoughts.length === item.thoughts.length &&
+        stableStringify(prev.before) === stableStringify(item.before) &&
         prev.previewItems.length === item.previewItems.length &&
         prev.toolCalls.every((tc, i) => {
           const nt = item.toolCalls[i];
           return tc.id === nt.id && tc.status === nt.status && tc.summary === nt.summary && tc.duration_ms === nt.duration_ms;
         }) &&
-        (prev.thoughts ?? []).every((th, i) => {
-          const nt = item.thoughts?.[i];
-          return Boolean(nt && th.id === nt.id && th.text === nt.text);
-        })
+        prev.thoughts.every((th, i) => th.id === item.thoughts[i].id && th.text === item.thoughts[i].text)
       ) {
         list.push(prev);
       } else {
@@ -365,7 +345,7 @@ function SessionSegmentStream({
     const removed = [...prevTurnsRef.current.values()].filter((it) => it.turn >= turn.turn);
     onEditTurn?.({
       ...turn.resend, proposalId: proposal.id, turn: turn.turn, at: turn.userAt ?? "",
-      keepsWork: removed.some((it) => changedSomething(it.toolCalls)),
+      keepsWork: removed.some((it) => [it, ...it.before].some((p) => changedSomething(p.toolCalls))),
     });
   }, [onEditTurn, proposal.id]);
 
@@ -429,6 +409,8 @@ export interface ZenoSessionThreadProps extends TurnEditProps {
   onNextInputChange?: (proposalId: string, next: SessionNextInput | null) => void;
   onTurnSettled?: () => void;
   onDraftSaved?: () => void;
+  /** The running turn took a message the owner sent meanwhile. */
+  onSteered?: () => void;
   onApplyDraft?: (text: string) => Promise<void> | void;
   /** Sends a failed latest turn again; only passed while the session is idle. */
   onRetry?: (turn: ResendTurn) => void;
@@ -448,6 +430,7 @@ export function ZenoSessionThread({
   onNextInputChange,
   onTurnSettled,
   onDraftSaved,
+  onSteered,
   onApplyDraft,
   onRetry,
   onPickReply,
@@ -493,6 +476,7 @@ export function ZenoSessionThread({
               onNextInputChange={isLatest ? onNextInputChange : undefined}
               onTurnSettled={isLatest ? onTurnSettled : undefined}
               onDraftSaved={onDraftSaved}
+              onSteered={isLatest ? onSteered : undefined}
               onApplyDraft={onApplyDraft}
               onRetry={isLatest ? onRetry : undefined}
               onPickReply={onPickReply}

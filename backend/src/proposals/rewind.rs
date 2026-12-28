@@ -13,7 +13,7 @@ fn can_rewind(root: &Path, p: &ActionProposal) -> bool {
 
 /// The owner wrote it. The first message only where a new session can take its place.
 fn is_editable(p: &ActionProposal, m: &SessionMessage) -> bool {
-    m.role == "user" && matches!(m.via.as_deref(), None | Some(VIA_CARD | VIA_OWNER | VIA_SUGGESTED))
+    m.role == "user" && !m.steer && matches!(m.via.as_deref(), None | Some(VIA_CARD | VIA_OWNER | VIA_SUGGESTED))
         && m.turn.is_some_and(|t| t > 1 || t == 1 && p.todo_id.is_some() && p.created_by == CREATED_BY_TODO_ADE)
 }
 

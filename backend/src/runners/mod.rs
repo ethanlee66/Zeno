@@ -486,6 +486,9 @@ pub struct SessionMessage {
     /// The owner may change this message and send it again. Set in views only, never stored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub editable: bool,
+    /// A user message that went into the turn while it ran, after the one that started it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steer: bool,
 }
 
 /// How a follow-up enters the session: what the timeline shows, who wrote it and what it authorizes.

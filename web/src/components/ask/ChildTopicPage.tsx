@@ -145,7 +145,7 @@ function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, on
               domain={domain} proposals={session.sessionProposals} runners={session.runnerModels?.runners} reloadSignal={session.reloadSignal}
               onMessageId={(id) => onOpenMessage(domain, id)}
               onActiveChange={session.setSessionRunning} onLiveBranchChange={session.setLiveBranch}
-              onNextInputChange={session.reportNextInput} onTurnSettled={changes.onTurnSettled}
+              onNextInputChange={session.reportNextInput} onTurnSettled={changes.onTurnSettled} onSteered={session.reloadQueue}
               onRetry={idle && session.hasBoundSession ? session.resend : undefined} onPickReply={session.draftReply} onToast={onToast}
               editableProposalId={session.editableProposalId} onEditTurn={session.editTurn} editDisabled={!idle} editedTurn={session.editedTurn} cutTurn={session.cutTurn}
             />

@@ -20,9 +20,9 @@ export function usePlanDock({ session, plan, onAnswered, onToast }: {
   const dock = session.edit ? { ...asked, step: null } : asked;
   const controller: AgentSessionController = {
     ...session,
-    submit: async (interrupt, suggestion, again) => {
-      if (!interrupt && !suggestion && !again && !session.edit && dock.submitText()) return;
-      await submit(interrupt, suggestion, again);
+    submit: async (action, suggestion, again) => {
+      if (action !== "interrupt" && !suggestion && !again && !session.edit && dock.submitText()) return;
+      await submit(action, suggestion, again);
     },
   };
   return { dock, controller, placeholder: dock.step && !dock.collapsed ? t.placeholder : undefined };

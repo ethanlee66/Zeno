@@ -14,6 +14,7 @@ use crate::{
     brain::providers,
     events::redact,
     runtime,
+    sessions::steer::TurnSteers,
     util::{self, Result, expand, first_str, s},
 };
 use serde::Deserialize;
@@ -370,7 +371,7 @@ fn try_execute_turn_app_server(
         timeout: None,
         raw_log_path: Some(stdout_log.to_path_buf()),
     };
-    match super::codex_app::execute_turn(root, bin, &req, &mut ManagedCodexSink { recorder }) {
+    match super::codex_app::execute_turn(root, bin, &req, &mut TurnSteers::new(root, meta, recorder), &mut ManagedCodexSink { recorder }) {
         Ok(res) => {
             let _ = fs::write(stderr_log, "");
             let cancelled = res.cancelled || cancel();

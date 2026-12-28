@@ -728,6 +728,8 @@ export interface SessionQueuedTurnView {
   runner_id?: string;
   model?: string;
   created_at: string;
+  /** On its way into the running reply: it can no longer be changed. */
+  steering?: boolean;
 }
 
 export interface SessionQueueView {

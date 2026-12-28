@@ -103,7 +103,7 @@ const brain = {
   askZenoChat: "问 Zeno 聊天",
   steerMode: "回复中按 Enter",
   steerModes: { steer: "插入当前回复", queue: "排队" },
-  steerModeHint: (mod: string) => `适用于能在回复中接收消息的引擎（Claude、Fast Brain），按住 ${mod} 则相反；其他引擎按 Enter 排队，按住 ${mod} 打断并发送。`,
+  steerModeHint: (mod: string) => `适用于能在回复中接收消息的引擎（Claude、Fast Brain，待办里还有 Codex），按住 ${mod} 则相反；其他引擎按 Enter 排队，按住 ${mod} 打断并发送。`,
   fastOk: "Fast Brain 连通正常",
   fastFail: "Fast Brain 连通失败",
   fastDesc: "用于摘要，也可在问 Zeno 中选用；不可用时回退主引擎",

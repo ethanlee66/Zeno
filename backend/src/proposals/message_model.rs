@@ -12,7 +12,7 @@ pub(super) fn session_model(doc: &ActionProposal) -> (Option<String>, Option<Str
 
 /// Whether a message names another provider / model / options than its session runs. Absent keys are unchanged; the
 /// console sends back what the receipt (else the card) shows, and only the first model option.
-pub(super) fn model_changed(doc: &ActionProposal, body: &Value) -> bool {
+pub(crate) fn model_changed(doc: &ActionProposal, body: &Value) -> bool {
     let (provider, model) = session_model(doc);
     let differs = |key: &str, current: &Option<String>, card: &Option<String>| body.get(key).map(non_empty_value).is_some_and(|v| v != *current && v != *card);
     differs("provider", &provider, &doc.payload.provider) || differs("model", &model, &doc.payload.model)

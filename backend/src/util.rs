@@ -147,6 +147,14 @@ pub fn sha256(data: impl AsRef<[u8]>, len: usize) -> String {
     use sha2::Sha256;
     format!("{:x}", Sha256::digest(data.as_ref()))[..len].into()
 }
+/// RFC 4122 v4 layout for 32 hex digits.
+pub fn uuid_v4(hex: &str) -> String {
+    let mut hex: Vec<char> = hex.chars().take(32).collect();
+    hex[12] = '4';
+    hex[16] = ['8', '9', 'a', 'b'][hex[16].to_digit(16).unwrap_or(0) as usize % 4];
+    let h: String = hex.into_iter().collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
 /// Preserve pre-migration derived IDs: Python's default JSON separators include spaces.
 pub fn spaced_json(value: &Value, sort: bool) -> String {
     match value {

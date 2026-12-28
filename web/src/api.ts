@@ -503,6 +503,8 @@ export const sendSessionMessage = ({ scope, ...fields }: SessionModelFields & {
   /** The owner clicked the predicted next input and sends it unchanged. */
   suggestion?: boolean;
   interrupt?: boolean;
+  /** Puts the message into the running reply. */
+  steer?: boolean;
   /** Replaces the message of this turn and removes the turns after it. */
   rewind_turn?: number;
   repo?: string;
@@ -512,7 +514,9 @@ export const sendSessionMessage = ({ scope, ...fields }: SessionModelFields & {
   extra_inputs?: TaskInputParam[];
   attachment_picks?: AttachmentPick[];
 }) => post<OkErr & {
-  mode: "started" | "followup" | "queued";
+  mode: "started" | "followup" | "queued" | "steered";
+  /** Why a message that was to join the running reply waits instead. */
+  steer_refused?: string | null;
   proposal?: ActionProposal | null;
   queue?: SessionQueueView;
   todo_moved?: boolean;
@@ -539,7 +543,7 @@ export const moveSessionQueueItem = (scope: SessionScope, id: string, to: number
 
 /** Stops the running turn, if any, and sends this message. */
 export const sendSessionQueueItemNow = (scope: SessionScope, id: string) =>
-  post<OkErr & { mode?: "started" | "followup" | "interrupted" | "queued"; proposal?: ActionProposal | null; queue?: SessionQueueView; todo_moved?: boolean }>(
+  post<OkErr & { mode?: "started" | "followup" | "interrupted" | "steered"; proposal?: ActionProposal | null; queue?: SessionQueueView; todo_moved?: boolean }>(
     "/api/sessions/queue/send_now", { ...scopeFields(scope), id }, "chatQueue");
 
 export const resumeSessionQueue = (scope: SessionScope) =>

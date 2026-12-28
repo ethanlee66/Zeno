@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowDown, ArrowUp, ChevronDown, CornerUpRight, Paperclip, Pencil, X, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, CornerUpRight, LoaderCircle, Paperclip, Pencil, X, type LucideIcon } from "lucide-react";
 import { useT } from "../../i18n";
 import { cn } from "../../utils/cn";
 import { formatStamp } from "../../utils/common";
@@ -9,7 +9,11 @@ import { FAST_EASE } from "../../utils/motion";
 import { thumbUrlOf } from "../todo-workbench/TodoAttachmentStrip";
 import { Button, Tooltip } from "../ui";
 
-export interface QueuedMessage { id: string; text: string; at: string; files: FilePreviewItem[]; }
+export interface QueuedMessage {
+  id: string; text: string; at: string; files: FilePreviewItem[];
+  /** On its way into the running reply: it can no longer be changed. */
+  steering?: boolean;
+}
 
 export interface QueuedMessagesProps {
   items: QueuedMessage[];
@@ -77,6 +81,7 @@ export function QueuedMessages({
   const foldable = items.length > FOLD_OVER;
   const shown = foldable && !expanded ? items.filter((m, i) => i < FOLDED || m.id === editingId) : items;
   const busy = busyId !== null || resuming;
+  const first = items.findIndex((m) => !m.steering);
   return (
     <AnimatePresence initial={false}>
       {items.length > 0 && (
@@ -101,7 +106,9 @@ export function QueuedMessages({
                       {m.text || (m.files.length === 0 ? t.onlyAttachments : null)}
                     </div>
                     <div className="flex h-7 items-center gap-0.5 text-xs text-ink-3">
-                      {editing ? (
+                      {m.steering ? (
+                        <span role="status" className="flex items-center gap-1 px-1"><LoaderCircle className="h-3 w-3 animate-spin" aria-hidden="true" />{tt.ask.steer.inserting}</span>
+                      ) : editing ? (
                         <>
                           <span className="px-1">{t.editing}</span>
                           <Button variant="ghost" size="xs" onClick={onCancelEdit}>{tt.common.cancel}</Button>
@@ -112,7 +119,7 @@ export function QueuedMessages({
                             <time className="px-1 tabular-nums">{formatStamp(m.at)}</time>
                             {items.length > 1 && (
                               <>
-                                <IconAction Icon={ArrowUp} label={t.moveUp} disabled={busy || at === 0} onClick={() => onMove(m.id, at - 1)} />
+                                <IconAction Icon={ArrowUp} label={t.moveUp} disabled={busy || at === first} onClick={() => onMove(m.id, at - 1)} />
                                 <IconAction Icon={ArrowDown} label={t.moveDown} disabled={busy || at === items.length - 1} onClick={() => onMove(m.id, at + 1)} />
                               </>
                             )}

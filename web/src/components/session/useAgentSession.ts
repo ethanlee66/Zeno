@@ -20,6 +20,8 @@ import {
 } from "../RunnerModelPicker";
 import { focusEnd } from "../composer/focusEnd";
 import { isQueuedEditGone, type EditTarget } from "../composer/messageEdit";
+import type { SendAction } from "../composer/sendAction";
+import { runnerTakesSteer } from "../composer/steerMode";
 import { useReplyDraft } from "../html-view/useReplyDraft";
 import { queuedInputRefs, toComposerAttachment, toParam, useTodoAttachments } from "../todo-workbench/useTodoAttachments";
 import {
@@ -496,7 +498,7 @@ export function useAgentSession({
   const sendQueuedNow = useCallback(async (id: string) => {
     const res = await queueRequest(id, () => sendSessionQueueItemNow(scope, id), tr().ask.ctl.sendQueuedFailed);
     if (res && !res.queue) void reloadQueue();
-    if (res?.proposal && res.mode !== "queued") applyDispatchedProposal(res.proposal, res.mode === "started" ? "started" : "followup", res.todo_moved);
+    if (res?.proposal) applyDispatchedProposal(res.proposal, res.mode === "started" ? "started" : "followup", res.todo_moved);
   }, [applyDispatchedProposal, queueRequest, reloadQueue, scope]);
 
   const handleQueueResume = useCallback(async () => {
@@ -528,7 +530,7 @@ export function useAgentSession({
 
   const editQueued = useCallback((id: string): boolean => {
     const item = queue?.items.find((x) => x.id === id);
-    return item !== undefined && openEdit({ kind: "queued", id }, item.text, queuedInputRefs(item.inputs, item.attachment_names));
+    return item !== undefined && !item.steering && openEdit({ kind: "queued", id }, item.text, queuedInputRefs(item.inputs, item.attachment_names));
   }, [openEdit, queue]);
   const editLastQueued = useCallback((): boolean => {
     const last = queue?.items.at(-1);
@@ -548,7 +550,7 @@ export function useAgentSession({
     sentNextRef.current = nextInput;
     setReportedNext(null);
     if (res.queue) showQueue(res.queue);
-    if (res.mode !== "queued" && res.proposal) {
+    if ((res.mode === "started" || res.mode === "followup") && res.proposal) {
       // Show what the send resolved to, also when it equals the previous model.
       setModelSel(proposalSelection(res.proposal));
       applyDispatchedProposal(res.proposal, res.mode, res.todo_moved, replaced);
@@ -597,7 +599,7 @@ export function useAgentSession({
   ]);
 
   /** Sends the composer's content, or instead `suggestion` (the prediction), `again` (a failed turn) or `cardAction` (its id). */
-  const submit = useCallback(async (interrupt = false, suggestion?: SessionNextInput, again?: ResendTurn, cardAction?: string) => {
+  const submit = useCallback(async (action?: SendAction, suggestion?: SessionNextInput, again?: ResendTurn, cardAction?: string) => {
     const typed = !again && !cardAction;
     if (edit && typed && !suggestion) { await submitEdit(); return; }
     const body = (again ? again.text : suggestion ? suggestion.text ?? "" : text).trim();
@@ -619,7 +621,8 @@ export function useAgentSession({
         scope,
         ...(cardAction ? { card_action: cardAction } : { message: body }),
         ...(suggestion ? { suggestion: true } : {}),
-        ...(interrupt ? { interrupt: true } : {}),
+        ...(action === "interrupt" && { interrupt: true }),
+        ...(action === "steer" && { steer: true }),
         ...(passWorkspace && effectiveWs.kind === "repo"
           ? { repo: effectiveWs.repo.path, use_worktree: effectiveWs.repo.is_git && useWorktree }
           : passWorkspace
@@ -635,6 +638,10 @@ export function useAgentSession({
       }
       showSent(res);
       if (typed) att.clearNotes();
+      if (res.steer_refused) {
+        const reasons: Record<string, string> = { release: tw.steerRefused.release, new_settings: tw.steerRefused.settings };
+        onToast?.(reasons[res.steer_refused] ?? tr().ask.ctl.steerQueued, { tone: "warning" });
+      }
       const ww = res.workspace_warning;
       if (ww) {
         const [todoLabel, repoLabel] = [domains.labelOf(ww.todo_domain), domains.labelOf(ww.repo_workspace)];
@@ -672,13 +679,13 @@ export function useAgentSession({
 
   /** Sends the predicted next input unchanged, the same way as a typed message. */
   const sendSuggestion = useCallback(() => {
-    if (nextInput?.text && nextInput !== sentNextRef.current) void submit(false, nextInput);
+    if (nextInput?.text && nextInput !== sentNextRef.current) void submit(undefined, nextInput);
   }, [nextInput, submit]);
 
-  const resend = useCallback((turn: ResendTurn) => { void submit(false, undefined, turn); }, [submit]);
+  const resend = useCallback((turn: ResendTurn) => { void submit(undefined, undefined, turn); }, [submit]);
 
   /** Starts an action of the to-do's card; what is typed in the composer stays there. */
-  const sendCardAction = useCallback((id: string) => submit(false, undefined, undefined, id), [submit]);
+  const sendCardAction = useCallback((id: string) => submit(undefined, undefined, undefined, id), [submit]);
 
   const pickModel = useCallback((next: RunnerModelSelection) => {
     userPickedModelRef.current = true;
@@ -733,6 +740,9 @@ export function useAgentSession({
     nextInput,
     reportNextInput,
     submit,
+    /** The running reply can take messages. */
+    takesSteer: effectiveRunning && runnerTakesSteer(activeProposal?.receipt?.runner_id),
+    reloadQueue,
     sendSuggestion,
     resend,
     sendCardAction,

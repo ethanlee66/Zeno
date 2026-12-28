@@ -533,6 +533,7 @@ export function TodoWorkbenchPane({
               onNextInputChange={session.reportNextInput}
               onTurnSettled={changes.onTurnSettled}
               onDraftSaved={bumpDraftRefresh}
+              onSteered={session.reloadQueue}
               onApplyDraft={handleApplyDraftFromTurn}
               onRetry={session.effectiveRunning || session.sending || session.stopping ? undefined : session.resend}
               onPickReply={session.draftReply}

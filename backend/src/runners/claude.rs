@@ -16,6 +16,7 @@ use crate::{
     brain::providers,
     events::redact,
     runtime,
+    sessions::steer::TurnSteers,
     util::{self, Result, expand, first_str, s},
 };
 use serde::Deserialize;
@@ -360,7 +361,7 @@ pub(crate) fn parse_claude_stream_json(stdout: &str) -> ClaudeTurnParsed {
     parsed
 }
 
-/// `None`: no resident process for this turn, run the one-shot CLI.
+/// The output and where its last answer starts. `None`: no resident process for this turn, run the one-shot CLI.
 #[allow(clippy::too_many_arguments)]
 fn try_execute_turn_pooled(
     root: &Path,
@@ -370,12 +371,12 @@ fn try_execute_turn_pooled(
     recorder: &Arc<SessionEventRecorder>,
     settings: &Value,
     mcp: Option<(&Path, &Value)>,
-) -> Option<runtime::Output> {
+) -> Option<(runtime::Output, usize)> {
     if !resident::enabled() { return None; }
     let settings = claude_pool::with_thinking_summaries(settings.clone());
     let mut args = build_turn_args(root, meta, bin, &settings.to_string(), mcp.map(|(p, _)| p));
     args.extend([
-        "--input-format".into(), "stream-json".into(),
+        "--input-format".into(), "stream-json".into(), "--replay-user-messages".into(),
         "--include-partial-messages".into(),
         "--thinking-display".into(), "summarized".into(),
     ]);
@@ -395,8 +396,8 @@ fn try_execute_turn_pooled(
         cancel: Some(&cancel),
         timeout: None,
     };
-    match claude_pool::execute_turn(root, &req, |line| recorder.on_stdout_line(line)) {
-        Ok(out) => Some(runtime::Output { code: out.exit_code, stdout: out.stdout, stderr: out.stderr }),
+    match claude_pool::execute_turn(root, &req, &mut TurnSteers::new(root, meta, recorder), |line| recorder.on_stdout_line(line)) {
+        Ok(out) => Some((runtime::Output { code: out.exit_code, stdout: out.stdout, stderr: out.stderr }, out.answer_from)),
         Err(e) => {
             crate::events::eprint("warn", &format!("claude persistent pool error, falling back: {}", redact(&e, 200)));
             None
@@ -427,7 +428,7 @@ pub fn execute_turn(
         runtime::register_cleanup_file(path);
     }
     let mcp_ref = mcp.as_ref().map(|(path, doc)| (path.as_path(), doc));
-    let out = match try_execute_turn_pooled(root, &bin, meta, prompt, recorder, &settings, mcp_ref) {
+    let (out, answer_from) = match try_execute_turn_pooled(root, &bin, meta, prompt, recorder, &settings, mcp_ref) {
         Some(out) => out,
         None => {
             // A failed start of the resident process removed the file.
@@ -441,12 +442,12 @@ pub fn execute_turn(
                 runtime::unregister_cleanup_file(path);
                 let _ = fs::remove_file(path);
             }
-            out
+            (out, 0)
         }
     };
     let _ = fs::write(stderr_log, &out.stderr);
     let usage = providers::cli_usage("claude", &out.stdout);
-    let parsed = parse_claude_stream_json(&out.stdout);
+    let parsed = parse_claude_stream_json(&out.stdout[answer_from..]);
     let resolved_model = parsed.resolved_model.or_else(|| meta.model.clone());
     if out.code == runtime::CANCELLED_EXIT_CODE
         || managed_cli::is_turn_cancelled(root, &meta.session_id, meta.turn_count.max(1))

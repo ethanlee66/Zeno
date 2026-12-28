@@ -1,6 +1,7 @@
-import type { ChatThoughtRecord, ChatToolRecord, DomainRepo, ReplyImage, TaskInputRef } from "../../types";
+import type { DomainRepo, ReplyImage, TaskInputRef } from "../../types";
 import type { FilePreviewItem } from "../../utils/filePreviewBus";
 import type { OwnerMessage } from "./ownerText";
+import type { SteeredPart, TurnPart } from "./turnParts";
 
 export type SessionWorkspaceChoice =
   | { kind: "repo"; repo: DomainRepo }
@@ -12,8 +13,10 @@ export interface SessionTurnItem {
   saidBy: OwnerMessage["by"];
   assistantText: string;
   images?: ReplyImage[];
-  toolCalls: ChatToolRecord[];
-  thoughts?: ChatThoughtRecord[];
+  /** What happened up to each message the owner sent while the turn ran; the other fields tell what came after. */
+  before: SteeredPart[];
+  toolCalls: TurnPart["toolCalls"];
+  thoughts: TurnPart["thoughts"];
   previewItems: FilePreviewItem[];
   turnError?: string;
   durationSeconds?: number;

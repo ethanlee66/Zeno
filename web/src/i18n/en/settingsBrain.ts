@@ -104,7 +104,7 @@ const brain = {
   askZenoChat: "Ask Zeno chat",
   steerMode: "Enter during a reply",
   steerModes: { steer: "Insert into reply", queue: "Queue" },
-  steerModeHint: (mod: string) => `For engines that take messages during a reply (Claude, Fast Brain); holding ${mod} does the other. With other engines Enter queues, and ${mod}+Enter interrupts and sends.`,
+  steerModeHint: (mod: string) => `For engines that take messages during a reply (Claude and Fast Brain, in to-dos also Codex); holding ${mod} does the other. With other engines Enter queues, and ${mod}+Enter interrupts and sends.`,
   fastOk: "Fast Brain is reachable",
   fastFail: "Fast Brain is unreachable",
   fastDesc: "For summaries, and selectable in Ask Zeno; falls back to the main engine when unavailable",

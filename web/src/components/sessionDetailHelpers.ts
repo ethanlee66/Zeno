@@ -24,7 +24,8 @@ export interface TimelineToolStep {
 }
 
 export interface TimelineNoteItem {
-  kind: "thinking" | "text" | "error";
+  /** `steer`: a message the owner sent while the turn ran. */
+  kind: "thinking" | "text" | "error" | "steer";
   id: string;
   seq: number;
   ts: string;
@@ -264,12 +265,12 @@ export function buildTurnGroups(events: SessionEventRecord[], sessionActive: boo
       }
       continue;
     }
-    if (ev.kind === "thinking" || ev.kind === "text" || ev.kind === "error") {
+    if (ev.kind === "thinking" || ev.kind === "text" || ev.kind === "error" || ev.kind === "steer") {
       const text = ev.text?.trim();
       if (!text) continue;
       const prev = group.items[group.items.length - 1];
       // Merge consecutive chunks of the same narrative kind (e.g. streamed text deltas).
-      if (prev && prev.kind === ev.kind && ev.kind !== "error") {
+      if (prev && prev.kind === ev.kind && ev.kind !== "error" && ev.kind !== "steer") {
         prev.text = `${prev.text}\n${text}`;
       } else {
         group.items.push({ kind: ev.kind, id: `${ev.kind}-${ev.seq}`, seq: ev.seq, ts: ev.ts, text });

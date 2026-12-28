@@ -13,7 +13,7 @@ const MAX_STEERS_PER_TURN: usize = 5;
 pub(super) const STEER_MAX_CHARS: usize = 2000;
 
 /// Engine-side framing of a steer (the stored record keeps the owner's plain text).
-pub(super) fn steer_engine_text(loc: Locale, text: &str) -> String { format!("{}\n{text}", prompts::text(loc, "chat.steer_prefix")) }
+pub(crate) fn steer_engine_text(loc: Locale, text: &str) -> String { format!("{}\n{text}", prompts::text(loc, "chat.steer_prefix")) }
 
 #[derive(Default)]
 pub(super) struct RunFlags { pub(super) cancel: Arc<AtomicBool>, pub(super) deleted: AtomicBool, steer: Mutex<SteerSlot>, handoff: Mutex<HandoffSlot> }
@@ -108,15 +108,10 @@ pub(super) fn active_run_logs() -> Vec<Arc<RunLog>> {
     })
 }
 
-/// RFC 4122 v4 layout (the claude CLI echoes the `uuid` we send with each injected message).
+/// A UUID: the claude CLI echoes the `uuid` we send with each injected message.
 fn steer_uuid() -> String {
-    let mut hex: Vec<char> = crate::mcp::binding::new_run_token()
-        .unwrap_or_else(|_| util::sha256(format!("{:?}{}", Instant::now(), SESSION_SEQ.fetch_add(1, Ordering::Relaxed)), 32))
-        .chars().take(32).collect();
-    hex[12] = '4';
-    hex[16] = ['8', '9', 'a', 'b'][hex[16].to_digit(16).unwrap_or(0) as usize % 4];
-    let h: String = hex.into_iter().collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    util::uuid_v4(&crate::mcp::binding::new_run_token()
+        .unwrap_or_else(|_| util::sha256(format!("{:?}{}", Instant::now(), SESSION_SEQ.fetch_add(1, Ordering::Relaxed)), 32)))
 }
 
 fn steer_refusal(status: u16, code: &str, msg: &str) -> Result<Http> { Ok((status, json!({"ok": false, "code": code, "error": msg}))) }

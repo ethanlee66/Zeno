@@ -1,7 +1,7 @@
 //! One resident `claude` stream-json process per session: follow-ups skip the ~4 s cold start, thinking summaries
 //! arrive live and a stop is a `control_request` interrupt. Idle processes end after [`IDLE_TTL`].
-use super::resident::{ChildIo, TurnStop, read_lines};
-use crate::runtime;
+use super::resident::{ChildIo, Steers, TurnStop, read_lines};
+use crate::{brain::providers::STEER_IDLE_CLOSE, runtime, util::{self, s}};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -40,6 +40,8 @@ pub struct ClaudeTurnOutput {
     pub stderr: String,
     pub saw_result: bool,
     pub exit_code: i32,
+    /// Where the last answer starts in `stdout`: a message taken after a `result` gets an answer of its own.
+    pub answer_from: usize,
 }
 
 #[derive(PartialEq, Eq)]
@@ -157,10 +159,10 @@ pub fn with_thinking_summaries(mut settings: Value) -> Value {
     settings
 }
 
+fn user_message(text: &str) -> Value { json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}) }
+
 /// Builds a stream-json user input line for Claude.
-pub fn user_message_line(prompt: &str) -> String {
-    format!("{}\n", json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}))
-}
+pub fn user_message_line(prompt: &str) -> String { format!("{}\n", user_message(prompt)) }
 
 type Pool = HashMap<String, Arc<ClaudeWorker>>;
 
@@ -231,7 +233,10 @@ fn checkout(root: &Path, req: &ClaudeTurnRequest<'_>) -> Result<Arc<ClaudeWorker
 
 /// Runs one turn on the session's resident `claude`. Each stdout line goes to `on_line` as it arrives.
 /// `Err`: nothing ran, the caller may start a one-shot CLI instead.
-pub fn execute_turn(root: &Path, req: &ClaudeTurnRequest<'_>, mut on_line: impl FnMut(&str)) -> Result<ClaudeTurnOutput, String> {
+///
+/// `steers` are written to the same stdin while the turn runs (needs `--replay-user-messages`). The CLI echoes one back
+/// when it takes it: within the turn, or right after its `result`, and then it answers with a further `result`.
+pub fn execute_turn(root: &Path, req: &ClaudeTurnRequest<'_>, steers: &mut dyn Steers, mut on_line: impl FnMut(&str)) -> Result<ClaudeTurnOutput, String> {
     let worker = checkout(root, req)?;
     let (tx, rx) = mpsc::channel::<String>();
     {
@@ -242,27 +247,51 @@ pub fn execute_turn(root: &Path, req: &ClaudeTurnRequest<'_>, mut on_line: impl 
     let sent = worker.io.write_line(&req.stdin_line);
 
     let mut stop = TurnStop::new(req.cancel, req.timeout);
-    let mut stdout = String::new();
-    let mut saw_result = false;
+    let (mut stdout, mut answer_from) = (String::new(), 0);
+    // The text of a finished answer.
+    let mut answered: Option<String> = None;
+    // `(uuid, id)` of the messages written but not echoed yet.
+    let mut written: Vec<(String, String)> = vec![];
+    let mut last_line = Instant::now();
     // False once the process is gone or did not react to the interrupt: then it must not be used again.
     let mut usable = sent.is_ok();
-    while usable && !saw_result {
+    while usable {
+        if answered.is_some() && (written.is_empty() || stop.stopped() || last_line.elapsed() >= STEER_IDLE_CLOSE) { break; }
         if stop.due() {
             worker.send_interrupt();
         } else if stop.waited().is_some_and(|w| w >= INTERRUPT_GRACE) {
             usable = false;
         }
+        if answered.is_none() && !stop.stopped() {
+            for (id, text) in steers.waiting() {
+                let uuid = util::uuid_v4(&util::sha256(&id, 32));
+                let mut msg = user_message(&text);
+                msg["uuid"] = json!(uuid);
+                usable &= worker.io.write_line(&msg.to_string()).is_ok();
+                written.push((uuid, id));
+            }
+        }
         match rx.recv_timeout(Duration::from_millis(35)) {
             Ok(line) => {
+                last_line = Instant::now();
+                let doc = serde_json::from_str::<Value>(line.trim()).unwrap_or_default();
+                if doc["isReplay"] == true && let Some(at) = written.iter().position(|(uuid, _)| doc["uuid"] == uuid.as_str()) {
+                    let (_, id) = written.remove(at);
+                    if answered.is_some() { answer_from = stdout.len(); }
+                    steers.delivered(&id, answered.take().as_deref());
+                }
                 stdout.push_str(&line);
                 on_line(line.trim());
-                saw_result = serde_json::from_str::<Value>(line.trim()).is_ok_and(|doc| doc["type"] == "result");
+                if doc["type"] == "result" { answered = Some(s(&doc["result"])); }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => usable = false,
         }
     }
 
+    // A message without an echo is sent again after the turn, so this process must not answer it as well.
+    usable &= written.is_empty();
+    let saw_result = answered.is_some();
     let stderr = worker.io.stderr_tail();
     {
         let mut st = worker.state();
@@ -284,7 +313,7 @@ pub fn execute_turn(root: &Path, req: &ClaudeTurnRequest<'_>, mut on_line: impl 
     } else {
         1
     };
-    Ok(ClaudeTurnOutput { stdout, stderr, saw_result, exit_code })
+    Ok(ClaudeTurnOutput { stdout, stderr, saw_result, exit_code, answer_from })
 }
 
 #[cfg(test)]
@@ -356,6 +385,7 @@ for line in sys.stdin:
                 cancel: None,
                 timeout: Some(Duration::from_secs(10)),
             },
+            &mut (),
             |l| lines1.push(l.to_string()),
         )
         .unwrap();
@@ -380,6 +410,7 @@ for line in sys.stdin:
                 cancel: None,
                 timeout: Some(Duration::from_secs(10)),
             },
+            &mut (),
             |l| lines2.push(l.to_string()),
         )
         .unwrap();
@@ -402,11 +433,63 @@ for line in sys.stdin:
                 cancel: None,
                 timeout: Some(Duration::from_secs(10)),
             },
+            &mut (),
             |_| {},
         )
         .unwrap();
         assert!(o3.stdout.contains("reply-1"));
         assert_eq!((fs::read_to_string(&cnt).unwrap().lines().count(), pool().len()), (2, 1));
+        shutdown_all();
+    }
+
+    /// Hands out `texts` once; keeps what came back.
+    #[derive(Default)]
+    struct Sent { texts: Vec<&'static str>, delivered: Vec<(String, Option<String>)> }
+    impl Steers for Sent {
+        fn waiting(&mut self) -> Vec<(String, String)> { std::mem::take(&mut self.texts).into_iter().map(|t| (t.to_string(), t.to_string())).collect() }
+        fn delivered(&mut self, id: &str, answered: Option<&str>) { self.delivered.push((id.into(), answered.map(str::to_string))); }
+        fn refused(&mut self, _id: &str) {}
+    }
+
+    #[test]
+    fn a_message_joins_the_running_turn_or_follows_its_result() {
+        let _g = test_guard();
+        shutdown_all();
+        let dir = util::test_root();
+        let r = dir.path();
+        // `mid`: taken before the result; `late`: after it, with an answer of its own; `deaf`: never taken.
+        let bin = crate::testkit::write_exec_script(r, "mock-claude-steer.py", r#"#!/usr/bin/env python3
+import sys, json
+def out(o): sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+def read(): return json.loads(sys.stdin.readline() or "{}")
+def text(d): return d["message"]["content"][0]["text"]
+def result(t): out({"type": "result", "subtype": "success", "is_error": False, "session_id": "c1", "result": t})
+def replay(d): out(dict(d, isReplay=True))
+while True:
+    d = read()
+    if not d: break
+    if d.get("type") != "user": continue
+    how = text(d); replay(d)
+    steer = read()
+    if how == "deaf": result("A"); continue
+    if how == "late": result("A")
+    replay(steer)
+    result(("B" if how == "late" else "AB") + " " + text(steer))
+"#);
+        let run = |how: &str, cancel: Option<&(dyn Fn() -> bool + Sync)>| {
+            let mut sent = Sent { texts: vec!["more"], ..Default::default() };
+            let req = ClaudeTurnRequest {
+                session_key: format!("managed:{how}"), binary: bin.clone(), cwd: r.to_path_buf(), args: vec![bin.to_string_lossy().into_owned()],
+                env: BTreeMap::new(), strip_env: &[], owned_files: vec![], mcp_fingerprint: None,
+                stdin_line: user_message_line(how), cancel, timeout: Some(Duration::from_secs(20)),
+            };
+            let out = execute_turn(r, &req, &mut sent, |_| {}).unwrap();
+            let answer = crate::runners::claude::parse_claude_stream_json(&out.stdout[out.answer_from..]).text;
+            (out.exit_code, answer.unwrap_or_default(), sent.delivered, pool().contains_key(&req.session_key))
+        };
+        assert_eq!(run("mid", None), (0, "AB more".into(), vec![("more".into(), None)], true));
+        assert_eq!(run("late", None), (0, "B more".into(), vec![("more".into(), Some("A".into()))], true));
+        assert_eq!(run("deaf", None), (0, "A".into(), vec![], false), "a process that may still answer the message is not used again");
         shutdown_all();
     }
 
@@ -433,7 +516,7 @@ for line in sys.stdin:
                 cancel: None,
                 timeout: Some(Duration::from_secs(10)),
             };
-            assert!(execute_turn(dir.path(), &req, |_| {}).unwrap().saw_result);
+            assert!(execute_turn(dir.path(), &req, &mut (), |_| {}).unwrap().saw_result);
             fs::read_to_string(&cnt).unwrap().lines().count()
         };
         assert_eq!(boots_after_turn(), 1);
@@ -468,7 +551,7 @@ for line in sys.stdin:
                 cancel: None,
                 timeout: Some(Duration::from_secs(10)),
             };
-            execute_turn(dir.path(), &req, |_| {}).unwrap()
+            execute_turn(dir.path(), &req, &mut (), |_| {}).unwrap()
         };
         assert!(turn().saw_result && pool().len() == 1);
         reap(IDLE_TTL, MAX_WARM_SESSIONS);

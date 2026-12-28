@@ -17,4 +17,8 @@ export function setSteerMode(next: SteerMode): void {
   for (const fn of Array.from(listeners)) fn();
 }
 
+/** Engines whose to-do sessions take messages into the running reply (`RUNNERS` in the backend's `sessions/steer.rs`). */
+const STEERABLE_RUNNERS = new Set(["claude", "codex", "fast"]);
+export const runnerTakesSteer = (runnerId: string | undefined): boolean => STEERABLE_RUNNERS.has(runnerId ?? "");
+
 export const useSteerMode = (): SteerMode => useSyncExternalStore(subscribe, () => mode);

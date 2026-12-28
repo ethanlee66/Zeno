@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { Fragment, memo, useMemo, useState, type ReactNode } from "react";
 import {
   AlertCircle, ExternalLink, Loader2, Maximize2, PenLine, RotateCcw,
 } from "lucide-react";
@@ -11,12 +11,13 @@ import { AttachmentTile } from "../AttachmentTile";
 import { UserMessageActions } from "../composer/UserMessageActions";
 import { HtmlViews } from "../html-view/HtmlViews";
 import { MarkdownBody } from "../MarkdownBody";
-import { useReplyImages } from "../ReplyPictures";
+import { useReplyImages, type ReplyImages } from "../ReplyPictures";
 import { attachmentDetail, thumbUrlOf } from "../todo-workbench/TodoAttachmentStrip";
 import { ZenoLogo } from "../ZenoLogo";
 import { Button, CopyIcon, Tooltip } from "../ui";
 import { extractDraftCandidate } from "./draftExtract";
 import type { SessionTurnItem } from "./sessionTypes";
+import type { TurnPart } from "./turnParts";
 
 function TurnCopyAndDraftBar({
   text,
@@ -71,6 +72,27 @@ function TurnCopyAndDraftBar({
         </Tooltip>
       )}
     </span>
+  );
+}
+
+/** What the agent had done and said when the owner's next message joined the turn. */
+function EarlierPart({ part, sessionId, images, onPickReply, onMessageId }: {
+  part: TurnPart;
+  sessionId?: string;
+  images?: ReplyImages;
+  onPickReply?: (text: string) => void;
+  onMessageId?: (id: string) => void;
+}) {
+  if (!part.text && !part.toolCalls.length && !part.thoughts.length) return null;
+  return (
+    <article className="flex items-start gap-2.5 sm:gap-3">
+      <div className="shrink-0 pt-0.5"><ZenoLogo size={28} trackCursor={false} /></div>
+      <div className="min-w-0 flex-1 space-y-2.5 pt-0.5">
+        <AgentProcessPanel toolCalls={part.toolCalls} thoughts={part.thoughts} running={false} hasText={Boolean(part.text)} hasError={false} />
+        <HtmlViews toolCalls={part.toolCalls} sessionId={sessionId} onReply={onPickReply} />
+        {part.text && <MarkdownBody markdown={part.text} onMessageId={onMessageId} images={images} className="text-sm leading-[1.7] text-ink" />}
+      </div>
+    </article>
   );
 }
 
@@ -156,6 +178,20 @@ export const SessionTurnRow = memo(function SessionTurnRow({
               {turn.saidBy === "chat" && <span className="pr-1 text-xs text-ink-3">{t.ask.topics.viaZeno}</span>}
             </div>
           )}
+        </div>
+      )}
+
+      {turn.before.length > 0 && (
+        <div className={cn("space-y-4 transition-opacity", faded === "answer" && "opacity-40")}>
+          {turn.before.map((part) => (
+            <Fragment key={part.id}>
+              <EarlierPart part={part} sessionId={sessionId} images={images} onPickReply={onPickReply} onMessageId={onMessageId} />
+              <div className="group flex flex-col items-end gap-1">
+                <div className="bui-user-bubble">{part.said}</div>
+                <UserMessageActions text={part.said} at={part.at} />
+              </div>
+            </Fragment>
+          ))}
         </div>
       )}
 

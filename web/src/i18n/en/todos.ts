@@ -147,6 +147,10 @@ const todos = {
     workspaceReposHeading: "Pin repository (optional)",
     workspaceMatchedTag: "Matched",
     runningPlaceholder: "Working… write the next message",
+    steerRefused: {
+      release: "A message that allows a push or merge can't go into the current reply; it was queued",
+      settings: "A message with another model or folder can't go into the current reply; it was queued",
+    },
     stoppedToast: "Stopped current turn",
     stopFailed: "Failed to stop session",
     crossWorkspaceRepo: (todo: string, repo: string) => `This todo is in isolated workspace "${todo}" but the repository belongs to "${repo}". Started anyway; mind cross-workspace leaks`,

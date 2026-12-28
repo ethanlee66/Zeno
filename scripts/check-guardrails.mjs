@@ -20,7 +20,7 @@ const BACKEND_FILE_LINE_RATCHET = {
   "backend/src/config_api.rs": 2218,
   "backend/src/domain_merge.rs": 1710,
   "backend/src/memory/files.rs": 1441,
-  "backend/src/runners/managed_cli.rs": 1228,
+  "backend/src/runners/managed_cli.rs": 1217,
 };
 
 // Bottom layer of backend/src: top-level modules every other one may use. They may only use each other.

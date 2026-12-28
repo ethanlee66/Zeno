@@ -144,6 +144,10 @@ const todos = {
     workspaceReposHeading: "指定目标仓库（可选）",
     workspaceMatchedTag: "关联",
     runningPlaceholder: "正在执行，可以继续写下一条…",
+    steerRefused: {
+      release: "要推送或合并的消息不能插入当前回复，已改为排队",
+      settings: "换了模型或目录的消息不能插入当前回复，已改为排队",
+    },
     stoppedToast: "已停止当前执行回合",
     stopFailed: "停止执行失败",
     crossWorkspaceRepo: (todo: string, repo: string) => `该待办属于隔离工作区「${todo}」，所选仓库属于「${repo}」：已照常启动，请留意不同工作区的信息混用`,

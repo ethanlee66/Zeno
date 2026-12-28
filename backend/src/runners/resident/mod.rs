@@ -168,6 +168,23 @@ impl<'a> TurnStop<'a> {
     pub fn stopped(&self) -> bool { self.cancelled || self.timed_out }
 }
 
+/// Owner messages meant for the turn that is running ([`crate::sessions::steer`]).
+pub trait Steers {
+    /// `(id, text)` of the messages not handed out yet.
+    fn waiting(&mut self) -> Vec<(String, String)>;
+    /// The engine took the message. `answered`: the reply that was already complete before it.
+    fn delivered(&mut self, id: &str, answered: Option<&str>);
+    /// The engine refused the message: it waits for the end of the turn.
+    fn refused(&mut self, id: &str);
+}
+
+/// A turn that takes no messages.
+impl Steers for () {
+    fn waiting(&mut self) -> Vec<(String, String)> { vec![] }
+    fn delivered(&mut self, _id: &str, _answered: Option<&str>) {}
+    fn refused(&mut self, _id: &str) {}
+}
+
 // ---------------------------------------------------------------------------
 // Child process
 // ---------------------------------------------------------------------------

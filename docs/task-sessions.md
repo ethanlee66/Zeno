@@ -17,7 +17,7 @@ How to ask Zeno for work is described in [Ask Zeno](ask-zeno.md#handing-out-work
 
 - Work that Zeno hands out runs up to **3 at a time**; the rest waits. Change the number (1–10) or pause new work in **Settings → Runners → Concurrency and queue**.
 - While paused, Zeno cannot hand out new work, and work that is already waiting does not start. What already runs goes on.
-- What you type in a to-do or child thread yourself does not wait for a free place. If its agent is busy, the message is sent when the current turn ends; `⌘+Enter` / `Ctrl+Enter` interrupts instead. Zeno itself never interrupts a running turn.
+- What you type in a to-do or child thread yourself does not wait for a free place. If its agent is busy with Claude, Codex or Fast Brain, `Enter` puts the message into the running reply, which takes it at its next step; `⌘+Enter` / `Ctrl+Enter` queues it for after the reply. **Settings → AI engine** can swap the two. A message with files, with another model, or one that allows a push or merge always waits in the queue. With other engines `Enter` queues, and `⌘+Enter` / `Ctrl+Enter` stops the running turn and sends. Zeno itself never interrupts a running turn.
 - If Zeno restarts just as something is being started, it is not sent again by itself, so nothing is done twice. It shows as failed and you can click **Retry**.
 
 ## Where it works
