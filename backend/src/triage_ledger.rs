@@ -3,7 +3,7 @@
 use crate::util::{self, Lock, Result, s};
 use chrono::{DateTime, Duration, FixedOffset, Local};
 use serde_json::{Map, Value, json};
-use std::{collections::HashSet, path::Path};
+use std::{collections::{BTreeMap, HashSet}, path::Path};
 
 pub const REVIEWED_FILE: &str = "state/triage_reviewed.json";
 pub const SERVED_FILE: &str = "state/triage_served.json";
@@ -37,8 +37,9 @@ fn now() -> DateTime<FixedOffset> { Local::now().fixed_offset() }
 fn iso(t: DateTime<FixedOffset>) -> String { t.to_rfc3339_opts(chrono::SecondsFormat::Secs, false) }
 fn obj(v: &Value) -> Map<String, Value> { v.as_object().cloned().unwrap_or_default() }
 fn read_ledger(root: &Path) -> (Map<String, Value>, Map<String, Value>) {
-    let doc = util::read_json(&root.join(REVIEWED_FILE));
-    (obj(&doc["items"]), obj(&doc["commits"]))
+    let mut doc = util::read_json(&root.join(REVIEWED_FILE));
+    let mut take = |key: &str| doc.get_mut(key).and_then(Value::as_object_mut).map(std::mem::take).unwrap_or_default();
+    (take("items"), take("commits"))
 }
 
 fn prune_map(map: &mut Map<String, Value>, cutoff: DateTime<FixedOffset>, cap: Option<usize>, req_dom: bool) {
@@ -50,18 +51,43 @@ fn prune_map(map: &mut Map<String, Value>, cutoff: DateTime<FixedOffset>, cap: O
     }
 }
 
-pub fn reviewed_ids(root: &Path, domain: &str) -> HashSet<String> {
+fn reviewed(items: Map<String, Value>, domain: Option<&str>) -> impl Iterator<Item = (String, String)> {
     let cutoff = now() - Duration::days(RETENTION_DAYS);
-    read_ledger(root).0.into_iter()
-        .filter(|(_, v)| s(&v["domain"]) == domain && parse_at(&v["at"]).is_some_and(|t| t >= cutoff))
-        .map(|(id, _)| id).collect()
+    items.into_iter().filter_map(move |(id, mut item)| {
+        let Value::String(dom) = item.get_mut("domain")?.take() else { return None };
+        if dom.is_empty() || domain.is_some_and(|d| d != dom) || parse_at(&item["at"])? < cutoff { return None; }
+        Some((dom, id))
+    })
+}
+
+/// One snapshot for every workspace in the current scan. Discard it before dispatch.
+pub(crate) fn reviewed_by_domain(root: &Path) -> BTreeMap<String, HashSet<String>> {
+    let mut by_domain = BTreeMap::<String, HashSet<String>>::new();
+    for (domain, id) in reviewed(read_ledger(root).0, None) {
+        by_domain.entry(domain).or_default().insert(id);
+    }
+    by_domain
+}
+
+pub fn reviewed_ids(root: &Path, domain: &str) -> HashSet<String> {
+    reviewed(read_ledger(root).0, Some(domain)).map(|(_, id)| id).collect()
+}
+
+fn committed_items(root: &Path, event_id: &str) -> Option<Map<String, Value>> {
+    let evt = event_id.trim();
+    if !enabled() || evt.is_empty() { return None; }
+    let (items, commits) = read_ledger(root);
+    let cutoff = now() - Duration::hours(JOURNAL_TTL_HOURS);
+    (parse_at(&commits.get(evt)?["at"])? >= cutoff).then_some(items)
 }
 
 pub fn was_committed(root: &Path, event_id: &str) -> bool {
-    let evt = event_id.trim();
-    if !enabled() || evt.is_empty() { return false; }
-    let cutoff = now() - Duration::hours(JOURNAL_TTL_HOURS);
-    read_ledger(root).1.get(evt).and_then(|v| parse_at(&v["at"])).is_some_and(|t| t >= cutoff)
+    committed_items(root, event_id).is_some()
+}
+
+pub(crate) fn reviewed_after_commit(root: &Path, event_id: &str, domain: &str) -> Option<HashSet<String>> {
+    let items = committed_items(root, event_id)?;
+    Some(reviewed(items, Some(domain)).map(|(_, id)| id).collect())
 }
 
 pub fn record_served(root: &Path, event_id: &str, ids: &[(String, String)]) -> Result<()> {
@@ -154,9 +180,17 @@ mod tests {
         assert!(commit_served(r, "all").unwrap() == 2 && reviewed_ids(r, "work").contains("w1") && reviewed_ids(r, "personal").contains("p1"));
         assert_eq!(commit_direct(r, "direct", "personal", &["wx3:1".into(), "wx3:2".into()]).unwrap(), 2);
         assert!(was_committed(r, "direct") && reviewed_ids(r, "personal").contains("wx3:1") && !reviewed_ids(r, "work").contains("wx3:1"));
+        let snapshot = reviewed_by_domain(r);
+        assert_eq!(snapshot["work"], set(&["a", "b", "w1"]));
+        assert_eq!(snapshot["personal"], set(&["p1", "wx3:1", "wx3:2"]));
+        assert_eq!(reviewed_after_commit(r, "missing", "work"), None);
+        commit_direct(r, "next", "work", &["new".into()]).unwrap();
+        assert!(!snapshot["work"].contains("new"));
+        assert_eq!(reviewed_after_commit(r, "next", "work"), Some(set(&["a", "b", "w1", "new"])));
 
         util::write_json(&r.join(REVIEWED_FILE), &json!({"version":1,"items":{"old":{"domain":"work","at":iso(now()-Duration::days(10))},"keep":{"domain":"work","at":iso(now()-Duration::hours(1))}}})).unwrap();
         assert_eq!(reviewed_ids(r, "work"), set(&["keep"]));
+        assert_eq!(reviewed_by_domain(r)["work"], set(&["keep"]));
         record_served(r, "e", &pairs(&[("n", "work")])).unwrap();
         commit_served(r, "e").unwrap();
         let items = read_ledger(r).0;

@@ -377,17 +377,16 @@ fn global_facts(root: &Path, names: &[DomainNames]) -> Vec<Fact> {
     out
 }
 
-/// All injectable facts: global files (lines attributed to a domain are re-scoped to it) + `domains/<id>.md`.
-/// Facts inside a domain file always belong to that domain, whatever their legacy tag says. The pool has no domain
-/// file: a leftover `memory/domains/<pool>.md` is not read (`memory-merge-pool` merges it; the checkup reports it).
-pub fn load_all(root: &Path) -> Vec<Fact> {
-    let names = policy::domain_names(root);
+pub fn load_all(root: &Path) -> Vec<Fact> { load_scoped(root, None) }
+
+/// Re-scope global lines, then read the requested domain files. Skip leftover pool files and override legacy tags.
+pub(super) fn load_scoped(root: &Path, only: Option<&str>) -> Vec<Fact> {
     let pool = policy::pool_id(root);
-    let mut out = global_facts(root, &names);
+    let mut out = global_facts(root, &policy::domain_names(root));
     let mut domain_files: Vec<_> = std::fs::read_dir(root.join(DOMAINS_DIR)).into_iter().flatten().flatten()
         .map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "md"))
         .filter_map(|p| { let id = p.file_stem()?.to_str()?.to_string(); (!id.ends_with(".example") && pool.as_deref() != Some(id.as_str())).then_some(id) })
-        .collect();
+        .filter(|id| only.is_none_or(|d| id == d)).collect();
     domain_files.sort();
     for id in domain_files {
         let rel = domain_rel(&id);

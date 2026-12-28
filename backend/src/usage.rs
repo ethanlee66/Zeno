@@ -141,6 +141,27 @@ pub struct UsageRow<'a> {
     #[serde(flatten)] pub usage: &'a TokenUsage,
 }
 
+/// Per-attempt counts only. The enclosing usage row sums all attempts of one batch.
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct TriageAttempt {
+    pub resumed: bool,
+    pub prompt_chars: usize,
+    pub memory_chars: usize,
+    pub todo_chars: usize,
+    pub message_chars: usize,
+    pub usage: TokenUsage,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct TriageStats {
+    pub resumed: bool,
+    pub session_turn: u32,
+    pub since_last_seconds: Option<i64>,
+    pub reason: &'static str,
+    pub retry_count: usize,
+    pub attempts: Vec<TriageAttempt>,
+}
+
 fn ledger_dir(root: &Path) -> PathBuf { root.join("state/usage") }
 fn day_str(d: NaiveDate) -> String { d.format("%Y-%m-%d").to_string() }
 static PRUNED: LazyLock<Mutex<HashSet<(PathBuf, NaiveDate)>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -157,17 +178,27 @@ fn prune(root: &Path, today: NaiveDate) {
 }
 
 pub fn record(root: &Path, row: UsageRow) {
+    record_with_triage(root, row, None);
+}
+
+pub(crate) fn record_with_triage(root: &Path, row: UsageRow, triage: Option<&TriageStats>) {
     let u = row.usage;
-    if !row.ok && !u.metered && u.cost_usd.is_none() { return; }
+    if triage.is_none() && !row.ok && !u.is_known() { return; }
     #[derive(Serialize)]
-    struct Entry<'a> { at: String, #[serde(flatten)] row: UsageRow<'a> }
+    struct Entry<'a> {
+        at: String,
+        #[serde(flatten)] row: UsageRow<'a>,
+        #[serde(skip_serializing_if = "Option::is_none")] triage: Option<&'a TriageStats>,
+        #[serde(skip_serializing_if = "Option::is_none")] unmetered_calls: Option<u64>,
+    }
     let today = Local::now().date_naive();
     let usage = TokenUsage { calls: u.calls.max(1), ..u.clone() };
     let clean = UsageRow {
         session: row.session.filter(|s| !s.is_empty()), event_id: row.event_id.filter(|e| !e.is_empty()),
         usage: &usage, ..row
     };
-    if let Ok(doc) = serde_json::to_value(Entry { at: util::iso_now(), row: clean }) {
+    let unmetered_calls = triage.map(|t| t.attempts.iter().filter(|a| !a.usage.metered).count() as u64);
+    if let Ok(doc) = serde_json::to_value(Entry { at: util::iso_now(), row: clean, triage, unmetered_calls }) {
         let _ = util::append_jsonl(&ledger_dir(root).join(format!("{}.jsonl", day_str(today))), &[doc]);
     }
     prune(root, today);
@@ -191,6 +222,7 @@ struct LedgerLine {
     cost_usd: Option<f64>,
     metered: bool,
     calls: u32,
+    unmetered_calls: Option<u64>,
 }
 
 fn opt_val_str(v: &Option<Value>) -> String {
@@ -238,6 +270,7 @@ fn load_day_cached(path: &Path) -> Option<Arc<CachedDayLedger>> {
             metered: row.metered,
             calls: row.calls.max(1),
         };
+        let unmetered = row.unmetered_calls.unwrap_or(if u.metered { 0 } else { u.calls as u64 });
         let (kind, domain, engine, provider, model) = (
             opt_val_str(&row.kind), opt_val_str(&row.domain),
             opt_val_str(&row.engine), opt_val_str(&row.provider), opt_val_str(&row.model),
@@ -246,14 +279,14 @@ fn load_day_cached(path: &Path) -> Option<Arc<CachedDayLedger>> {
             .or_else(|| row.event_id.as_deref().map(str::trim).filter(|s| !s.is_empty()));
         {
             let acc = daily_map.entry([kind.clone(), domain.clone(), engine.clone(), provider.clone(), model.clone()]).or_default();
-            if !u.metered { acc.unmetered_calls += u.calls as u64; }
+            acc.unmetered_calls += unmetered;
             acc.usage.add(&u);
             if let Some(id) = sid { acc.sessions.insert(id.into()); }
         }
         if let Some(at) = row.at.as_deref().and_then(|a| DateTime::parse_from_rfc3339(a).ok()) {
             let hb = at.with_timezone(&Local).format("%Y-%m-%dT%H").to_string();
             let acc = hourly_map.entry([hb, kind, domain, engine, provider, model]).or_default();
-            if !u.metered { acc.unmetered_calls += u.calls as u64; }
+            acc.unmetered_calls += unmetered;
             acc.usage.add(&u);
             if let Some(id) = sid { acc.sessions.insert(id.into()); }
         }

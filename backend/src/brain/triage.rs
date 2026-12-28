@@ -2,8 +2,8 @@
 use super::{BrainConfig, providers};
 use crate::{
     events::{self, array, date, message_domain, object}, external_refs::{ExternalTracker, SnapshotItem, collector_doc, snapshot_items}, i18n::{self, Locale},
-    overview, prompts, proposals, signals::Signals, sources::{self, Collector},
-    todos::{self, Todo, Todos}, triage_ledger, usage::TokenUsage, util::{self, Lock, Result, s},
+    memory::TriageMemory, overview, prompts, proposals, signals::Signals, sources::{self, Collector},
+    todos::{self, Todo, Todos}, triage_ledger, usage::{TokenUsage, TriageAttempt, TriageStats}, util::{self, Lock, Result, s},
 };
 use chrono::{Duration, Local};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -35,6 +35,9 @@ pub fn should_use(cfg: &BrainConfig, source: &str, domain: &str) -> bool {
 struct SessionEntry {
     conversation_id: String, date: String, model: String, effort: String,
     turns: u32, cumulative_usage: TokenUsage,
+    #[serde(default)] last_at: Option<i64>,
+    #[serde(default)] memory_version: String,
+    #[serde(default)] sent_memory: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -92,6 +95,7 @@ pub struct SingleShotOutcome {
     pub ok: bool, pub exit_code: i32, pub duration_seconds: f64, pub resolved_model: String,
     pub effort: String, pub num_turns: Option<u64>, pub cost_usd: Option<f64>, pub usage: TokenUsage,
     pub summary: String, pub error: Option<String>, pub short_circuited: bool,
+    pub(crate) triage: Option<TriageStats>,
 }
 
 impl SingleShotOutcome {
@@ -103,21 +107,7 @@ impl SingleShotOutcome {
             ok: true, exit_code: 0, duration_seconds: duration, resolved_model: model.into(),
             effort, num_turns: Some(0), cost_usd: None,
             usage: TokenUsage { metered: true, calls: 0, ..TokenUsage::default() },
-            summary, error: None, short_circuited: true,
-        }
-    }
-    fn fail(res: &providers::CliRunResult, fallback_model: &str, effort: String, duration: f64, usage: TokenUsage, exit_code: i32, error: Option<String>) -> Self {
-        Self {
-            ok: false, exit_code, duration_seconds: duration, resolved_model: Self::model_or(res, fallback_model),
-            effort, num_turns: res.num_turns, cost_usd: usage.cost_usd, usage,
-            summary: String::new(), error, short_circuited: false,
-        }
-    }
-    fn success(res: &providers::CliRunResult, fallback_model: &str, effort: String, duration: f64, usage: TokenUsage, summary: &str) -> Self {
-        Self {
-            ok: true, exit_code: 0, duration_seconds: duration, resolved_model: Self::model_or(res, fallback_model),
-            effort, num_turns: Some(1), cost_usd: usage.cost_usd, usage,
-            summary: events::redact(summary, 280), error: None, short_circuited: false,
+            summary, error: None, short_circuited: true, triage: None,
         }
     }
 }
@@ -177,9 +167,21 @@ pub(super) fn effective_effort(cfg: &BrainConfig) -> String {
     if eff.is_empty() { "low".into() } else { eff }
 }
 
-fn load_session(root: &Path, key: &str, day: &str, model: &str, effort: &str) -> Option<SessionEntry> {
-    let e: SessionEntry = serde_json::from_value(util::read_json(&root.join(SESSIONS_FILE))[key].clone()).ok()?;
-    (!e.conversation_id.trim().is_empty() && e.date == day && e.model == model && e.effort == effort && e.turns < MAX_SESSION_TURNS).then_some(e)
+fn load_session(root: &Path, key: &str) -> Option<SessionEntry> {
+    serde_json::from_value(util::read_json(&root.join(SESSIONS_FILE)).get_mut(key)?.take()).ok()
+}
+
+impl SessionEntry {
+    fn reset_reason(&self, day: &str, model: &str, effort: &str, memory: &TriageMemory) -> Option<&'static str> {
+        if self.conversation_id.trim().is_empty() { return Some("missing_conversation"); }
+        if self.date != day { return Some("day_changed"); }
+        if self.model != model { return Some("model_changed"); }
+        if self.effort != effort { return Some("effort_changed"); }
+        if self.turns >= MAX_SESSION_TURNS { return Some("turn_limit"); }
+        if self.memory_version.is_empty() { return Some("legacy_session"); }
+        if self.memory_version != memory.version() || !memory.still_active(&self.sent_memory) { return Some("memory_changed"); }
+        None
+    }
 }
 
 fn save_session(root: &Path, key: &str, entry: Option<SessionEntry>) {
@@ -315,26 +317,31 @@ fn build_domain_prompt(
     root: &Path, domain: &str, domain_label: &str,
     open_todos: &[Todo], all_todos: &[Todo], session_summaries: &BTreeMap<String, Value>,
     closed_refs: &BTreeMap<String, Vec<String>>, msgs: &[IndexedMsg], is_resumed: bool, opts: &PromptOpts,
-) -> String {
+) -> (String, TriageAttempt) {
     let PromptOpts { memory, live_hints, .. } = *opts;
     let today = opts.today.filter(|d| !d.is_empty()).map_or_else(date, str::to_string);
     let loc = crate::runtime::locale(root);
     let (p, tr) = (|key: &str| prompts::text(loc, key), |key: &str, args: &[(&str, &str)]| prompts::tr(loc, key, args));
     let mut out = String::new();
-    if !is_resumed {
+    if is_resumed {
+        out.push_str(&tr("triage.resumed", &[("domain", domain), ("today", &today)]));
+    } else {
         let names: Vec<String> = triage_ledger::self_aliases(root).iter().map(|a| util::clean(a)).filter(|a| !a.is_empty()).collect();
         let me = if names.is_empty() { String::new() } else { tr("triage.my_names", &[("names", &names.join(" / "))]) };
         out.push_str(&prompts::render("triage_domain", loc, &[("domain", domain), ("domain_label", domain_label), ("today", &today), ("me", &me)]));
-        if let Some(dom_mem) = memory.filter(|m| !m.is_empty()) { out.push_str(&tr("triage.memory", &[("memory", dom_mem)])); }
+    }
+    let memory_start = out.len();
+    if let Some(dom_mem) = memory.filter(|m| !m.is_empty()) { out.push_str(&tr("triage.memory", &[("memory", dom_mem)])); }
+    let memory_chars = out[memory_start..].chars().count();
+    if !is_resumed {
         out.push_str(&format!("\n{}\n", crate::memory::prompt_fragments(loc, crate::memory::Scenario::Triage)));
         let fb = if live_hints { crate::feedback::domain_feedback_hints(root, domain) } else { json!({}) };
         if fb["has_hints"] == true { out.push_str(&tr("triage.feedback", &[("hints", &trunc_chars(&fb.to_string(), 320))])); }
         let decs = if live_hints { compact_decisions_for_domain(root, domain) } else { vec![] };
         if !decs.is_empty() { out.push_str(&tr("triage.decisions", &[("items", &decs.join(" ; "))])); }
-    } else {
-        out.push_str(&tr("triage.resumed", &[("domain", domain), ("today", &today)]));
     }
 
+    let todos_start = out.len();
     let active_open: Vec<&Todo> = open_todos.iter().filter(|t| !t.done && !t.rejected && !t.snoozed).collect();
     if active_open.is_empty() {
         out.push_str(p("triage.open_none"));
@@ -351,6 +358,7 @@ fn build_domain_prompt(
         out.push_str(p("triage.recent_done"));
         for l in recent_done { out.push_str(&l); out.push('\n'); }
     }
+    let messages_start = out.len();
     let (items, rest): (Vec<&IndexedMsg>, Vec<&IndexedMsg>) = msgs.iter().partition(|m| m.item);
     let (mail, chat): (Vec<&IndexedMsg>, Vec<&IndexedMsg>) = rest.into_iter().partition(|m| m.is_mail());
     out.push_str(p("triage.msgs_head"));
@@ -369,7 +377,12 @@ fn build_domain_prompt(
         out.push_str(p("triage.items_head"));
         out.push_str(&crate::untrusted::block(p("triage.items_notice"), &items.iter().map(|m| format_item_line(m)).collect::<Vec<_>>()));
     }
-    out
+    let counts = TriageAttempt {
+        resumed: is_resumed, prompt_chars: out.chars().count(), memory_chars,
+        todo_chars: out[todos_start..messages_start].chars().count(),
+        message_chars: out[messages_start..].chars().count(), usage: TokenUsage::default(),
+    };
+    (out, counts)
 }
 
 /// Single-domain triage prompt for an offline replay of a past batch (`memory-eval`): the live rules and output schema,
@@ -382,7 +395,7 @@ pub fn replay_prompt(root: &Path, domain: &str, domain_label: &str, day: &str, m
         sender: if m.sender.is_empty() && m.dir != "out" { prompts::text(crate::runtime::locale(root), "triage.them").into() } else { m.sender.clone() },
         timestamp: m.ts.clone(), direction: m.dir.clone(), at_me: m.at_me, content: m.text.clone(), ..Default::default()
     }).collect();
-    build_domain_prompt(root, domain, domain_label, &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch, false, &PromptOpts { memory, live_hints: false, today: Some(day) })
+    build_domain_prompt(root, domain, domain_label, &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch, false, &PromptOpts { memory, live_hints: false, today: Some(day) }).0
 }
 
 fn format_note_line(prefix: &str, note: &str, mid: &str) -> Option<String> {
@@ -412,37 +425,84 @@ fn normalize_ext_refs(v: &Value) -> Vec<String> {
     out
 }
 
-/// One single shot, resuming the domain's same-day agy session when possible. claude / codex shots are never resumed
-/// (their sandboxed runs persist no session), so they always run cold.
+/// A resumed attempt can fall back to a fresh conversation once. Charge each attempt
+/// against its own baseline, but keep only the accepted conversation's cumulative usage.
 fn invoke_with_session(
-    root: &Path, cfg: &BrainConfig, session_key: &str, build_prompt: impl Fn(bool) -> String,
-) -> Result<(providers::CliRunResult, TokenUsage, String)> {
+    root: &Path, cfg: &BrainConfig, session_key: &str, memory: &TriageMemory,
+    build_prompt: impl Fn(bool, &str) -> (String, TriageAttempt),
+) -> Result<(SingleShotOutcome, Option<TriageActions>)> {
     let (today, effort, model_key) = (date(), effective_effort(cfg), cfg.model.trim().to_string());
     let reuse = cfg.triage_reuse_session && cfg.provider == "agy";
-    let existing = reuse.then(|| load_session(root, session_key, &today, &model_key, &effort)).flatten();
-    let (res, prev_usage) = if let Some(ref entry) = existing {
-        let attempt = super::oneshot::single(root, cfg, &build_prompt(true), &effort, Some(&entry.conversation_id))?;
-        if attempt.ok && extract_json_object(&attempt.full_text).is_some() {
-            (attempt, Some(entry.cumulative_usage.clone()))
+    let mut existing = reuse.then(|| load_session(root, session_key)).flatten();
+    let mut stats = TriageStats { reason: if reuse { "new_session" } else { "reuse_disabled" }, ..Default::default() };
+    if let Some(entry) = &existing {
+        stats.since_last_seconds = entry.last_at.and_then(|t| Local::now().timestamp().checked_sub(t)).filter(|dt| *dt >= 0);
+        if let Some(reason) = entry.reset_reason(&today, &model_key, &effort, memory) {
+            stats.reason = reason;
+            existing = None;
         } else {
-            save_session(root, session_key, None);
-            (super::oneshot::single(root, cfg, &build_prompt(false), &effort, None)?, None)
+            stats.reason = "resumed";
         }
-    } else {
-        (super::oneshot::single(root, cfg, &build_prompt(false), &effort, None)?, None)
-    };
-    let delta_usage = match prev_usage {
-        Some(ref prev) => res.usage.delta_from(prev),
-        None => TokenUsage { calls: 1, ..res.usage.clone() },
-    };
-    if res.ok && reuse && !res.conversation_id.trim().is_empty() {
-        let prev_turns = if prev_usage.is_some() { existing.map_or(0, |e| e.turns) } else { 0 };
-        save_session(root, session_key, Some(SessionEntry {
-            conversation_id: res.conversation_id.clone(), date: today, model: model_key,
-            effort: effort.clone(), turns: prev_turns + 1, cumulative_usage: res.usage.clone(),
-        }));
     }
-    Ok((res, delta_usage, effort))
+
+    let mut usage = TokenUsage::default();
+    let started = Instant::now();
+    loop {
+        let previous = existing.as_ref();
+        let block = memory.block(previous.map(|e| &e.sent_memory));
+        let (prompt, mut attempt) = build_prompt(previous.is_some(), &block);
+        let cid = previous.map(|e| e.conversation_id.as_str());
+        let res = match super::oneshot::single(root, cfg, &prompt, &effort, cid) {
+            Ok(res) => res,
+            Err(err) if stats.attempts.is_empty() => return Err(err),
+            // Setup failed before the retry could start. Keep the first call's usage.
+            Err(err) => return Ok((SingleShotOutcome {
+                ok: false, exit_code: 1, duration_seconds: round_dur(started), resolved_model: cfg.model.clone(),
+                effort, num_turns: None, cost_usd: usage.cost_usd, usage, summary: String::new(),
+                error: Some(events::redact(&err, 200)), short_circuited: false, triage: Some(stats),
+            }, None)),
+        };
+        let changed = cid.is_some_and(|id| !res.conversation_id.is_empty() && id != res.conversation_id);
+        attempt.usage = match previous {
+            Some(entry) if !changed => res.usage.delta_from(&entry.cumulative_usage),
+            _ => TokenUsage { calls: 1, ..res.usage.clone() },
+        };
+        usage.add(&attempt.usage);
+        stats.attempts.push(attempt);
+        stats.session_turn = previous.map_or(1, |entry| entry.turns + 1);
+        let actions = if res.ok { extract_json_object(&res.full_text).and_then(|v| serde_json::from_value::<TriageActions>(v).ok()) } else { None };
+        if previous.is_some() && (!res.ok || changed || actions.is_none()) {
+            stats.reason = if !res.ok { "resume_failed" } else if changed { "conversation_changed" } else { "invalid_json" };
+            stats.retry_count = 1;
+            save_session(root, session_key, None);
+            existing = None;
+            continue;
+        }
+
+        let valid = actions.is_some();
+        stats.resumed = previous.is_some() && valid;
+        if reuse && valid && !res.conversation_id.trim().is_empty() {
+            let mut sent_memory = existing.map(|e| e.sent_memory).unwrap_or_default();
+            TriageMemory::remember(&block, &mut sent_memory);
+            save_session(root, session_key, Some(SessionEntry {
+                conversation_id: res.conversation_id.clone(), date: today, model: model_key,
+                effort: effort.clone(), turns: stats.session_turn, cumulative_usage: res.usage.clone(),
+                last_at: Some(Local::now().timestamp()), memory_version: memory.version(), sent_memory,
+            }));
+        } else if reuse && existing.is_some() {
+            save_session(root, session_key, None);
+        }
+        let error = if res.ok && !valid {
+            Some(format!("单轮分拣返回非合法 JSON：{}", events::redact(&res.full_text, 160)))
+        } else { res.error.clone() };
+        let outcome = SingleShotOutcome {
+            ok: valid, exit_code: if res.ok && !valid { 1 } else { res.exit_code },
+            duration_seconds: round_dur(started), resolved_model: SingleShotOutcome::model_or(&res, &cfg.model),
+            effort, num_turns: if valid { Some(1) } else { res.num_turns }, cost_usd: usage.cost_usd, usage,
+            summary: String::new(), error, short_circuited: false, triage: Some(stats),
+        };
+        return Ok((outcome, actions));
+    }
 }
 
 pub fn run_domain_triage(
@@ -542,18 +602,11 @@ pub fn run_domain_triage(
     }
 
     let session_summaries = proposals::todo_session_summaries(root, &dom_id);
-    let dom_mem = crate::memory::inject_triage(root, &dom_id, &batch.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n"));
-    let (res, delta_usage, effort) = invoke_with_session(root, cfg, &dom_id, |resumed| {
-        build_domain_prompt(root, &dom_id, &dom_spec.label, &open_todos, &all_todos, &session_summaries, &closed_refs, &batch, resumed, &PromptOpts { memory: Some(&dom_mem), live_hints: true, today: None })
+    let memory = crate::memory::triage_memory(root, &dom_id, &batch.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n"));
+    let (mut outcome, actions) = invoke_with_session(root, cfg, &dom_id, &memory, |resumed, block| {
+        build_domain_prompt(root, &dom_id, &dom_spec.label, &open_todos, &all_todos, &session_summaries, &closed_refs, &batch, resumed, &PromptOpts { memory: Some(block), live_hints: true, today: None })
     })?;
-    if !res.ok {
-        return Ok(SingleShotOutcome::fail(&res, &cfg.model, effort, res.duration_seconds, delta_usage, res.exit_code, res.error.clone()));
-    }
-    let Some(actions_val) = extract_json_object(&res.full_text) else {
-        return Ok(SingleShotOutcome::fail(&res, &cfg.model, effort, res.duration_seconds, delta_usage, 1,
-            Some(format!("单轮分拣返回非合法 JSON：{}", events::redact(&res.full_text, 160)))));
-    };
-    let actions: TriageActions = serde_json::from_value(actions_val).unwrap_or_default();
+    let Some(actions) = actions else { return Ok(outcome) };
 
     let (mut added_titles, mut closed_titles, mut updated_count) = (vec![], vec![], 0usize);
 
@@ -648,11 +701,15 @@ pub fn run_domain_triage(
     let final_summary = if actions.summary.trim().is_empty() {
         format!("`{dom_id}` 单轮分拣完成：新增 {} 条、归档 {} 条、更新 {} 条，过滤噪音 {} 条。", added_titles.len(), closed_titles.len(), updated_count, filtered_run)
     } else { actions.summary.trim().into() };
-    Ok(SingleShotOutcome::success(&res, &cfg.model, effort, round_dur(started), delta_usage, &final_summary))
+    outcome.duration_seconds = round_dur(started);
+    outcome.summary = events::redact(&final_summary, 280);
+    Ok(outcome)
 }
 
 #[cfg(test)]
 mod tests {
+    mod cache;
+
     use super::*;
     use crate::testkit::{root_with_domains, write_exec_script};
 
@@ -859,6 +916,9 @@ mod tests {
         let out2 = run_domain_triage(r, &cfg, "work", "prescreen_guard", &json!({}), "evt_2").unwrap();
         assert!(out2.ok && util::read_text(&args_log).unwrap().contains("--conversation conv_work_1"), "{:?}", out2.error);
         assert_eq!((out2.usage.input_tokens, out2.usage.output_tokens, out2.usage.cache_read_tokens), (2300, 30, 15000));
+        let stats = out2.triage.unwrap();
+        assert!(stats.resumed && stats.since_last_seconds.is_some());
+        assert_eq!((stats.session_turn, stats.retry_count, stats.attempts[0].memory_chars), (2, 0, 0));
     }
 
     #[test]
@@ -930,7 +990,7 @@ mod tests {
         assert!(none.contains("## 记忆使用约定") && none.contains("[当前未完成待办] 无") && !none.contains("[近期拍板"));
         assert!(none.contains("#1|10:00|[群]研发群|对方[@我]:@我 确认方案\n") && none.contains("#2|10:05||我>:我来跟进\n"), "{none}");
         // The live path keeps injecting memory and today's hints.
-        let live = build_domain_prompt(r, "work", "Work", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], false,
+        let (live, _) = build_domain_prompt(r, "work", "Work", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], false,
             &PromptOpts { memory: Some(&crate::memory::inject_triage(r, "work", "")), live_hints: true, today: None });
         assert!(live.contains(&format!("今日 {}）", date())));
         assert!(live.contains("[域记忆]\n- 发版前必须走评审") && live.contains("[近期拍板(勿重复提rejected/已批准项)] rejected:周报自动发群"));
@@ -987,6 +1047,7 @@ mod tests {
         save_session(r, "work", Some(SessionEntry {
             conversation_id: "stale_conv".into(), date: date(), model: "gemini-4-hydrogen-medium".into(), effort: "low".into(), turns: 1,
             cumulative_usage: TokenUsage { input_tokens: 17000, output_tokens: 50, metered: true, calls: 1, ..Default::default() },
+            memory_version: crate::memory::triage_memory(r, "work", "").version(), ..Default::default()
         }));
         util::append_jsonl(&r.join(format!("inbox/wechat/processed-{}.jsonl", date())), &[
             json!({"id":"wx3:2002","domain":"work","chat_name":"客户群","sender":"牛来","timestamp":util::iso_now(),"content":"可以了，刷新后正常了"}),
@@ -998,9 +1059,13 @@ mod tests {
         ));
         let out = run_domain_triage(r, &agy_cfg(&fake.to_string_lossy()), "work", "prescreen_guard", &json!({}), "evt_retry").unwrap();
         assert!(out.ok && out.usage.input_tokens == 17200 && Todos::new(r).list("work", false).unwrap().is_empty(), "{:?}", out.error);
+        assert_eq!(out.usage.calls, 2);
+        let stats = out.triage.unwrap();
+        assert_eq!((stats.reason, stats.retry_count, stats.session_turn), ("resume_failed", 1, 1));
+        assert!(!stats.resumed && !stats.attempts[0].usage.metered && stats.attempts[1].usage.metered);
         let all = Todos::new(r).list("work", true).unwrap();
         assert!(all.len() == 1 && all[0].done && all[0].source_ids.contains(&"wx3:2002".into()));
-        let sess = load_session(r, "work", &date(), "gemini-4-hydrogen-medium", "low").unwrap();
+        let sess = load_session(r, "work").unwrap();
         assert_eq!((sess.conversation_id.as_str(), sess.turns), ("fresh_conv_2", 1));
     }
 
@@ -1046,12 +1111,12 @@ mod tests {
             IndexedMsg { index: 4, ..IndexedMsg::from_item(Locale::ZhCn, "gitlab", SnapshotItem { id: "gitlab:mr:g/p!3".into(), what: "MR".into(), title: "修复导出".into(), url: "https://gitlab.example/g/p/-/merge_requests/3".into(), place: "g/p".into(), author: "alice".into(), ..Default::default() }) },
         ];
         let opts = PromptOpts { memory: Some("- 规则A"), live_hints: false, today: Some("2026-12-05") };
-        snap("triage_domain_full", &build_domain_prompt(r, "work", "工作", &open, &open, &sessions, &closed, &batch, false, &opts), Some(r));
-        snap("triage_domain_resumed", &build_domain_prompt(r, "work", "工作", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], true, &opts), Some(r));
-        snap("triage_domain_mail_only", &build_domain_prompt(r, "work", "工作", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch[2..3], false, &opts), Some(r));
+        snap("triage_domain_full", &build_domain_prompt(r, "work", "工作", &open, &open, &sessions, &closed, &batch, false, &opts).0, Some(r));
+        snap("triage_domain_resumed", &build_domain_prompt(r, "work", "工作", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], true, &PromptOpts { memory: None, ..opts }).0, Some(r));
+        snap("triage_domain_mail_only", &build_domain_prompt(r, "work", "工作", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch[2..3], false, &opts).0, Some(r));
         util::write_json(&r.join("state/decisions.json"), &json!({date(): {"wx3:9": {"decision": "rejected", "title": "周报自动发群", "domain": "work"}}})).unwrap();
         let live = PromptOpts { memory: None, live_hints: true, today: Some("2026-12-05") };
-        snap("triage_domain_live_hints", &build_domain_prompt(r, "work", "工作", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch[..1], false, &live), Some(r));
+        snap("triage_domain_live_hints", &build_domain_prompt(r, "work", "工作", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch[..1], false, &live).0, Some(r));
     }
 
     #[test]
@@ -1075,11 +1140,11 @@ mod tests {
             timestamp: "2026-12-05T11:00:00+08:00".into(), direction: "in".into(), at_me: false, content: "please pay".into(), external: true, ..Default::default() };
         let task = IndexedMsg { index: 2, ..IndexedMsg::from_item(Locale::En, "feishu", SnapshotItem { id: "feishu:task:t_123".into(), title: "Review budget".into(), ..Default::default() }) };
         let opts = PromptOpts { memory: Some("- rule A"), live_hints: false, today: Some("2026-12-05") };
-        let full = build_domain_prompt(r, "work", "Work", &open, &open, &sessions, &closed, &[mail, task], false, &opts);
+        let (full, _) = build_domain_prompt(r, "work", "Work", &open, &open, &sessions, &closed, &[mail, task], false, &opts);
         en("triage_domain_full", &full);
         assert!(full.contains("[Task session running: do not close;closed externally:cnb:pr:7]") || (full.contains("[Task session running: do not close]") && full.contains("[closed externally:cnb:pr:7]")), "{full}");
         assert!(full.contains("[New external items") && full.contains("#2|Feishu task||:Review budget\n"), "{full}");
         assert!(full.contains("[external]") && full.contains(crate::untrusted::BEGIN));
-        en("triage_domain_resumed", &build_domain_prompt(r, "work", "Work", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], true, &opts));
+        en("triage_domain_resumed", &build_domain_prompt(r, "work", "Work", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], true, &PromptOpts { memory: None, ..opts }).0);
     }
 }

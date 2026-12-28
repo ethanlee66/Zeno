@@ -385,6 +385,7 @@ struct RunSummary {
     ok: bool, exit_code: i32, duration_seconds: f64, model: String, effort: String,
     num_turns: Option<u64>, cost_usd: Option<f64>, usage: TokenUsage, summary: String,
     error: Option<String>, run_mode: &'static str, record_usage: bool, single_shot: bool,
+    triage: Option<crate::usage::TriageStats>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -395,17 +396,19 @@ fn finalize_cli_run(
     match res {
         Ok(o) => {
             if o.record_usage {
-                crate::usage::record(root, crate::usage::UsageRow {
+                crate::usage::record_with_triage(root, crate::usage::UsageRow {
                     kind: "triage", domain, session: None, event_id: Some(event_id), engine: "local_cli",
                     provider: &cfg.provider, model: &o.model, ok: o.ok, duration_seconds: Some(o.duration_seconds), usage: &o.usage,
-                });
+                }, o.triage.as_ref());
             }
-            append_run(root, &json!({
+            let mut record = json!({
                 "at": util::iso_now(), "event_id": event_id, "mode": o.run_mode, "provider": cfg.provider,
                 "model": o.model, "effort": o.effort, "domain": domain, "source": source, "ok": o.ok,
                 "exit_code": o.exit_code, "duration_seconds": o.duration_seconds, "num_turns": o.num_turns,
                 "cost_usd": o.cost_usd, "summary": o.summary, "error": o.error, "usage": o.usage,
-            }));
+            });
+            if let Some(stats) = o.triage { record["triage"] = json!(stats); }
+            append_run(root, &record);
             let tag = if o.single_shot { "single-shot " } else { "" };
             if o.ok {
                 record_domain_run(root, domain, event_id);
@@ -463,7 +466,7 @@ fn dispatch_local_cli(
             ok: out.ok, exit_code: out.exit_code, duration_seconds: out.duration_seconds, model: out.resolved_model,
             effort: out.effort, num_turns: out.num_turns, cost_usd: out.cost_usd, usage: out.usage, summary: out.summary,
             error: out.error, run_mode: if out.short_circuited { "single_shot_zero_token" } else { "single_shot_cli" },
-            record_usage: !out.short_circuited, single_shot: true,
+            record_usage: !out.short_circuited, single_shot: true, triage: out.triage,
         });
         return finalize_cli_run(root, events_cfg, cfg, domain, source, event_id, "single_shot_cli", &cfg.triage_effort, "single-shot error", mapped);
     }
@@ -506,7 +509,7 @@ fn dispatch_local_cli(
         model: if res.resolved_model.is_empty() { cfg.model.clone() } else { res.resolved_model },
         effort: cfg.effort.clone(), num_turns: res.num_turns, cost_usd: res.cost_usd,
         usage: res.usage, summary: res.summary, error: res.error,
-        run_mode: "local_cli", record_usage: true, single_shot: false,
+        run_mode: "local_cli", record_usage: true, single_shot: false, triage: None,
     });
     finalize_cli_run(root, events_cfg, cfg, domain, source, event_id, "local_cli", &cfg.effort, "spawn error", mapped)
 }

@@ -154,14 +154,17 @@ fn pack(lines: impl IntoIterator<Item = String>, max: usize) -> String {
 
 fn standing_order(k: FactKind) -> u8 { match k { FactKind::Rule => 0, FactKind::Pref => 1, _ => 2 } }
 
-/// One domain's block: its domain-file `standing` kinds always first (rule → pref → commit), then the query's top-k of
-/// the remaining facts including entity-page lines (`f.page`), or the most recent domain-file facts when nothing
-/// matches and `recent_fallback`. Conflicts excluded.
-fn domain_part(facts: &[Fact], id: &str, standing: &[FactKind], query: &str, recent_fallback: bool, max: usize, max_text: usize) -> String {
-    let (pages, file): (Vec<Fact>, Vec<Fact>) = facts.iter().filter(|f| f.domain == id && kind(f) != FactKind::Conflict).cloned()
+/// Standing domain rules come first. Entity-page facts are always ranked by query.
+fn domain_candidates(facts: impl Iterator<Item = Fact>, standing: &[FactKind]) -> (Vec<Fact>, Vec<Fact>, Vec<Fact>) {
+    let (pages, file): (Vec<Fact>, Vec<Fact>) = facts.filter(|f| kind(f) != FactKind::Conflict)
         .partition(|f| f.page.is_some());
     let (mut lead, rest): (Vec<Fact>, Vec<Fact>) = file.into_iter().partition(|f| standing.contains(&kind(f)));
     lead.sort_by_key(|f| standing_order(kind(f)));
+    (lead, rest, pages)
+}
+
+fn domain_part(facts: &[Fact], id: &str, standing: &[FactKind], query: &str, recent_fallback: bool, max: usize, max_text: usize) -> String {
+    let (lead, rest, pages) = domain_candidates(facts.iter().filter(|f| f.domain == id).cloned(), standing);
     let mut picked = rank(rest.iter().cloned().chain(pages).collect(), "", Some(id), query, TOP_K, today());
     if picked.is_empty() && recent_fallback {
         picked = rest;
@@ -192,12 +195,54 @@ pub fn inject_chat(root: &Path, domain: &str, query: &str) -> ChatMemory {
     ChatMemory { pinned, standing, relevant }
 }
 
+/// Only fingerprints leave the prompt builder for persistence. Rendered bullets include the
+/// memory ID when present, and also distinguish edits and legacy facts without IDs.
+#[derive(Default)]
+pub(crate) struct TriageMemory {
+    standing: Vec<String>,
+    relevant: Vec<String>,
+    active: BTreeSet<String>,
+    max: usize,
+}
+
+impl TriageMemory {
+    pub fn version(&self) -> String {
+        util::sha256(format!("{}\n{}", self.max, self.standing.join("\n")), 32)
+    }
+
+    pub fn still_active(&self, sent: &BTreeSet<String>) -> bool { sent.is_subset(&self.active) }
+
+    /// A cold retry needs the full block even if the first attempt only sent a delta.
+    pub fn block(&self, sent: Option<&BTreeSet<String>>) -> String {
+        let lead = self.standing.iter().filter(|_| sent.is_none());
+        let new = self.relevant.iter().filter(|line| sent.is_none_or(|ids| !ids.contains(&util::sha256(line, 32))));
+        pack(lead.chain(new).cloned(), self.max)
+    }
+
+    pub fn remember(block: &str, sent: &mut BTreeSet<String>) {
+        sent.extend(block.lines().filter(|line| *line != OMITTED).map(|line| util::sha256(line, 32)));
+    }
+}
+
+pub(crate) fn triage_memory(root: &Path, domain: &str, query: &str) -> TriageMemory {
+    let Some(id) = domain_id(root, domain) else { return TriageMemory::default() };
+    let (b, today, pool) = (config::load(root).budgets, today(), policy::pool_id(root));
+    let facts = files::load_scoped(root, Some(&id)).into_iter().chain(files::load_pages(root, &id))
+        .filter(|f| !f.expired(today) && own(f, &id, pool.as_deref()));
+    let (lead, mut candidates, pages) = domain_candidates(facts, &[FactKind::Rule, FactKind::Pref]);
+    candidates.extend(pages);
+    let line = |f: &Fact| render(f, false, b.fact_max_chars);
+    let active = lead.iter().chain(&candidates).map(|f| util::sha256(line(f), 32)).collect();
+    let ranked = rank(candidates, "", Some(&id), query, TOP_K, today);
+    TriageMemory {
+        standing: lead.iter().map(line).collect(), relevant: ranked.iter().map(line).collect(),
+        active, max: b.triage_chars,
+    }
+}
+
 /// Single-domain triage (§5): the domain's pref/rule + top-k by the batch's message text, ≤ triage_chars.
 pub fn inject_triage(root: &Path, domain: &str, query: &str) -> String {
-    let Some(id) = domain_id(root, domain) else { return String::new() };
-    let (b, today, pool) = (config::load(root).budgets, today(), policy::pool_id(root));
-    let facts = [live_facts(root, today), page_facts(root, Some(&id), today)].concat();
-    domain_part(&owned(&facts, &id, pool.as_deref()), &id, &[FactKind::Rule, FactKind::Pref], query, false, b.triage_chars, b.fact_max_chars)
+    triage_memory(root, domain, query).block(None)
 }
 
 /// `rule` / `pref` lines of domain `id` and the global memory: rules first, the domain before global. `by:inbound` lines

@@ -50,11 +50,10 @@ pub(super) fn scan(root: &Path, reg: &Domains, collectors: &[sources::Collector]
         }
         Some((d.id.clone(), blob))
     }).collect();
-    let handled: BTreeMap<String, HashSet<String>> = reg.domains.iter().map(|d| {
-        let mut ids = triage_ledger::reviewed_ids(root, &d.id);
-        ids.extend(overview::converted_for_domain(root, &d.id).unwrap_or_default());
-        (d.id.clone(), ids)
-    }).collect();
+    let mut handled = triage_ledger::reviewed_by_domain(root);
+    for d in &reg.domains {
+        handled.entry(d.id.clone()).or_default().extend(overview::converted_for_domain(root, &d.id).unwrap_or_default());
+    }
     let mut out = Scan::default();
     let mut add = |row: &Value, ch: &'static str, ts_key: &str, domain: Option<String>| {
         let id = s(&row["id"]);
@@ -116,8 +115,7 @@ pub(super) fn send_batch(root: &Path, domain: &str, items: &[Held], manual: bool
         Some(&id),
     );
     let mut left: HashSet<String> = items.iter().map(|h| h.id.clone()).collect();
-    if sent && triage_ledger::enabled() && triage_ledger::was_committed(root, &id) {
-        let reviewed = triage_ledger::reviewed_ids(root, domain);
+    if sent && let Some(reviewed) = triage_ledger::reviewed_after_commit(root, &id, domain) {
         let converted = overview::converted_for_domain(root, domain).unwrap_or_default();
         left.retain(|m| !reviewed.contains(m) && !converted.contains(m));
     } else if sent { left.clear(); }
