@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-29
+
 ### Added
 
 - **Draw your own Zeno**: in **Settings → General → Appearance**, draw one line next to the bot and it becomes your logo in the sidebar, conversations, the browser tab, shared pictures, the Dock (while Zeno runs) and the menu bar. Start from five ready ones (crescent, sprout, surf, swing, heart), give the background, the line and the body one of a few standard colours or mix any other in the RGB palette, and switch the new fur on or off. The line also tells you what is going on: it becomes a question mark when something waits for you, a check mark when work is done, an exclamation mark when it failed and a z when Zeno sleeps. The icon of the app itself and the phone app stay as they are.
