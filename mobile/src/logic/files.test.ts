@@ -98,12 +98,12 @@ test("a refused file says why and can only be removed", async () => {
   assert.equal(tray.canSend, true);
 });
 
-test("no more than the computer takes, and the rest still goes", async () => {
+test("many images and files can be attached without a count cap", async () => {
   const { tray } = rig(async (_s, _u, name) => stored(name));
   tray.add([1, 2, 3, 4, 5].map((n) => file(`${n}.png`, "image/png")));
-  assert.deepEqual([tray.state.items.length, tray.state.refused], [4, { why: "tooManyImages", name: "5.png" }]);
+  assert.deepEqual([tray.state.items.length, tray.state.refused], [5, null]);
   tray.add([file("a.md"), file("b.md"), file("c.md")]);
-  assert.deepEqual([tray.state.items.length, tray.state.refused?.why], [6, "tooMany"]);
+  assert.deepEqual([tray.state.items.length, tray.state.refused], [8, null]);
 });
 
 test("files of a message that did not go out come back, each once", async () => {
@@ -115,7 +115,7 @@ test("files of a message that did not go out come back, each once", async () => 
   tray.giveBack(files);
   assert.deepEqual([tray.state.items.length, tray.canSend, tray.take()], [1, true, files]);
   tray.giveBack([1, 2, 3, 4, 5, 6, 7].map((n) => ({ id: `${n}.md`, name: "", size: 1, kind: "file" as const })));
-  assert.deepEqual([tray.canSend, tray.state.refused?.why], [false, "tooMany"]);
+  assert.deepEqual([tray.canSend, tray.state.refused], [true, null]);
 });
 
 test("a file removed while it goes up stays away", async () => {

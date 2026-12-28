@@ -15,7 +15,6 @@ import { getComposerDraft, revokePreview, updateComposerDraft, useComposerDraft 
 import { isImageFileName, type TodoComposerAttachment } from "./TodoAttachmentStrip";
 
 const MAX_TODO_UPLOAD_BYTES = 20 * 1024 * 1024;
-export const MAX_TODO_ATTACHMENTS = 10;
 /** Running uploads by temporary attachment key; they go on when another to-do is opened. */
 const uploadCtrls = new Map<string, AbortController>();
 
@@ -137,11 +136,9 @@ export function useTodoAttachments({
 
   const addFiles = useCallback((rawFiles: File[]) => {
     if (!rawFiles.length || sending) return;
-    const availableSlots = Math.max(0, MAX_TODO_ATTACHMENTS - getComposerDraft(draftKey).attachments.length);
-    if (availableSlots <= 0) return;
 
     const accepted: Array<{ file: File; name: string; isImage: boolean; tempKey: string; previewUrl?: string }> = [];
-    for (const file of rawFiles.slice(0, availableSlots)) {
+    for (const file of rawFiles) {
       const fallbackExt = file.type.startsWith("image/") ? (file.type.split("/")[1]?.replace("jpeg", "jpg") || "png") : "bin";
       const rawName = (file.name || "").trim();
       const name = rawName && rawName !== "image.png" && rawName !== "blob"

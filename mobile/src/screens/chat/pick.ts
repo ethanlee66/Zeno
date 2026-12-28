@@ -1,6 +1,6 @@
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
-import { MAX_IMAGES, type Picked } from "../../logic/files.ts";
+import type { Picked } from "../../logic/files.ts";
 
 export type Source = "album" | "camera" | "file";
 export type PickResult = Picked[] | "denied" | "failed";
@@ -22,7 +22,6 @@ async function choose(source: Source): Promise<PickResult> {
         await ImagePicker.launchImageLibraryAsync({
           mediaTypes: "images",
           allowsMultipleSelection: true,
-          selectionLimit: MAX_IMAGES,
           quality: 1,
         }),
       );

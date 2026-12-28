@@ -14,7 +14,7 @@ import { FAST_EASE, SPRING_POP } from "../../utils/motion";
 import { FileTile, removeBtnClass } from "../AttachmentTile";
 import { Badge, Button, Checkbox, Popover, PopoverContent, PopoverTrigger, Tooltip } from "../ui";
 import {
-  CHAT_ATTACH_ACCEPT, CHAT_ATTACHMENT_MAX_COUNT, formatBytes,
+  CHAT_ATTACH_ACCEPT, formatBytes,
   isReadyAttachment, type AskAttachment, type ComposerAttachment,
 } from "./chatAttachments";
 import type { SteerMode } from "./useAskZeno";
@@ -337,7 +337,6 @@ export function ComposerBox({
   const uploading = attachments.some((a) => !isReadyAttachment(a));
   const hasContent = Boolean(value.trim()) || attachments.length > 0;
   const canSend = !uploading && hasContent;
-  const attachFull = attachments.length >= CHAT_ATTACHMENT_MAX_COUNT;
   const effectiveStreamingAction: SteerMode = !supportsLiveSteer || attachments.length > 0 ? "queue" : steerMode;
 
   function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
@@ -367,9 +366,9 @@ export function ComposerBox({
             ref={fileRef} type="file" accept={CHAT_ATTACH_ACCEPT} multiple hidden
             onChange={(e) => { onAddFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }}
           />
-          <Tooltip content={attachFull ? t.attachFull(CHAT_ATTACHMENT_MAX_COUNT) : t.attachTip}>
+          <Tooltip content={t.attachTip}>
             <button
-              type="button" onClick={() => fileRef.current?.click()} disabled={attachFull} aria-label={t.attachAria}
+              type="button" onClick={() => fileRef.current?.click()} aria-label={t.attachAria}
               className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-2 transition hover:bg-hover-2 hover:text-ink disabled:cursor-default disabled:text-ink-3 disabled:hover:bg-transparent"
             >
               <Paperclip className="h-4 w-4" />

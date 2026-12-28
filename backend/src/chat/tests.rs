@@ -789,14 +789,11 @@ fn cli_turn_with_uploaded_documents_stages_them_and_redelivers_window_documents(
     assert!(prompt.contains("[Attached file \"季度报告.md\" (md, 10 chars extracted, from an earlier message) is saved at: ") && !prompt.contains("shot.png\" is saved"), "{prompt}");
     assert!(prompt.contains("user: [文件：季度报告.md] [图片：shot.png]"), "{prompt}");
 
-    // Rejections: unknown id, another session's id, malformed id, too many.
-    for ids in [json!(["fedcba9876543210.txt"]), json!([other.meta.id]), json!(["../x.txt"]), json!(["0000000000000001.pdf", "0000000000000002.pdf", "0000000000000003.pdf", "0000000000000004.pdf", "0000000000000005.pdf", "0000000000000006.pdf", "0000000000000007.pdf"])] {
+    // Rejections: unknown id, another session's id, malformed id.
+    for ids in [json!(["fedcba9876543210.txt"]), json!([other.meta.id]), json!(["../x.txt"])] {
         let (code, err) = ask_sync(r, &json!({"domain": "personal", "session_id": "s_doc0001", "message": "x", "attachment_ids": ids})).unwrap();
         assert!(code == 400 && err["code"] == "invalid_attachment", "{ids}: {err}");
     }
-    let five_imgs: Vec<Value> = (0..4).map(|i| png_att(&format!("{i}.png"))).collect();
-    let (code, err) = ask_sync(r, &json!({"domain": "personal", "session_id": "s_doc0001", "message": "x", "attachments": five_imgs, "attachment_ids": [img.meta.id]})).unwrap();
-    assert!(code == 400 && s(&err["error"]).contains("4 张"), "{err}");
     // Another domain cannot use this session's uploads.
     assert_eq!(ask_sync(r, &json!({"domain": "work", "session_id": "s_doc0001", "message": "x", "attachment_ids": [doc.meta.id]})).unwrap().0, 400);
     assert_eq!(read_session(r, "s_doc0001").unwrap().unwrap().messages.len(), 4);

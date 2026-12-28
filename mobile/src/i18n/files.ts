@@ -19,8 +19,6 @@ export const zh = {
   allow: "去允许",
   pickFailed: "没能打开，请重试。",
   refused: {
-    tooMany: () => "一条消息最多 6 个附件。",
-    tooManyImages: () => "一条消息最多 4 张图片。",
     unsupported: (name) => `不支持这种文件：${name}`,
     oldOffice: (name) => `请先另存为 docx、xlsx 或 pptx：${name}`,
     empty: (name) => `文件是空的：${name}`,
@@ -47,8 +45,6 @@ export const en: typeof zh = {
   allow: "Allow",
   pickFailed: "Could not open, please try again.",
   refused: {
-    tooMany: () => "A message can have up to 6 files.",
-    tooManyImages: () => "A message can have up to 4 images.",
     unsupported: (name) => `This kind of file can't be sent: ${name}`,
     oldOffice: (name) => `Save it as docx, xlsx or pptx first: ${name}`,
     empty: (name) => `The file is empty: ${name}`,

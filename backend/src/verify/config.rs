@@ -4,13 +4,12 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 
-/// Accepted range of `coding_loop.general.max_input_mb` / `max_delivery_mb` (parse clamps, the console validates).
+/// Accepted range of `coding_loop.general.max_delivery_mb` (parse clamps, the console validates).
 pub const GENERAL_MB_RANGE: (u64, u64) = (1, 1024);
 
-/// `coding_loop.general`: size caps of task-session input materials and archived deliverables.
+/// `coding_loop.general`: the size cap of archived deliverables.
 #[derive(Clone, Debug, Serialize)]
 pub struct GeneralConfig {
-    pub max_input_mb: u64,
     pub max_delivery_mb: u64,
 }
 
@@ -73,7 +72,6 @@ fn mb(v: &Value, default: u64) -> u64 { v.as_u64().unwrap_or(default).clamp(GENE
 
 pub fn general_from_value(g: &Value) -> GeneralConfig {
     GeneralConfig {
-        max_input_mb: mb(&g["max_input_mb"], 100),
         max_delivery_mb: mb(&g["max_delivery_mb"], 200),
     }
 }
@@ -130,8 +128,8 @@ mod tests {
     #[test]
     fn defaults_and_caps_are_clamped() {
         let d = from_value(&Value::Null);
-        assert!(d.allow_auto_detect_gates && d.auto_draft_reply && (d.general.max_input_mb, d.general.max_delivery_mb) == (100, 200));
-        let g = from_value(&json!({"enabled": true, "general": {"enabled": true, "max_input_mb": 0, "max_delivery_mb": 99999}})).general;
-        assert_eq!((g.max_input_mb, g.max_delivery_mb), GENERAL_MB_RANGE);
+        assert!(d.allow_auto_detect_gates && d.auto_draft_reply && d.general.max_delivery_mb == 200);
+        let g = from_value(&json!({"enabled": true, "general": {"enabled": true, "max_delivery_mb": 99999}})).general;
+        assert_eq!(g.max_delivery_mb, GENERAL_MB_RANGE.1);
     }
 }

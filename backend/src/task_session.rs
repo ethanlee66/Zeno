@@ -30,7 +30,6 @@ pub const VERSION: u32 = 1;
 
 pub const MAX_ACCEPTANCE: usize = 7;
 const ACCEPTANCE_CHARS: usize = 199;
-pub const MAX_INPUTS: usize = 20;
 pub const INPUT_FILE_MAX_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_DELIVERY_FILES: usize = 50;
 const MAX_LISTED_FILES: usize = 300;
@@ -173,14 +172,13 @@ pub struct TaskDelivery {
 
 /// `config/events.json` → `coding_loop.general` size caps (parsed by `verify::config`; the section may be absent).
 #[derive(Clone, Copy, Debug)]
-pub struct Limits { pub max_input_mb: u64, pub max_delivery_mb: u64 }
+pub struct Limits { pub max_delivery_mb: u64 }
 impl Limits {
-    pub fn input_bytes(&self) -> u64 { self.max_input_mb * 1024 * 1024 }
     pub fn delivery_bytes(&self) -> u64 { self.max_delivery_mb * 1024 * 1024 }
 }
 pub fn limits(root: &Path) -> Limits {
     let g = crate::verify::config::load(root).general;
-    Limits { max_input_mb: g.max_input_mb, max_delivery_mb: g.max_delivery_mb }
+    Limits { max_delivery_mb: g.max_delivery_mb }
 }
 
 pub fn normalize_kind(raw: &str) -> Option<&'static str> {
@@ -227,7 +225,6 @@ pub fn clean_acceptance_list(raw: &[String]) -> Vec<String> {
 /// reference chat uploads.
 pub fn parse_inputs(v: &Value, allow_local: bool) -> Result<Vec<InputRef>> {
     let Some(items) = v.as_array() else { return if v.is_null() { Ok(vec![]) } else { Err("inputs 必须是数组".into()) } };
-    if items.len() > MAX_INPUTS { return Err(format!("输入材料最多 {MAX_INPUTS} 个")); }
     items.iter().map(|it| {
         let field = |k: &str| util::s(&it[k]).trim().to_string();
         let (session, id, path) = (field("session"), field("id"), field("path"));
@@ -323,16 +320,12 @@ fn source_of(root: &Path, domain: &str, r: &InputRef) -> Result<(InputRef, PathB
 }
 
 /// Validates inputs for a card of `domain` (chat uploads must come from a session of the same domain) and fills
-/// in names and sizes. Duplicates are dropped; count and total size are capped.
+/// in names and sizes. Duplicates are dropped.
 pub fn resolve_inputs(root: &Path, domain: &str, refs: &[InputRef]) -> Result<Vec<InputRef>> {
-    if refs.len() > MAX_INPUTS { return Err(format!("输入材料最多 {MAX_INPUTS} 个")); }
-    let cap = limits(root);
-    let (mut out, mut total): (Vec<InputRef>, u64) = (vec![], 0);
+    let mut out: Vec<InputRef> = vec![];
     for r in refs {
         let (resolved, _) = source_of(root, domain, r)?;
         if out.iter().any(|x| x.same_source(&resolved)) { continue; }
-        total += resolved.size;
-        if total > cap.input_bytes() { return Err(format!("输入材料总大小超过 {} MB 上限", cap.max_input_mb)); }
         out.push(resolved);
     }
     Ok(out)
@@ -340,15 +333,13 @@ pub fn resolve_inputs(root: &Path, domain: &str, refs: &[InputRef]) -> Result<Ve
 
 /// Inputs and notes from the attachments of a todo's source messages (design §11.4). `reference` makes a source's
 /// attachments available to the card's domain (normally [`crate::attachments::reference`]; it refuses other
-/// domains). Every stored, unambiguous file becomes an `auto` + `third_party` input while the card's input count and
-/// size caps allow (else `unavailable`: `over_limit` / `too_large`); ambiguous matches become one `pending_pick` note
-/// per mentioned file (its candidates are not inputs until the owner picks); misses become `unavailable` notes.
+/// domains). Every stored, unambiguous file becomes an `auto` + `third_party` input; ambiguous matches become one
+/// `pending_pick` note per mentioned file (its candidates are not inputs until the owner picks); misses become
+/// `unavailable` notes.
 pub fn source_attachment_inputs(
-    root: &Path, source_ids: &[String], existing: &[InputRef], reference: impl Fn(&str) -> Result<crate::attachments::SourceAttachments>,
+    source_ids: &[String], existing: &[InputRef], reference: impl Fn(&str) -> Result<crate::attachments::SourceAttachments>,
 ) -> (Vec<InputRef>, Vec<AttachmentNote>) {
     use crate::attachments as att;
-    let cap = limits(root).input_bytes();
-    let (mut count, mut total) = (existing.len(), existing.iter().map(|i| i.size).sum::<u64>());
     let (mut inputs, mut notes): (Vec<InputRef>, Vec<AttachmentNote>) = (vec![], vec![]);
     let mut seen: HashSet<&str> = HashSet::new();
     let sources = source_ids.iter().map(|s| s.trim()).filter(|s| att::kind_of(s).is_some() && seen.insert(s));
@@ -370,9 +361,6 @@ pub fn source_attachment_inputs(
                 name: m.original_name.clone(), size: m.size, auto: true, third_party: true, ..Default::default()
             };
             if existing.iter().chain(&inputs).any(|x| x.same_source(&input)) { continue; }
-            if count >= MAX_INPUTS { notes.push(note(&m.original_name, m.size, att::REASON_OVER_LIMIT)); continue; }
-            if total + m.size > cap { notes.push(note(&m.original_name, m.size, att::REASON_TOO_LARGE)); continue; }
-            (count, total) = (count + 1, total + m.size);
             inputs.push(input);
         }
         for (group, mut members) in groups {
@@ -405,10 +393,10 @@ pub fn collect_todo_attachments(
     reference: impl Fn(&str) -> Result<crate::attachments::SourceAttachments>,
 ) -> (Vec<InputRef>, Vec<AttachmentNote>) {
     let mut combined_existing = existing.to_vec();
-    let (mut auto, mut notes) = source_attachment_inputs(root, source_ids, &combined_existing, &reference);
+    let (mut auto, mut notes) = source_attachment_inputs(source_ids, &combined_existing, &reference);
     combined_existing.extend(auto.iter().cloned());
     let siblings = crate::attachments::sibling_sources(root, domain, source_ids, match_text);
-    let (more, more_notes) = source_attachment_inputs(root, &siblings, &combined_existing, &reference);
+    let (more, more_notes) = source_attachment_inputs(&siblings, &combined_existing, &reference);
     auto.extend(more);
     notes.extend(more_notes);
     (auto, notes)
@@ -495,17 +483,14 @@ pub fn prepare_inputs_dir(root: &Path, domain: &str, inputs_dir: &Path, refs: &[
         crate::platform::set_private_dir(parent);
     }
     fs::create_dir_all(inputs_dir).map_err(|e| format!("无法创建 inputs 目录：{e}"))?;
-    let cap = limits(root).input_bytes();
-    let mut total = 0u64;
     for (r, name) in resolved.iter().zip(input_file_names(&resolved)) {
         let (_, src) = source_of(root, domain, r)?;
         let dest = inputs_dir.join(&name);
-        let (n, sha) = copy_regular(&src, &dest, INPUT_FILE_MAX_BYTES.min(cap - total), true)?;
+        let (_, sha) = copy_regular(&src, &dest, INPUT_FILE_MAX_BYTES, true)?;
         if r.kind == INPUT_SOURCE && sha != r.attachment_id {
             let _ = fs::remove_file(&dest);
             return Err(format!("来源附件「{}」内容与记录不一致，已拒绝", r.name));
         }
-        total += n;
     }
     Ok(resolved)
 }
@@ -522,14 +507,9 @@ pub fn append_inputs_to_dir(
 ) -> Result<(Vec<InputRef>, Vec<PathBuf>)> {
     let mut combined = existing.to_vec();
     let mut new_indices = Vec::new();
-    let cap = limits(root);
-    let mut total: u64 = combined.iter().map(|i| i.size).sum();
     for r in extra {
         let (resolved, _) = source_of(root, domain, r)?;
         if combined.iter().any(|x| x.same_source(&resolved)) { continue; }
-        if combined.len() >= MAX_INPUTS { return Err(format!("输入材料最多 {MAX_INPUTS} 个")); }
-        total += resolved.size;
-        if total > cap.input_bytes() { return Err(format!("输入材料总大小超过 {} MB 上限", cap.max_input_mb)); }
         new_indices.push(combined.len());
         combined.push(resolved);
     }
@@ -941,5 +921,24 @@ mod tests {
         let marked = |text: &str| { fs::write(&file, text).unwrap(); looks_secret(&file, text.len() as u64) };
         assert!(!marked("# Notes\n\n- faster\n"));
         assert!(marked("Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456\n"));
+    }
+
+    #[test]
+    fn owner_uploads_are_not_capped_by_file_count() {
+        let tmp = util::test_root();
+        let r = tmp.path();
+        util::write_json(&r.join("config/domains.json"), &json!({"domains": [{"id": "work", "name": "工作", "is_default": true}]})).unwrap();
+        let tid = util::s(&crate::todos::Todos::new(r).add("work", "triage", "P1", "多图排查", &json!({})).unwrap()["todo"]["id"]);
+        let mut refs = Vec::new();
+        for i in 0..25 {
+            let meta = crate::attachments::store_upload(r, "work", &tid, &format!("shot-{i}.png"), format!("img-{i}").as_bytes()).unwrap();
+            refs.push(json!({"kind": INPUT_SOURCE, "source_id": meta.source_id, "attachment_id": meta.sha256}));
+        }
+        let parsed = parse_inputs(&Value::Array(refs), true).unwrap();
+        let resolved = resolve_inputs(r, "work", &parsed[..21]).unwrap();
+        assert_eq!(resolved.len(), 21);
+        let inputs_dir = r.join("session/inputs");
+        let (combined, added) = append_inputs_to_dir(r, "work", &inputs_dir, &resolved, &parsed[21..], true).unwrap();
+        assert_eq!((combined.len(), added.len()), (25, 4));
     }
 }

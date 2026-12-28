@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - **Code changes open in a window of their own**: **Changes** at the top of a to-do or child thread, and **View changes** at the end of the conversation, now open a separate window with the files as a folder tree on the left and the diff on the right, so you can read the code next to the conversation. Filter the files, move through them with `J` / `K`, and open the folder in your editor from there. The window follows the agent while it works, keeps its size and place, and moves on to the next session you open. In a browser it opens as a pop-up.
 - **Claude Code and Codex triage continue one conversation through the day**, as Antigravity already did. Each run sends only what is new instead of all the rules again, which saves most of the uncached input with Codex. The CLI keeps these conversations in its own history folder; `"triage_reuse_session": false` in `config/brain.json` switches this off for every engine.
+- **No more limit on the number of attachments**: a message to Ask Zeno, a to-do and a session take as many files and pictures as you add, in the console and on the phone, and a session's files no longer have a total size limit. A single file can still be at most 20 MB, a picture in Ask Zeno 5 MB. The setting `coding_loop.general.max_input_mb` is gone.
 
 ### Fixed
 
@@ -16,9 +17,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Feishu replies can close the original to-do**. Zeno reads group threads and matches quoted replies by message ID, including previously screened replies. After upgrading, Zeno checks the last 30 days of replies to open Feishu to-dos once, in batches during sync. Historical replies go directly to closure review and stay out of the new-message inbox.
 - **An unusable triage answer no longer counts as "nothing to do"**: when the engine's answer has the wrong form, Zeno asks once more in a fresh conversation if it was continuing one. If that fails too, the run is reported as failed and the messages stay open for the next one.
 - **Usage counts every triage call**: when triage had to ask again, the first call was missing from the usage numbers. The usage records in the data folder now also say how large each triage prompt was and why a conversation was started afresh, never what was in it.
-
-### Fixed
-
 - **Health alerts can be dismissed and no longer get stuck forever**: AI engine failure alerts now clear automatically when **Test connection** succeeds with the saved settings, when you change or disable the engine in **Settings → AI Engine**, or after 24 hours without new failures. Source alerts also refresh immediately after a manual sync or when a source is disabled. Every alert in **Settings → Runtime status** and the top-bar alerts popover can now be dismissed without silencing future failures; a warning about the setup comes back after a week if it still applies.
 
 ## [0.10.2] - 2026-12-28

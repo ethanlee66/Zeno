@@ -21,10 +21,6 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// Images per message (legacy base64 and uploaded ids combined).
-pub const MAX_PER_MESSAGE: usize = 4;
-/// All attachments per message (images + documents).
-pub const MAX_TOTAL_PER_MESSAGE: usize = 6;
 pub const MAX_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_FILE_BYTES: usize = 20 * 1024 * 1024;
 /// Extracted text kept per document (chars).
@@ -143,14 +139,13 @@ fn clean_name(raw: &str, fallback: &str) -> String {
 }
 
 /// Parses `attachments: [{name, mime, data_base64 | data_url}]`. The declared mime is ignored: the type comes from the
-/// file's magic bytes, and only PNG / JPEG / WebP / GIF up to 5MB each (max 4 per message) are accepted.
+/// file's magic bytes, and only PNG / JPEG / WebP / GIF up to 5MB each are accepted.
 pub fn parse_request(body: &Value) -> std::result::Result<Vec<IncomingImage>, String> {
     let list = match body.get("attachments") {
         None | Some(Value::Null) => return Ok(vec![]),
         Some(Value::Array(a)) => a,
         Some(_) => return Err("attachments 必须是数组".into()),
     };
-    if list.len() > MAX_PER_MESSAGE { return Err(format!("每条消息最多附带 {MAX_PER_MESSAGE} 张图片")); }
     list.iter().enumerate().map(|(i, item)| {
         let label = format!("第 {} 张图片", i + 1);
         let raw = ["data_base64", "data_url", "dataUrl"].iter().map(|k| s(&item[*k])).find(|v| !v.is_empty())
@@ -181,14 +176,6 @@ pub fn parse_ids(body: &Value) -> std::result::Result<Vec<String>, String> {
         if !out.iter().any(|o| o == id) { out.push(id.to_string()); }
     }
     Ok(out)
-}
-
-/// Combined per-message caps: at most 6 attachments, of which at most 4 images.
-pub fn check_counts(legacy_images: usize, ids: &[String]) -> std::result::Result<(), String> {
-    let images = legacy_images + ids.iter().filter(|id| is_image_id(id)).count();
-    if legacy_images + ids.len() > MAX_TOTAL_PER_MESSAGE { return Err(format!("每条消息最多附带 {MAX_TOTAL_PER_MESSAGE} 个附件")); }
-    if images > MAX_PER_MESSAGE { return Err(format!("每条消息最多附带 {MAX_PER_MESSAGE} 张图片")); }
-    Ok(())
 }
 
 pub fn session_dir(root: &Path, session_id: &str) -> PathBuf { root.join(DIR).join(session_id) }
@@ -506,7 +493,7 @@ mod tests {
         assert_eq!((got[1].name.as_str(), got[2].mime), ("image.png", "image/png"), "declared mime is ignored");
 
         let five = vec![att("a.png", PNG_1PX); 5];
-        assert!(parse_request(&json!({"attachments": five})).unwrap_err().contains("最多"));
+        assert_eq!(parse_request(&json!({"attachments": five})).unwrap().len(), 5);
         let mut big = PNG_1PX.to_vec();
         big.resize(MAX_BYTES + 1, 0);
         assert!(parse_request(&json!({"attachments": [att("big.png", &big)]})).unwrap_err().contains("5MB"));
@@ -670,14 +657,10 @@ mod tests {
         util::write_typed(&meta_path(&dir, "0123456789abcdef.pdf"), &Sidecar { name: "x.pdf".into(), kind: AttachmentKind::File, ..Default::default() }).unwrap();
         assert_eq!(serve(r, "main/0123456789abcdef.pdf"), Err(404), "PDF magic re-checked");
 
-        // attachment_ids: syntax, caps, and resolution against this session only.
+        // attachment_ids: syntax and resolution against this session only.
         assert_eq!(parse_ids(&json!({"attachment_ids": [id, id, img.meta.id]})).unwrap(), vec![id.clone(), img.meta.id.clone()]);
         assert!(parse_ids(&json!({"attachment_ids": ["../x.txt"]})).is_err() && parse_ids(&json!({"attachment_ids": [format!("{id}{META_SUFFIX}")]})).is_err());
         assert!(parse_ids(&json!({"attachment_ids": "x"})).is_err() && parse_ids(&json!({})).unwrap().is_empty());
-        let docs: Vec<String> = (0..6).map(|i| format!("000000000000000{i}.pdf")).collect();
-        assert!(check_counts(0, &docs).is_ok() && check_counts(1, &docs).unwrap_err().contains("6 个"));
-        let imgs: Vec<String> = (0..5).map(|i| format!("000000000000000{i}.png")).collect();
-        assert!(check_counts(0, &imgs).unwrap_err().contains("4 张") && check_counts(4, &imgs[..1]).unwrap_err().contains("4 张"));
         let resolved = resolve(r, "main", &[id.clone(), img.meta.id.clone()]).unwrap();
         assert_eq!((resolved[0].meta.kind, resolved[0].text_chars, resolved[1].meta.kind), (AttachmentKind::File, 7, AttachmentKind::Image));
         assert!(resolve(r, "s_other1", std::slice::from_ref(&id)).is_err());

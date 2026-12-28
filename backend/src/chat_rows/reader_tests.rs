@@ -151,7 +151,7 @@ fn attachments_stay_silent_and_the_domain_map_names_the_files() {
     assert!(attachments::sibling_sources(r, "work", &[P2P.into()], "see the screenshot").is_empty());
     let listed = attachments::list(r, "work", P2P);
     assert!(listed.items.is_empty() && listed.unavailable.is_empty());
-    let (inputs, notes) = task_session::source_attachment_inputs(r, &[P2P.into()], &[], |_| panic!("nothing to collect"));
+    let (inputs, notes) = task_session::source_attachment_inputs(&[P2P.into()], &[], |_| panic!("nothing to collect"));
     assert!(inputs.is_empty() && notes.is_empty());
     let map = crate::domain_map::render(r).unwrap();
     assert!(map.contains("`inbox/work/slack/<YYYY-MM-DD>.jsonl`") && map.contains("`inbox/work/slack/sl-client/<YYYY-MM-DD>.jsonl`"), "{map}");

@@ -245,13 +245,21 @@ fn merge_unavailable(into: &mut Vec<Unavailable>, more: impl IntoIterator<Item =
 }
 
 /// Content-addressed write of one file into `dir` (created private). Returns the reason code on refusal.
-fn store_in(dir: &Path, source_id: &str, kind: &str, name: &str, bytes: &[u8], matched: Match) -> std::result::Result<Meta, &'static str> {
+fn store_in(
+    dir: &Path,
+    source_id: &str,
+    kind: &str,
+    name: &str,
+    bytes: &[u8],
+    matched: Match,
+    max_files: Option<usize>,
+) -> std::result::Result<Meta, &'static str> {
     if bytes.len() as u64 > MAX_FILE_BYTES { return Err(REASON_TOO_LARGE); }
     ensure_private_dir(dir).map_err(|_| REASON_NOT_FOUND)?;
     let sha = util::sha256(bytes, 64);
     let existing = read_metas(dir);
     let prev = existing.iter().find(|m| m.sha256 == sha);
-    if prev.is_none() && existing.len() >= MAX_PER_MESSAGE { return Err(REASON_OVER_LIMIT); }
+    if prev.is_none() && max_files.is_some_and(|cap| existing.len() >= cap) { return Err(REASON_OVER_LIMIT); }
     let name = clean_name(name);
     let meta = Meta {
         source_id: source_id.trim().into(), source_kind: kind.into(), ext: prev.map(|p| p.ext.clone()).unwrap_or_else(|| ext_of(&name)),
@@ -291,7 +299,7 @@ pub fn store_bytes(root: &Path, domain: &str, source_id: &str, kind: &str, origi
         Err(reason.to_string())
     };
     if collection_blocked(root) { return refused(REASON_REDACTION); }
-    match store_in(&dir, source_id, kind, original_name, bytes, matched) {
+    match store_in(&dir, source_id, kind, original_name, bytes, matched, Some(MAX_PER_MESSAGE)) {
         Ok(m) => { upsert_manifest(&dir, source_id, kind, domain, vec![])?; Ok(m) }
         Err(r) => refused(r),
     }
@@ -308,10 +316,9 @@ pub fn store_upload(root: &Path, domain: &str, owner: &str, original_name: &str,
     let sid = format!("upload:{id}");
     let dir = domain_source_dir(root, domain, &sid);
     let _lock = Lock::acquire(root, LOCK)?;
-    match store_in(&dir, &sid, KIND_UPLOAD, original_name, bytes, Match::exact()) {
+    match store_in(&dir, &sid, KIND_UPLOAD, original_name, bytes, Match::exact(), None) {
         Ok(m) => { upsert_manifest(&dir, &sid, KIND_UPLOAD, domain, vec![])?; Ok(m) }
         Err(REASON_TOO_LARGE) => Err("上传文件超过 20 MB 上限".into()),
-        Err(REASON_OVER_LIMIT) => Err(format!("一条待办或子话题最多上传 {MAX_PER_MESSAGE} 个文件")),
         Err(r) => Err(format!("保存上传文件失败：{r}")),
     }
 }
@@ -459,7 +466,7 @@ pub fn cache_mail(root: &Path, account_key: &str, domain: &str, record_id: &str,
     let (mut stored, mut missing) = (0usize, vec![]);
     for p in parts {
         match p.bytes {
-            Some(b) => match store_in(&dir, record_id, KIND_MAIL, &p.name, &b, Match::exact()) {
+            Some(b) => match store_in(&dir, record_id, KIND_MAIL, &p.name, &b, Match::exact(), Some(MAX_PER_MESSAGE)) {
                 Ok(_) => stored += 1,
                 Err(r) => missing.push(Unavailable { name: clean_name(&p.name), size: p.size, reason: r.into() }),
             },
@@ -569,7 +576,7 @@ fn reference_mail(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Path)
         for m in read_metas(&cdir).into_iter().filter(|m| m.source_id == sid) {
             let copied = read_regular(&blob_path(&cdir, &m), MAX_FILE_BYTES)
                 .and_then(|b| if util::sha256(&b, 64) == m.sha256 { Ok(b) } else { Err(REASON_NOT_FOUND) })
-                .and_then(|b| store_in(dir, sid, KIND_MAIL, &m.original_name, &b, m.matched.clone()));
+                .and_then(|b| store_in(dir, sid, KIND_MAIL, &m.original_name, &b, m.matched.clone(), Some(MAX_PER_MESSAGE)));
             if let Err(r) = copied { missing.push(Unavailable { name: m.original_name.clone(), size: m.size, reason: r.into() }); }
         }
         missing.extend(man.unavailable);
@@ -655,7 +662,7 @@ fn reference_feishu(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Pat
     }
     let _lock = Lock::acquire(root, LOCK)?;
     for (name, bytes) in fetched {
-        if let Err(r) = store_in(dir, sid, KIND_FEISHU, &name, &bytes, Match::exact()) {
+        if let Err(r) = store_in(dir, sid, KIND_FEISHU, &name, &bytes, Match::exact(), Some(MAX_PER_MESSAGE)) {
             missing.push(Unavailable { name: clean_name(&name), size: bytes.len() as u64, reason: r.into() });
         }
     }

@@ -1,11 +1,8 @@
-// Ask Zeno attachments (images + documents): pure validation, per-message caps and composer helpers.
-// Limits mirror the backend (backend/src/chat_attachments.rs): ≤6 per message of which ≤4 images;
-// images PNG / JPEG / WebP / GIF ≤5MB (after client downscaling), files ≤20MB.
+// Ask Zeno attachments (images + documents): pure validation and composer helpers.
+// Limits mirror the backend (backend/src/chat_attachments.rs): images PNG / JPEG / WebP / GIF ≤5MB (after client downscaling), files ≤20MB.
 import { tr } from "../../i18n";
 import type { ChatAttachmentKind, ChatAttachmentMeta, ChatUploadedAttachment } from "../../types";
 
-export const CHAT_ATTACHMENT_MAX_COUNT = 6;
-export const CHAT_IMAGE_MAX_COUNT = 4;
 export const CHAT_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const CHAT_FILE_MAX_BYTES = 20 * 1024 * 1024;
 export const CHAT_IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -49,38 +46,6 @@ export function checkAttachmentFile(f: { name: string; type: string; size: numbe
   if (f.size === 0) return { ok: false, error: t.empty(label) };
   if (f.size > CHAT_FILE_MAX_BYTES) return { ok: false, error: t.fileTooBig(label, formatBytes(f.size)) };
   return { ok: true, kind: "file" };
-}
-
-const countImages = (list: readonly { kind: ChatAttachmentKind }[]) => list.filter((a) => a.kind === "image").length;
-
-/**
- * Admits incoming attachments (in order) on top of `existing` within the per-message caps.
- * Returns the indices of admitted items and a localized notice for anything ignored.
- */
-export function admitAttachments(existing: readonly { kind: ChatAttachmentKind }[], incoming: readonly ChatAttachmentKind[]): { accepted: number[]; notice?: string } {
-  let total = existing.length, images = countImages(existing), overTotal = 0, overImages = 0;
-  const accepted: number[] = [];
-  incoming.forEach((kind, i) => {
-    if (total >= CHAT_ATTACHMENT_MAX_COUNT) { overTotal++; return; }
-    if (kind === "image" && images >= CHAT_IMAGE_MAX_COUNT) { overImages++; return; }
-    accepted.push(i); total++;
-    if (kind === "image") images++;
-  });
-  const t = tr().ask.attach;
-  const parts = [
-    overTotal && t.overTotal(CHAT_ATTACHMENT_MAX_COUNT, overTotal),
-    overImages && t.overImages(CHAT_IMAGE_MAX_COUNT, overImages),
-  ].filter(Boolean);
-  return { accepted, notice: parts.length ? parts.join(t.noticeSep) : undefined };
-}
-
-/** Why a set of attachments can't go out as one message (null = within caps). */
-export function attachmentCapError(list: readonly { kind: ChatAttachmentKind }[]): string | null {
-  const t = tr().ask.attach;
-  if (list.length > CHAT_ATTACHMENT_MAX_COUNT) return t.capTotal(CHAT_ATTACHMENT_MAX_COUNT, list.length - CHAT_ATTACHMENT_MAX_COUNT);
-  const images = countImages(list);
-  if (images > CHAT_IMAGE_MAX_COUNT) return t.capImages(CHAT_IMAGE_MAX_COUNT, images - CHAT_IMAGE_MAX_COUNT);
-  return null;
 }
 
 /** Joins two message drafts the way the queue does (blank parts dropped, paragraphs separated by an empty line). */

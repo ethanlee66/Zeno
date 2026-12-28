@@ -9,7 +9,6 @@ import { StreamingSendControl } from "../ask/AskComposerParts";
 import { ZenoComposerBox } from "../ask/ZenoComposerBox";
 import { invalidateRunnerModelsCache, RunnerModelPicker } from "../RunnerModelPicker";
 import { TodoAttachmentStrip } from "../todo-workbench/TodoAttachmentStrip";
-import { MAX_TODO_ATTACHMENTS } from "../todo-workbench/useTodoAttachments";
 import { Popover, PopoverContent, PopoverTrigger, Switch, Tooltip } from "../ui";
 import { SessionDictation } from "../voice/VoiceControls";
 import { nextInputView } from "./nextInput";
@@ -247,7 +246,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
               <Tooltip content={tw.attachTip}>
                 <button
                   type="button"
-                  disabled={sending || att.attachments.length >= MAX_TODO_ATTACHMENTS}
+                  disabled={sending}
                   onClick={() => fileInputRef.current?.click()}
                   aria-label={tw.attachAria}
                   className="flex size-7 shrink-0 items-center justify-center rounded-lg text-ink-2 transition hover:bg-hover-2 hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/25 disabled:cursor-default disabled:text-ink-3 disabled:hover:bg-transparent"

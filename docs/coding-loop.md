@@ -30,7 +30,7 @@ In `config/events.json` → `coding_loop`:
 | `models_by_runner` | Default models per [runner](coding-runners.md) |
 | `auto_draft_reply` | Save a reply draft when a session with a source message finishes |
 | `allow_auto_detect_gates` | Default for `allow_auto_detect` |
-| `general.max_input_mb`, `general.max_delivery_mb` | Size limits for files copied into a session and for results kept (1–1024) |
+| `general.max_delivery_mb` | Size limit for the results kept of a session (1–1024) |
 
 The queue, the default models and the reply drafts can be changed in **Settings → Runners**.
 

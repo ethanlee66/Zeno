@@ -122,7 +122,7 @@ pub fn get_api(root: &Path, sid: &str) -> Result<Http> {
 pub fn enqueue_api(root: &Path, body: &Value) -> Result<Http> {
     let Some(sid) = session_arg(&body["session_id"]) else { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])) };
     let text = s(&body["text"]).trim().to_string();
-    let ids = match chat_attachments::parse_ids(body).and_then(|ids| chat_attachments::check_counts(0, &ids).map(|()| ids)) {
+    let ids = match chat_attachments::parse_ids(body) {
         Ok(ids) => ids,
         Err(e) => return bad("invalid_attachment", &e),
     };

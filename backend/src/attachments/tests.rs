@@ -301,4 +301,10 @@ fn feishu_markdown_inline_images_sibling_screenshots_and_todo_uploads_work() {
     let meta = store_upload(r, "work", &pid, "a.txt", b"a").unwrap();
     gc(r, now() + Duration::days(10));
     assert!(lookup(r, "work", &meta.source_id, &meta.sha256).is_some() && remove_upload(r, "work", &pid, &meta.sha256).unwrap());
+    // Owner uploads are not capped by MAX_PER_MESSAGE (multi-turn conversations upload freely).
+    for i in 0..=MAX_PER_MESSAGE + 2 {
+        let up = store_upload(r, "work", &tid, &format!("shot-{i}.png"), format!("bytes-{i}").as_bytes()).unwrap();
+        assert!(lookup(r, "work", &up.source_id, &up.sha256).is_some());
+    }
+    assert!(list(r, "work", &format!("upload:{tid}")).items.len() > MAX_PER_MESSAGE);
 }

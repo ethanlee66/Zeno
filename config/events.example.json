@@ -23,8 +23,7 @@
     "allow_auto_detect_gates": true,
     "auto_draft_reply": true,
     "general": {
-      "_comment": "max_input_mb / max_delivery_mb：任务会话的输入材料与交付归档的总大小上限（1–1024）。",
-      "max_input_mb": 100,
+      "_comment": "max_delivery_mb：任务会话交付归档的总大小上限（1–1024）。",
       "max_delivery_mb": 200
     }
   },

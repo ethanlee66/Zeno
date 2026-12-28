@@ -557,12 +557,6 @@ fn session_dir_is_created_on_start_with_inputs_copied_under_the_rules() {
     assert!(p.payload.inputs.len() == 3 && p.payload.inputs[2].name == "notes.txt" && p.payload.inputs[0].size == "客户需求".len() as u64);
     let dir = projects::session_workspace_dir(r, "work", &p.id);
     assert!(!dir.exists(), "no copy before the start");
-    util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"general": {"max_input_mb": 1}}})).unwrap();
-    fs::File::options().write(true).open(&exe).unwrap().set_len(1024 * 1024 + 10).unwrap();
-    let (c400, e400) = start(r, &p.id, json!({"open_app": false}));
-    assert!(c400 == 400 && s(&e400["error"]).contains("总大小"), "{e400}");
-    assert!(!dir.join("inputs").exists() && get_p(r, &p.id).status == "pending_approval");
-    fs::File::options().write(true).open(&exe).unwrap().set_len(10).unwrap();
     let (code, app) = start(r, &p.id, json!({"open_app": false}));
     assert_eq!(code, 200, "{app}");
     assert!(dir.join("deliverables").is_dir() && fs::read_to_string(dir.join("inputs/brief.md")).unwrap() == "客户需求" && dir.join("inputs/notes.txt").is_file());

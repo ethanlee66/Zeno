@@ -22,7 +22,7 @@ import { Badge, Button, Dialog, DialogContent, DialogTitle, Tooltip, useConfirm 
 import { ComposerBox, LightboxImage, QueueBar, ShareBar } from "./AskComposerParts";
 import { InteractiveZenoButton, MessageItem, type MessageCtx } from "./AskMessageRow";
 import {
-  CHAT_ATTACHMENT_MAX_COUNT, CHAT_IMAGE_MAX_COUNT, attachmentCapError, imageAttachments, isReadyAttachment, resendAttachments,
+  imageAttachments, isReadyAttachment, resendAttachments,
 } from "./chatAttachments";
 import { engineSupportsLiveSteer } from "./engineDisplay";
 import { EnginePicker } from "./EnginePicker";
@@ -200,7 +200,7 @@ export function AskZenoWorkspace({
   )), [activeSession]);
   const dock = useQuestionDock({
     question, plans, text: input, clearText: () => setInput(""),
-    hasAttachments: attachments.length > 0, blocked: attachments.some((a) => !isReadyAttachment(a)) || Boolean(attachmentCapError(attachments)),
+    hasAttachments: attachments.length > 0, blocked: attachments.some((a) => !isReadyAttachment(a)),
     sendReply: (text) => {
       const items = takeAttachments();
       setInput("");
@@ -223,8 +223,6 @@ export function AskZenoWorkspace({
   const submitCurrentInput = (alt = false) => {
     const msg = input.trim();
     if (attachments.some((a) => !isReadyAttachment(a)) || (!msg && !attachments.length)) return;
-    const cap = attachmentCapError(attachments);
-    if (cap) { onToast(cap, { tone: "error" }); return; }
     // What is typed under a plan is about the plan, also while Zeno is still writing.
     if ((!streaming || dock.step?.kind === "plan") && dock.submitText()) return;
 
@@ -280,8 +278,6 @@ export function AskZenoWorkspace({
   const submitInNewChat = () => {
     const msg = input.trim();
     if (attachments.some((a) => !isReadyAttachment(a)) || (!msg && !attachments.length)) return;
-    const cap = attachmentCapError(attachments);
-    if (cap) { onToast(cap, { tone: "error" }); return; }
     const items = takeAttachments();
     setInput("");
     nearBottomRef.current = true;
@@ -516,7 +512,7 @@ export function AskZenoWorkspace({
               className="pointer-events-none absolute inset-3 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-amber-400/80 bg-amber-50/88 backdrop-blur-xs"
             >
               <span className="inline-flex items-center gap-2 text-sm font-medium text-accent-ink">
-                <Paperclip className="zeno-float h-4 w-4" />{t.composer.dropHint(CHAT_ATTACHMENT_MAX_COUNT, CHAT_IMAGE_MAX_COUNT)}
+                <Paperclip className="zeno-float h-4 w-4" />{t.composer.dropHint}
               </span>
             </motion.div>
           )}

@@ -5,7 +5,7 @@ import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { MAIN_SESSION_ID, askCtlText } from "./askModelHelpers";
 import {
-  CHAT_IMAGE_MIMES, admitAttachments, attachmentUrl, checkAttachmentFile, isReadyAttachment, joinDraftText,
+  CHAT_IMAGE_MIMES, attachmentUrl, checkAttachmentFile, isReadyAttachment, joinDraftText,
   type ComposerAttachment, type ReadyAttachment,
 } from "./chatAttachments";
 import { ChatImageError, prepareChatImage } from "./chatImages";
@@ -81,11 +81,8 @@ export function useAskAttachments({
       const check = checkAttachmentFile(file);
       if (check.ok) valid.push({ file, kind: check.kind }); else errors.push(check.error);
     }
-    const { accepted, notice } = admitAttachments(attachmentsRef.current, valid.map((v) => v.kind));
     if (errors.length) onToast(errors.length > 1 ? askCtlText().moreErrors(errors[0], errors.length - 1) : errors[0], { tone: "error" });
-    if (notice) onToast(notice);
-    const batch = accepted.map((i) => {
-      const { file, kind } = valid[i];
+    const batch = valid.map(({ file, kind }) => {
       const prepare = kind === "image" && CHAT_IMAGE_MIMES.includes(file.type);
       const item: ComposerAttachment = {
         key: `att-${attachSeqRef.current++}`, kind, name: file.name || (kind === "image" ? tr().ask.attach.image : tr().ask.attach.file), size: file.size,

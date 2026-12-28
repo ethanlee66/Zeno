@@ -15,9 +15,9 @@ const REMOVED_KEYS: &[&str] = &[
     "max_fix_rounds", "budget_minutes", "gate_timeout_secs", "total_gate_timeout_secs", "notify_on_harvest",
 ];
 /// The same for keys of `general`.
-const REMOVED_GENERAL_KEYS: &[&str] = &["enabled", "domains", "exclude_domains", "auto_rework"];
-/// `general` MB caps (range [`config::GENERAL_MB_RANGE`]).
-const GENERAL_MB: &[&str] = &["max_input_mb", "max_delivery_mb"];
+const REMOVED_GENERAL_KEYS: &[&str] = &["enabled", "domains", "exclude_domains", "auto_rework", "max_input_mb"];
+/// The MB cap of `general` (range [`config::GENERAL_MB_RANGE`]).
+const MAX_DELIVERY_MB: &str = "max_delivery_mb";
 /// `queue` (dispatched work, `crate::dispatch::queue`): `max_running` within its range, `paused` boolean.
 fn apply_queue(root: &Path, v: &Value, next: &mut Map<String, Value>) -> std::result::Result<(), Http> {
     let patch = v.as_object().ok_or_else(|| type_err(root, "queue", "object"))?;
@@ -66,7 +66,7 @@ fn reply(root: &Path, doc: &Value) -> Result<Http> {
     let subtree = &doc["coding_loop"];
     let cfg = config::from_value(subtree);
     let mut limits = Map::new();
-    for k in GENERAL_MB { limits.insert(format!("general.{k}"), json!({"min": config::GENERAL_MB_RANGE.0, "max": config::GENERAL_MB_RANGE.1})); }
+    limits.insert(format!("general.{MAX_DELIVERY_MB}"), json!({"min": config::GENERAL_MB_RANGE.0, "max": config::GENERAL_MB_RANGE.1}));
     limits.insert("queue.max_running".into(), json!({"min": crate::dispatch::queue::RUNNING_RANGE.0, "max": crate::dispatch::queue::RUNNING_RANGE.1}));
     let mut config = exposed(&cfg);
     config["queue"] = json!(crate::dispatch::queue::settings_from(subtree));
@@ -97,7 +97,7 @@ fn apply_general(root: &Path, v: &Value, next: &mut Map<String, Value>) -> std::
     let mut g = next.get("general").and_then(Value::as_object).cloned().unwrap_or_default();
     for (gk, gv) in patch {
         let key = format!("general.{gk}");
-        if GENERAL_MB.contains(&gk.as_str()) {
+        if gk == MAX_DELIVERY_MB {
             let (lo, hi) = (config::GENERAL_MB_RANGE.0 as i64, config::GENERAL_MB_RANGE.1 as i64);
             let n = gv.as_i64().filter(|_| gv.is_i64() || gv.is_u64()).ok_or_else(|| type_err(root, &key, "integer"))?;
             if n < lo || n > hi { return Err(range_err(root, &key, lo, hi)); }
@@ -270,18 +270,18 @@ mod tests {
             cl
         };
         let mut file = old();
-        file["general"]["max_input_mb"] = json!(50);
+        file["general"]["max_delivery_mb"] = json!(50);
         util::write_json(&r.join("config/events.json"), &json!({"coding_loop": file})).unwrap();
         let v = get(&r);
         for k in REMOVED_KEYS { assert!(v["config"].get(k).is_none() && v["limits"].get(k).is_none(), "{k}: {v}"); }
-        assert_eq!(v["config"]["general"], json!({"max_input_mb": 50, "max_delivery_mb": 200}));
+        assert_eq!(v["config"]["general"], json!({"max_delivery_mb": 50}));
         // An older console still saves; a save that names none of them drops them too.
         for patch in [Value::Object(old()), json!({"auto_draft_reply": true})] {
             util::write_json(&r.join("config/events.json"), &json!({"coding_loop": file})).unwrap();
             let (code, saved) = post(&r, patch.clone(), v["version"].as_str().unwrap());
             assert_eq!(code, 200, "{patch}: {saved}");
             let cl = util::read_json(&r.join("config/events.json"))["coding_loop"].clone();
-            assert!(REMOVED_KEYS.iter().all(|k| cl.get(k).is_none()) && cl["general"] == json!({"max_input_mb": 50}), "{patch}: {cl}");
+            assert!(REMOVED_KEYS.iter().all(|k| cl.get(k).is_none()) && cl["general"] == json!({"max_delivery_mb": 50}), "{patch}: {cl}");
         }
     }
 
@@ -312,16 +312,16 @@ mod tests {
     #[test]
     fn general_section_is_exposed_validated_and_merged() {
         let (_tmp, r) = env();
-        util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"auto_draft_reply": false, "general": {"_comment": "keep", "max_input_mb": 50}}})).unwrap();
+        util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"auto_draft_reply": false, "general": {"_comment": "keep", "max_delivery_mb": 50}}})).unwrap();
         let v = get(&r);
         let g = &v["config"]["general"];
-        assert_eq!((&g["max_input_mb"], &g["max_delivery_mb"]), (&json!(50), &json!(200)));
+        assert_eq!(g["max_delivery_mb"], 50);
         assert_eq!(v["limits"]["general.max_delivery_mb"], json!({"min": 1, "max": 1024}));
         let before = util::read_text(&r.join("config/events.json")).unwrap();
         let ver = v["version"].as_str().unwrap().to_string();
         for (patch, code) in [
-            (json!({"general": {"max_input_mb": 0}}), "coding_loop_range"),
-            (json!({"general": {"max_delivery_mb": 2048}}), "coding_loop_range"), (json!({"general": {"max_input_mb": 1.5}}), "coding_loop_type"),
+            (json!({"general": {"max_delivery_mb": 0}}), "coding_loop_range"),
+            (json!({"general": {"max_delivery_mb": 2048}}), "coding_loop_range"), (json!({"general": {"max_delivery_mb": 1.5}}), "coding_loop_type"),
             (json!({"general": {"repos": []}}), "coding_loop_unknown_key"), (json!({"general": true}), "coding_loop_type"),
         ] {
             let (status, body) = post(&r, patch.clone(), &ver);
@@ -331,7 +331,7 @@ mod tests {
         let (code, saved) = post(&r, json!({"general": {"max_delivery_mb": 300}}), &ver);
         assert_eq!(code, 200, "{saved}");
         let g = &saved["config"]["general"];
-        assert_eq!((&g["max_input_mb"], &g["max_delivery_mb"]), (&json!(50), &json!(300)));
+        assert_eq!(g["max_delivery_mb"], 300);
         let cl = util::read_json(&r.join("config/events.json"))["coding_loop"].clone();
         assert_eq!((&cl["general"]["_comment"], &cl["auto_draft_reply"]), (&json!("keep"), &json!(false)), "unexposed general keys and siblings survive");
         assert_ne!(saved["version"].as_str().unwrap(), ver, "the version covers the general subtree");

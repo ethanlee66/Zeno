@@ -214,7 +214,6 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     let bad_attachment = |e: String| TurnError::coded("invalid_attachment", e);
     let incoming = chat_attachments::parse_request(body).map_err(bad_attachment)?;
     let attachment_ids = chat_attachments::parse_ids(body).map_err(bad_attachment)?;
-    chat_attachments::check_counts(incoming.len(), &attachment_ids).map_err(bad_attachment)?;
     let (slash_persona, user_msg) = crate::personas::parse_message_override(root, &raw_msg);
     if (raw_msg.is_empty() || user_msg.is_empty()) && incoming.is_empty() && attachment_ids.is_empty() { return Err(TurnError::coded("empty_message", "message 不能为空")); }
 

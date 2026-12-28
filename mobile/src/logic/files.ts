@@ -14,8 +14,6 @@ export interface Attachment {
 }
 
 /** The limits of `backend/src/chat_attachments.rs`. */
-export const MAX_FILES = 6;
-export const MAX_IMAGES = 4;
 const IMAGE_BYTES = 5 * 1024 * 1024;
 const FILE_BYTES = 20 * 1024 * 1024;
 const IMAGE_ENDS = ["png", "jpg", "jpeg", "webp", "gif"];
@@ -64,8 +62,6 @@ export interface Picked {
   size: number | null;
 }
 export type Refusal =
-  | "tooMany"
-  | "tooManyImages"
   | "unsupported"
   | "oldOffice"
   | "empty"
@@ -91,11 +87,6 @@ export function checkFile(file: Picked): Check {
   if (!FILE_ENDS.has(end)) return { refused: "unsupported" };
   if (file.size !== null && file.size > FILE_BYTES) return { refused: "fileTooBig" };
   return { kind: "file", shrink: false };
-}
-
-function overLimit(kinds: { kind: FileKind }[]): Refusal | null {
-  if (kinds.length > MAX_FILES) return "tooMany";
-  return kinds.filter((k) => k.kind === "image").length > MAX_IMAGES ? "tooManyImages" : null;
 }
 
 /** A file in the input. */
@@ -153,9 +144,8 @@ export class Tray {
     const added: TrayItem[] = [];
     for (const file of files) {
       const check = checkFile(file);
-      const why = "refused" in check ? check.refused : overLimit([...items, check]);
-      if ("refused" in check || why) {
-        refused ??= why && { why, name: file.name };
+      if ("refused" in check) {
+        refused ??= { why: check.refused, name: file.name };
         continue;
       }
       const item = this.item({ name: file.name, kind: check.kind, size: file.size, uri: file.uri });
@@ -174,8 +164,7 @@ export class Tray {
       .filter((f) => f.id && !has.has(f.id))
       .map((stored) => ({ ...this.item({ ...stored, uri: null }), state: "ready" as const, stored }));
     const all = [...items, ...this.state.items];
-    const why = overLimit(all);
-    this.set({ items: all, refused: why && { why, name: "" } });
+    this.set({ items: all, refused: null });
   }
 
   remove(key: string): void {
@@ -189,7 +178,7 @@ export class Tray {
   }
 
   get canSend(): boolean {
-    return this.state.items.every((i) => i.state === "ready") && !overLimit(this.state.items);
+    return this.state.items.every((i) => i.state === "ready");
   }
 
   /** Hands over what goes out with the message. */
