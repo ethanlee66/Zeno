@@ -158,6 +158,7 @@ function TalkBar({
       blocked={blocked}
       model={
         <ModelPicker
+          answers="tasks"
           current={session.goesOn ? (card.engine ?? undefined) : null}
           picked={state.picked}
           onPick={session.pickModel}

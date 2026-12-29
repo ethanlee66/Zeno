@@ -6,7 +6,7 @@ import { lowerAgyEffort } from "./engineDisplay";
 
 const FAST_RUNNER_ID = "fast";
 const AGY_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max|none)$/i;
-const isExternal = (runnerId: string) => runnerId.startsWith("external:");
+export const isExternal = (runnerId: string) => runnerId.startsWith("external:");
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 /** Old agy ids carried the effort (`gemini-4-neon-medium`): model family + the explicit effort, else the suffix. */

@@ -268,7 +268,7 @@ fn choices_are_checked_against_their_own_runner() {
     for p in [pref("local_cli", "codex", "", ""), pref("local_cli", "custom", "", ""), pref("local_cli", "external:nope", "", ""), pref("fast_brain", "", "", ""), pref("warp", "claude", "", "")] {
         assert!(validate_pref(r, &cfg, &p).unwrap_err().contains("当前不可用于对话"), "{p:?}");
     }
-    assert_eq!(default_pref(r, &cfg, task_models::resolve(r, SESSION_DIR, None).0), Some(pref("local_cli", "claude", "", "medium")));
+    assert_eq!(default_pref(r, &cfg, || task_models::resolve(r, SESSION_DIR, None).0), Some(pref("local_cli", "claude", "", "medium")));
     assert!(!probed.exists());
 }
 
@@ -303,13 +303,75 @@ fn codex_efforts_the_catalog_offers_are_accepted() {
 }
 
 #[test]
-fn default_is_what_a_new_general_todo_session_gets() {
+fn an_external_runner_does_the_work_and_does_not_answer() {
     use crate::testkit::{fake_runner_models, hide_builtin_clis, set_runner_models};
     let root = two_domain_root();
     let r = root.path();
     hide_builtin_clis(r);
     fake_runner_models(r);
+    let (fake, log) = write_logging_stub(r, "好的");
+    let claude = |more: Value| {
+        let mut b = json!({"mode": "local_cli", "provider": "claude", "model": "haiku", "binary": fake});
+        b.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        write_brain(r, b);
+    };
+    claude(json!({}));
+    let card = || proposals::create_session_proposal(r, proposals::CreateSessionProposalInput {
+        domain: "personal".into(), title: "调研供应商".into(), prompt: "比较两家".into(), workspace_kind: Some(SESSION_DIR.into()), ..Default::default()
+    }).unwrap().payload;
+    let shown = |v: &Value| serde_json::from_value::<EnginePref>(v.clone()).unwrap();
+    let default = || {
+        let shown = shown(&engines(r).unwrap().1["default"]);
+        let (_, cfg) = brain::load(r, &json!({})).unwrap();
+        assert_eq!(default_pref(r, &cfg, || task_models::resolve(r, SESSION_DIR, None).0).as_ref(), Some(&shown), "the picker shows what a turn uses");
+        shown
+    };
+    let task = || shown(&engines(r).unwrap().1["tasks"]["default"]);
+
+    set_runner_models(r, "external:mock", json!({"code": {"provider": "claudeAgent", "model": "claude-opus-5-5"}, "general": {"provider": "claudeAgent", "model": "claude-sonnet-5-5", "options": {"effort": "high"}}}));
+    assert_eq!(default(), pref("local_cli", "claude", "haiku", "medium"), "the CLI of brain.json while it has no default of its own");
+    let (d, c) = (task(), card());
+    assert_eq!((d.provider.as_str(), Some(d.instance), Some(d.model), Some(&d.effort)), ("external:mock", c.provider, c.model, c.model_options.get("effort")), "a session goes to the plugin");
+    set_runner_models(r, "external:mock", json!({"default": {"provider": "antigravity", "model": "gemini-4-neon"}, "general": "runner_default"}));
+    assert_eq!((task().model.as_str(), card().model), ("gemini-4-neon", None), "the runner's own default, by name");
+    set_runner_models(r, "claude", json!({"code": {"provider": "claude", "model": "haiku"}, "general": {"provider": "claude", "model": "opus", "options": {"effort": "high"}}}));
+    assert_eq!(default(), pref("local_cli", "claude", "opus", "high"), "its own default for non-code tasks");
+
+    // A turn is answered by it, with the tool to hand work out; nothing starts in the plugin.
+    let (code, res) = ask_sync(r, &json!({"domain": "personal", "message": "直接做", "stream": false})).unwrap();
+    let sent = fs::read_to_string(&log).unwrap();
+    assert!(code == 200 && sent.lines().any(|l| l == "opus"), "{res}");
+    assert!(!sent.contains(prompts::text(Locale::ZhCn, "chat.dispatch.external")));
+    assert!(!r.join("runner-start.jsonl").exists());
+
+    // In the list for chats a program of Zeno's own hides the same one of the plugin; sessions keep the plugin's.
+    let mut rt = util::read_json(&r.join("config/runtime.json"));
+    rt["task_runner"]["runners"]["claude"]["binary"] = json!(fake);
+    util::write_json(&r.join("config/runtime.json"), &rt).unwrap();
+    let doc = engines(r).unwrap().1;
+    let who = |list: &Value| list.as_array().unwrap().iter().map(|p| format!("{}/{}", s(&p["runner_id"]), s(&p["id"]))).collect::<Vec<_>>();
+    assert_eq!(who(&doc["catalog"]["all_providers"]), ["claude/claude", "external:mock/antigravity"]);
+    assert_eq!(who(&doc["tasks"]["all_providers"]), ["external:mock/antigravity", "external:mock/claudeAgent"]);
+
+    claude(json!({"fast_brain": {"enabled": true, "provider": "ollama", "model": "fast-1"}}));
+    assert_eq!(default().engine, "fast_brain");
+    // Nothing else can chat: then the plugin does.
+    hide_builtin_clis(r);
+    write_brain(r, json!({"mode": "disabled"}));
+    assert_eq!((default().provider.as_str(), default().model.as_str()), ("external:mock", ""));
+}
+
+#[test]
+fn default_is_what_a_new_general_todo_session_gets() {
+    use crate::testkit::{hide_builtin_clis, set_runner_models};
+    let root = two_domain_root();
+    let r = root.path();
+    hide_builtin_clis(r);
     let (fake, _) = write_logging_stub(r, "ok");
+    let mut rt = util::read_json(&r.join("config/runtime.json"));
+    rt["task_runner"]["active"] = json!("claude");
+    rt["task_runner"]["runners"]["claude"]["binary"] = json!(fake);
+    util::write_json(&r.join("config/runtime.json"), &rt).unwrap();
     write_brain(r, json!({"mode": "local_cli", "provider": "claude", "binary": fake, "fast_brain": {"enabled": true, "provider": "ollama", "model": "fast-1"}}));
     let card = || proposals::create_session_proposal(r, proposals::CreateSessionProposalInput {
         domain: "personal".into(), title: "调研供应商".into(), prompt: "比较两家".into(), workspace_kind: Some(SESSION_DIR.into()), ..Default::default()
@@ -317,19 +379,19 @@ fn default_is_what_a_new_general_todo_session_gets() {
     let default = || {
         let shown: EnginePref = serde_json::from_value(engines(r).unwrap().1["default"].clone()).unwrap();
         let (_, cfg) = brain::load(r, &json!({})).unwrap();
-        assert_eq!(default_pref(r, &cfg, task_models::resolve(r, SESSION_DIR, None).0).as_ref(), Some(&shown), "the picker shows what a turn uses");
+        assert_eq!(default_pref(r, &cfg, || task_models::resolve(r, SESSION_DIR, None).0).as_ref(), Some(&shown), "the picker shows what a turn uses");
         shown
     };
     assert_eq!(default().engine, "fast_brain", "nothing configured");
-    set_runner_models(r, "external:mock", json!({"code": {"provider": "claudeAgent", "model": "claude-opus-5-5"}, "general": {"provider": "claudeAgent", "model": "claude-sonnet-5-5", "options": {"effort": "high"}}}));
+    set_runner_models(r, "claude", json!({"code": {"provider": "claude", "model": "haiku"}, "general": {"provider": "claude", "model": "opus", "options": {"effort": "high"}}}));
     let (d, c) = (default(), card());
-    assert_eq!((d.engine.as_str(), d.provider.as_str()), ("local_cli", "external:mock"));
-    assert_eq!((Some(d.instance), Some(d.model), Some(&d.effort)), (c.provider, c.model, c.model_options.get("effort")));
-    set_runner_models(r, "external:mock", json!({"default": {"provider": "antigravity", "model": "gemini-4-neon"}}));
-    let (d, c) = (default(), card());
-    assert_eq!((Some(d.instance), Some(d.model)), (c.provider, c.model), "the global row applies to both");
-    set_runner_models(r, "external:mock", json!({"default": {"provider": "antigravity", "model": "gemini-4-neon"}, "general": "runner_default"}));
-    assert_eq!((default(), card().model), (pref("local_cli", "external:mock", "", ""), None));
+    assert_eq!((d.engine.as_str(), d.provider.as_str()), ("local_cli", "claude"));
+    assert_eq!((Some(d.model), Some(&d.effort)), (c.model, c.model_options.get("effort")));
+    assert!(engines(r).unwrap().1.get("tasks").is_none(), "one default for both");
+    set_runner_models(r, "claude", json!({"default": {"provider": "claude", "model": "opus"}}));
+    assert_eq!(Some(default().model), card().model, "the global row applies to both");
+    set_runner_models(r, "claude", json!({"default": {"provider": "claude", "model": "opus"}, "general": "runner_default"}));
+    assert_eq!((default(), card().model), (pref("local_cli", "claude", "", ""), None));
     // The active runner cannot chat: the previous chain.
     crate::testkit::set_missing_runner(r);
     set_runner_models(r, "external:missing", json!({"general": "runner_default"}));

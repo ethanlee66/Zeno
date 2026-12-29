@@ -440,7 +440,7 @@ export function ModelsSection({ runnerModels, loadError, draft, saved, suggestio
                 <div key={k} className="grid grid-cols-1 items-center gap-2 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-stone-900">{t.modelsRows[k]}</div>
-                    <p className="text-xs text-stone-400">{t.modelsRowHelp[k]}</p>
+                    <p className="text-xs text-stone-400">{t.modelsRowHelp[k === "general" && rm.runner_id?.startsWith("external:") ? "generalPlugin" : k]}</p>
                   </div>
                   <div className="min-w-0 space-y-1">
                     <RunnerModelPicker

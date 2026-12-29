@@ -52,7 +52,11 @@ If Zeno cannot hand out a piece it says why, for example: new work is paused, th
 
 ## Models
 
-Ask Zeno and Todo sessions share one model picker and one default: **Settings → Runners → default models → Non-code tasks** (code tasks have their own row). New threads, child threads and to-do sessions start from the default; picking a model affects only that session, and **Follow default** switches it back. Background triage uses the model in Settings → AI engine instead. Codex models are the ones `codex app-server` reports, each with its own effort levels.
+Ask Zeno and Todo sessions share one model picker and one default: **Settings → Runners → default models → Non-code tasks** (code tasks have their own row). New threads, child threads and to-do sessions start from the default; picking a model affects only that session, and **Follow default** switches it back. Background triage uses the model in Settings → AI engine instead.
+
+**With a runner plugin such as T3 Code as the default runner**, the plugin does the work and Zeno keeps answering itself: a plugin has none of Zeno's tools, so it could not hand out work, record to-dos or save drafts. Ask Zeno then uses Fast Brain when it is on, otherwise the CLI from Settings → AI engine with the default model you gave that CLI for non-code tasks. What Zeno hands out runs in the plugin and shows as child threads as usual. You can still pick a plugin's model for one thread; the picker marks it **cannot hand out work**.
+
+Codex models are the ones `codex app-server` reports, each with its own effort levels.
 
 ## Chat permission modes & engines (`config/brain.json` → `chat_permission_mode`)
 

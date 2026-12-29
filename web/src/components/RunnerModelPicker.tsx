@@ -85,6 +85,8 @@ export interface RunnerModelPickerProps {
   /** Only choices the chat backend accepts: no custom model ids, no effort on agy without a model. */
   listedOnly?: boolean;
   onOpen?: () => void;
+  /** A short note on a provider, below its tab. */
+  providerNote?: (p: RunnerProviderOption) => string | null;
   /** Inline trigger extras: a trailing icon and a last tooltip part. */
   triggerExtra?: ReactNode; tooltipExtra?: string | null;
   footerExtra?: (close: () => void) => ReactNode;
@@ -92,7 +94,7 @@ export interface RunnerModelPickerProps {
 
 export function RunnerModelPicker({
   runnerModels, value, onChange, disabled, inherit, variant = "field", defaultSelection, listedOnly = false,
-  onOpen, triggerExtra, tooltipExtra, footerExtra,
+  onOpen, providerNote, triggerExtra, tooltipExtra, footerExtra,
 }: RunnerModelPickerProps) {
   const t = useT();
   const tp = t.verify.picker;
@@ -365,6 +367,11 @@ export function RunnerModelPicker({
             </PopoverTrigger>
           )
         }
+        renderTabHeader={(id) => {
+          const p = providerByTab.get(id);
+          const note = p && providerNote?.(p);
+          return note ? <p className="shrink-0 px-[18px] pt-0.5 pb-1 text-xs text-stone-500">{note}</p> : null;
+        }}
         renderListFooter={(id) => {
           const p = providerByTab.get(id);
           if (!p || listedOnly) return null;
