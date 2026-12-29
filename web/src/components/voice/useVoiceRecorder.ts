@@ -34,6 +34,9 @@ function takeOver(next: Dictation): void {
   latest = next;
 }
 
+/** Ends a recording under way; its text still goes in its message box. */
+export const stopRecording = (): void => latest?.stop();
+
 /** Connects the dictation to this browser's microphone, the server and the toasts. */
 export function useVoiceRecorder({ onTranscribed, onToast }: {
   onTranscribed: (text: string) => void;

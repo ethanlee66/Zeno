@@ -129,6 +129,7 @@ function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, on
     entityKey, onChanged, onToast,
   });
   const share = useSessionShare({ proposals: session.sessionProposals, resetKey: entityKey, onToast });
+  const sharing = share.selection.selected !== null;
   const { dock, controller, placeholder } = usePlanDock({ session, plan, onAnswered: onChanged, onToast });
   const changes = useCodeChanges({ scope: todoId ? { domain, todoId } : { domain, proposalId: proposalId ?? "" }, title, session, onToast });
   const { scrollRef, contentRef, onScroll } = useStickToBottom();
@@ -159,11 +160,11 @@ function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, on
         </div>
       </div>
       {reclaimed && <p className="shrink-0 border-t border-line px-4 py-3 text-center text-xs text-ink-3">{t.viewOnly}</p>}
-      {share.selection.selected !== null ? (
-        <div className="shrink-0 px-4 pt-2 pb-4 sm:px-6"><div className={cn("mx-auto", WIDTH)}><ShareBar selection={share.selection} /></div></div>
-      ) : (todoId || session.hasBoundSession) && (
-        <div className="shrink-0">
-          {dock.step && <div className="px-6 sm:px-8"><div className={cn("mx-auto", WIDTH)}><QuestionPanel dock={dock} /></div></div>}
+      {sharing && <div className="shrink-0 px-4 pt-2 pb-4 sm:px-6"><div className={cn("mx-auto", WIDTH)}><ShareBar selection={share.selection} /></div></div>}
+      {(todoId || session.hasBoundSession) && (
+        // Only hidden: the message box holds a recording that is still being transcribed.
+        <div className={sharing ? "hidden" : "shrink-0"}>
+          {!sharing && dock.step && <div className="px-6 sm:px-8"><div className={cn("mx-auto", WIDTH)}><QuestionPanel dock={dock} /></div></div>}
           <SessionComposer domain={domain} controller={controller} placeholder={placeholder} onToast={onToast} />
         </div>
       )}

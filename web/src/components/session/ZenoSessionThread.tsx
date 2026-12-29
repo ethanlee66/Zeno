@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { openSessionExternal } from "../../api";
 import { useT } from "../../i18n";
 import { bareToolName } from "../../legacy";
@@ -366,7 +366,7 @@ function SessionSegmentStream({
   const cut = cutRef.current?.snapshot === stream.snapshot && cutRef.current?.cut.proposalId === proposal.id ? cutRef.current.cut.turn : Infinity;
   const edited = editedTurn?.proposalId === proposal.id ? editedTurn.turn : Infinity;
 
-  const shown = turns.filter((turn) => turn.turn < cut).map((turn) => {
+  const shown = useMemo(() => turns.filter((turn) => turn.turn < cut).map((turn) => {
     const isLatestTurn = turn === turns[turns.length - 1];
     return {
       turn, isLatestTurn,
@@ -374,8 +374,13 @@ function SessionSegmentStream({
       turnRunning: isLatestTurn && isActive,
       activeError: turn.turnError || (isLatestTurn && isFailed ? errorText || tw.turnFailed : undefined),
     };
-  });
-  share.sources.set(proposal.id, () => shown.flatMap((s) => shareMessagesOf(s.turnId, s.turn, { running: s.turnRunning, error: s.activeError })));
+  }), [cut, errorText, isActive, isFailed, proposal.id, turns, tw.turnFailed]);
+
+  const { offer, withdraw } = share;
+  useLayoutEffect(() => {
+    offer(proposal.id, () => shown.flatMap((s) => shareMessagesOf(s.turnId, s.turn, { running: s.turnRunning, error: s.activeError })));
+  }, [offer, proposal.id, shown]);
+  useLayoutEffect(() => () => withdraw(proposal.id), [proposal.id, withdraw]);
 
   const { title: sessionTitle } = proposal.payload;
   const saveNote = useCallback((body: string, userText: string) => onSaveNote({

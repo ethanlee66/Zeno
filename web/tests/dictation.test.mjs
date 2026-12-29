@@ -395,7 +395,7 @@ async function offered(t, stt, over = {}) {
   let html = "";
   try {
     html = renderToString(createElement(TooltipProvider, null, createElement(SessionDictation, { setText() {}, onFocusInput() {}, onToast() {} })));
-    bindDictationKeys({}, { phase: () => "idle", start: () => { starts += 1; }, stop() {}, cancel() {} });
+    bindDictationKeys({ getClientRects: () => [{}] }, { phase: () => "idle", start: () => { starts += 1; }, stop() {}, cancel() {} });
     listeners.keydown({ code: "KeyD", key: "d", metaKey: true, ctrlKey: false, shiftKey: true, altKey: false, keyCode: 68, repeat: false, preventDefault: () => { used += 1; }, stopImmediatePropagation() {} });
   } finally {
     for (const [name, d] of originals) { if (d) Object.defineProperty(globalThis, name, d); else delete globalThis[name]; }

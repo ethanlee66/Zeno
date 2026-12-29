@@ -575,20 +575,18 @@ export function TodoWorkbenchPane({
             </motion.div>
           )}
         </AnimatePresence>
-        {sharing ? (
-          <div className="px-6 pt-2 pb-4 sm:px-8"><div className="mx-auto max-w-[680px]"><ShareBar selection={share.selection} /></div></div>
-        ) : (
-          <>
-            {dock.step && <div className="px-6 sm:px-8"><div className="mx-auto max-w-[680px]"><QuestionPanel dock={dock} /></div></div>}
-            <SessionComposer
-              ref={composerRef}
-              domain={domain}
-              controller={controller}
-              placeholder={placeholder}
-              onToast={onToast}
-            />
-          </>
-        )}
+        {sharing && <div className="px-6 pt-2 pb-4 sm:px-8"><div className="mx-auto max-w-[680px]"><ShareBar selection={share.selection} /></div></div>}
+        {!sharing && dock.step && <div className="px-6 sm:px-8"><div className="mx-auto max-w-[680px]"><QuestionPanel dock={dock} /></div></div>}
+        {/* Only hidden: it holds a recording that is still being transcribed. */}
+        <div className={sharing ? "hidden" : undefined}>
+          <SessionComposer
+            ref={composerRef}
+            domain={domain}
+            controller={controller}
+            placeholder={placeholder}
+            onToast={onToast}
+          />
+        </div>
       </div>
     </>
   );

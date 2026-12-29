@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { errMsg } from "../../utils/common";
 import { useWindowKeydown } from "../../utils/shortcuts";
 import type { ToastFn } from "../../utils/useTodoActions";
+import { stopRecording } from "../voice/useVoiceRecorder";
 import type { AskMessage } from "./askModelHelpers";
 import { copyImage, downloadImage, isShareable, renderShareImage, ShareTooLongError, type ShareCanvasProps } from "./ShareImage";
 
@@ -42,22 +43,34 @@ export function useShareSelection({ messages, resetKey, domainShort, replies, on
   const [selected, setSelected] = useState<ReadonlySet<string> | null>(null);
   const [exporting, setExporting] = useState<ShareSelection["exporting"]>(null);
 
-  useEffect(() => { setSelected(null); }, [resetKey]);
+  /** The export under way; one that is no longer current leaves the selection alone. */
+  const jobRef = useRef<object | null>(null);
+  const cancel = useCallback(() => {
+    jobRef.current = null;
+    setSelected(null);
+    setExporting(null);
+  }, []);
+
+  useEffect(cancel, [cancel, resetKey]);
 
   // Before anyone else: Esc would also close the page around the conversation.
   useWindowKeydown((e) => {
     if (!selected || e.key !== "Escape" || e.isComposing) return;
     e.preventDefault();
     e.stopPropagation();
-    if (!exporting) setSelected(null);
+    if (!exporting) cancel();
   }, true);
 
   const shareable = useMemo(() => messages.filter(isShareable), [messages]);
   const picked = useMemo(() => (selected ? shareable.filter((m) => selected.has(m.id)) : []), [shareable, selected]);
   const allSelected = shareable.length > 0 && picked.length === shareable.length;
 
-  const start = useCallback((ids: string[]) => { if (ids.length) setSelected(new Set(ids)); }, []);
-  const cancel = useCallback(() => setSelected(null), []);
+  const start = useCallback((ids: string[]) => {
+    if (!ids.length) return;
+    // The message box is out of sight now: what was said so far still goes in it.
+    stopRecording();
+    setSelected(new Set(ids));
+  }, []);
   const toggle = useCallback((id: string) => {
     setSelected((prev) => {
       if (!prev) return prev;
@@ -69,6 +82,8 @@ export function useShareSelection({ messages, resetKey, domainShort, replies, on
 
   const run = (kind: "copy" | "download") => {
     if (exporting || !picked.length) return;
+    const job = {};
+    jobRef.current = job;
     setExporting(kind);
     const blob = renderShareImage(picked, domainShort, replies);
     const done = kind === "copy" ? copyImage(blob) : blob.then((b) => { downloadImage(b); return "downloaded" as const; });
@@ -77,10 +92,12 @@ export function useShareSelection({ messages, resetKey, domainShort, replies, on
         if (kind === "download") onToast?.(t.downloaded);
         else if (result === "copied") onToast?.(t.copiedImage);
         else onToast?.(t.clipboardFallback);
-        setSelected(null);
+        if (jobRef.current === job) cancel();
       })
-      .catch((err) => onToast?.(err instanceof ShareTooLongError ? err.message : errMsg(err, t.failed), { tone: "error" }))
-      .finally(() => setExporting(null));
+      .catch((err) => {
+        onToast?.(err instanceof ShareTooLongError ? err.message : errMsg(err, t.failed), { tone: "error" });
+        if (jobRef.current === job) setExporting(null);
+      });
   };
 
   return {

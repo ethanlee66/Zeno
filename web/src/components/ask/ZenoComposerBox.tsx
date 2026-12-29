@@ -70,8 +70,15 @@ export function ZenoComposerBox({
   useEffect(() => {
     const el = taRef.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    const fit = () => {
+      if (!el.clientWidth) return; // Hidden: it is measured once it shows again.
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [value, taRef]);
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {

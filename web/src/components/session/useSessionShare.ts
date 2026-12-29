@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ActionProposal } from "../../types";
 import type { ToastFn } from "../../utils/useTodoActions";
 import type { AskMessage } from "../ask/askModelHelpers";
@@ -16,28 +16,45 @@ export interface ShareRows {
 export interface SessionShare {
   selection: ShareSelection;
   rows: ShareRows;
-  /** Reads the messages of each session of the thread, by proposal id; filled in by the thread. */
-  sources: Map<string, () => AskMessage[]>;
+  /** Each session of the thread says how to read its messages, after every change of them. */
+  offer: (proposalId: string, read: () => AskMessage[]) => void;
+  withdraw: (proposalId: string) => void;
 }
 
 const NO_MESSAGES: AskMessage[] = [];
 const NO_DOMAIN = () => undefined;
 
-/** Shares messages of an agent session as an image. The messages are read once, when the selection starts, so a running turn does not disturb it. */
+const isSame = (a: AskMessage, b: AskMessage | undefined) => a.id === b?.id && a.content === b.content && a.errorText === b.errorText;
+
+/** Shares messages of an agent session as an image. While messages are picked they follow the thread, so the image shows what is on screen. */
 export function useSessionShare({ proposals, resetKey, onToast }: { proposals: ActionProposal[]; resetKey: string; onToast?: ToastFn }): SessionShare {
-  const sources = useMemo<SessionShare["sources"]>(() => new Map(), [resetKey]);
   const [messages, setMessages] = useState(NO_MESSAGES);
   const selection = useShareSelection({ messages, resetKey, domainShort: NO_DOMAIN, onToast });
+  const { selected, toggle, start: select, cancel } = selection;
 
-  const latest = useRef({ proposals, sources });
-  latest.current = { proposals, sources };
-  const { selected, toggle, start: select } = selection;
+  const sources = useRef(new Map<string, () => AskMessage[]>());
+  const latest = useRef({ proposals, messages, selected });
+  useLayoutEffect(() => { latest.current = { proposals, messages, selected }; });
+  const readAll = useCallback(() => latest.current.proposals.flatMap((p) => sources.current.get(p.id)?.() ?? []), []);
+
   const start = useCallback((id: string) => {
-    const all = latest.current.proposals.flatMap((p) => latest.current.sources.get(p.id)?.() ?? []);
+    const all = readAll();
     setMessages(all);
     select(withQuestion(all, id, (m) => m.role !== "assistant"));
-  }, [select]);
+  }, [readAll, select]);
+
+  const offer = useCallback<SessionShare["offer"]>((proposalId, read) => {
+    sources.current.set(proposalId, read);
+    const { messages: shown, selected: picked } = latest.current;
+    if (!picked) return;
+    const now = readAll();
+    const ids = new Set(now.map((m) => m.id));
+    // A picked message was taken back, e.g. its turn is being replaced from the phone.
+    if ([...picked].some((id) => !ids.has(id))) cancel();
+    else if (now.length !== shown.length || !now.every((m, i) => isSame(m, shown[i]))) setMessages(now);
+  }, [cancel, readAll]);
+  const withdraw = useCallback((proposalId: string) => { sources.current.delete(proposalId); }, []);
 
   const rows = useMemo<ShareRows>(() => ({ selected, offered: new Set(messages.map((m) => m.id)), start, toggle }), [messages, selected, start, toggle]);
-  return { selection, rows, sources };
+  return { selection, rows, offer, withdraw };
 }

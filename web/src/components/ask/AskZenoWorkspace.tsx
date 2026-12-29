@@ -595,14 +595,10 @@ export function AskZenoWorkspace({
                 )}
               </AnimatePresence>
               <div className={`mx-auto ${threadMaxW}`}>
-                {selecting ? (
-                  <ShareBar selection={share} />
-                ) : (
-                  <div>
-                    {!openTopic && <QuestionPanel dock={dock} />}
-                    <ComposerBox variant="thread" {...composerShared} />
-                  </div>
-                )}
+                {selecting && <ShareBar selection={share} />}
+                {!selecting && !openTopic && <QuestionPanel dock={dock} />}
+                {/* Only hidden: it holds a recording that is still being transcribed. */}
+                <div className={selecting ? "hidden" : undefined}><ComposerBox variant="thread" {...composerShared} /></div>
               </div>
             </div>
           </>
