@@ -350,14 +350,19 @@ mod locale_tests {
         let mut api = Api::new(root.path());
         api.put("/api/settings/locale", &json!({"locale": "en"})).unwrap();
         assert_eq!(api.get("/api/settings/appearance", &[]).unwrap(), (200, json!({"ok": true, "accent": null})));
-        assert_eq!(api.put("/api/settings/appearance", &json!({"accent": "cobalt"})).unwrap(), (200, json!({"ok": true, "accent": "cobalt"})));
-        assert_eq!(api.get("/api/settings/appearance", &[]).unwrap().1["accent"], "cobalt");
-        for bad in [json!({"accent": "pink"}), json!({"accent": 1}), json!({})] {
+        assert_eq!(api.put("/api/settings/appearance", &json!({"accent": "#2563eb"})).unwrap(), (200, json!({"ok": true, "accent": "#2563eb"})));
+        assert_eq!(api.get("/api/settings/appearance", &[]).unwrap().1["accent"], "#2563eb");
+        for bad in [json!({"accent": "cobalt"}), json!({"accent": "#FFF"}), json!({"accent": "#12345g"}), json!({"accent": "#EF4023"}), json!({"accent": 1}), json!({})] {
             let (st, v) = api.put("/api/settings/appearance", &bad).unwrap();
             assert_eq!((st, s(&v["code"]).as_str()), (400, "invalid_accent"), "{bad}");
         }
-        let doc = util::read_json(&root.path().join("config/runtime.json"));
-        assert_eq!((&doc["accent"], &doc["locale"]), (&json!("cobalt"), &json!("en")));
+        let file = root.path().join("config/runtime.json");
+        let mut doc = util::read_json(&file);
+        assert_eq!((&doc["accent"], &doc["locale"]), (&json!("#2563eb"), &json!("en")));
+        // Older versions saved a name.
+        doc["accent"] = json!("cobalt");
+        util::write_json(&file, &doc).unwrap();
+        assert_eq!(api.get("/api/settings/appearance", &[]).unwrap().1["accent"], json!(null));
     }
 
     #[test]

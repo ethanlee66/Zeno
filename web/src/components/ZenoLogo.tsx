@@ -145,7 +145,7 @@ export function ZenoLogo({
     };
   }, [moves, trackCursor, sleepy]);
 
-  const halo = style.tile === "accent" ? undefined : { "--logo-halo": `${style.tile}40` } as CSSProperties;
+  const halo = { "--logo-halo": `${style.tile}40` } as CSSProperties;
   return (
     <svg
       ref={svgRef} style={halo} width={size} height={size} viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"

@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import { useColorScheme } from "react-native";
-import { BRAND, LOGO, NEUTRAL, type Accent } from "./logic/tokens.ts";
+import { STANDARD_COLOR } from "./logic/themeColors.ts";
+import { accentTokens, NEUTRAL, type Accent } from "./logic/tokens.ts";
 
 /** `float`: what floats over a page. Not blurred: the page behind it scrolls, so the blur would be redone every frame. `well`: a quiet surface inside a card or sheet. `done`: behind a finished to-do. `held`: a white surface under the finger. */
 const EXTRA = {
@@ -36,15 +37,12 @@ const EXTRA = {
   },
 } as const;
 
-export const AccentContext = createContext<Accent>("vermilion");
+export const AccentContext = createContext<Accent>(STANDARD_COLOR);
 export const LocaleContext = createContext<string>("");
-const build = (scheme: "light" | "dark", accent: Accent, locale: string) => ({
-  ...NEUTRAL[scheme],
-  ...BRAND[scheme][accent],
-  ...EXTRA[scheme],
-  logo: LOGO[accent],
-  locale,
-});
+const build = (scheme: "light" | "dark", accent: Accent, locale: string) => {
+  const own = accentTokens(accent);
+  return { ...NEUTRAL[scheme], ...own[scheme], ...EXTRA[scheme], logo: own.logo, locale };
+};
 export type Theme = ReturnType<typeof build>;
 const built = new Map<string, Theme>();
 /** Light or dark follows the phone, the accent and language follow the console. */

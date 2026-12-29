@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **The theme color and your Zeno are one choice**: the separate accent color in **Settings → General → Appearance** is gone. The background color of your Zeno is now the theme color of the whole console, so any color from the RGB palette works. Buttons, selections, the menu bar panel and the phone app follow it; pale colors are darkened where white text or thin lines need it, and dark ones are lightened in dark mode. An accent you had picked moves into the logo; if the logo already had a color of its own, that color now applies.
+
+### Fixed
+
+- **Errors stay red**: error messages in agent steps took on the theme color, so they were blue or green with such a theme.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added

@@ -124,7 +124,7 @@ test("a logo survives being written down, and nonsense is refused", () => {
   assert.equal(read.tile, "#7a1fd0");
   drawn.line.points.forEach((p, i) => assert.ok(Math.hypot(p[0] - read.line.points[i][0], p[1] - read.line.points[i][1]) < 0.5));
   const good = encodeLogo(DEFAULT_LOGO);
-  for (const bad of [null, "", "z2-", good.slice(0, -1), good.replace("z2", "z3"), good.replace("accent", "url(x)"), good.replace("ffffff", "fffff"), `${good}"><script>`]) assert.equal(decodeLogo(bad), null);
+  for (const bad of [null, "", "z2-", good.slice(0, -1), good.replace("z2", "z3"), good.replace("ef4023", "url(x)"), good.replace("ef4023", "accent"), good.replace("ffffff", "fffff"), `${good}"><script>`]) assert.equal(decodeLogo(bad), null);
 });
 
 test("a hand-drawn line becomes even and fits, and the bot stands clear of it", () => {

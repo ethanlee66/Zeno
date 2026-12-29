@@ -5,7 +5,6 @@ import { botSize, centred, lineFromHand, placeBot, roomAt, type LogoSign } from 
 import { INK_COLORS, LOGO_PRESETS, PRESET_KEYS, SKIN_COLORS, TILE_COLORS, type LogoStyle } from "../../logo/logoStyle";
 import { useAppearance } from "../../utils/appearance";
 import { cn } from "../../utils/cn";
-import { accentColors } from "../../utils/logoImage";
 import { ColorPalette, Popover, PopoverContent, PopoverTrigger, SegmentedControl, Switch, Tooltip } from "../ui";
 import { ZenoLogo, type ZenoLogoHandle } from "../ZenoLogo";
 import { SettingRow, SettingSection } from "./SettingRow";
@@ -107,11 +106,8 @@ function Swatches({ label, colors, value, onPreview, onPick }: {
           <Tooltip key={name} content={t.colors[name]}>
             <button
               type="button" role="radio" aria-checked={value === color} aria-label={t.colors[name]} onClick={() => onPick(color)}
-              style={{ background: color === "accent" ? "var(--logo-bg-mid)" : color }}
-              className={cn(SWATCH, value === color && PICKED)}
-            >
-              {color === "accent" && <span className="size-2 rounded-full bg-on-brand" aria-hidden="true" />}
-            </button>
+              style={{ background: color }} className={cn(SWATCH, value === color && PICKED)}
+            />
           </Tooltip>
         ))}
       </div>
@@ -124,14 +120,14 @@ function Swatches({ label, colors, value, onPreview, onPick }: {
           </PopoverTrigger>
         </Tooltip>
         <PopoverContent align="start">
-          <ColorPalette start={value === "accent" ? accentColors().mid : value} onPreview={onPreview} onPick={onPick} />
+          <ColorPalette start={value} onPreview={onPreview} onPick={onPick} />
         </PopoverContent>
       </Popover>
     </div>
   );
 }
 
-/** Settings → Appearance: the owner draws the line next to Zeno and picks its colours. */
+/** Settings → Appearance: the owner draws the line next to Zeno and picks its colours, the theme colour among them. */
 export function LogoStudio() {
   const t = useT().settings.general.logo;
   const { logo, setLogo } = useAppearance();
@@ -141,7 +137,7 @@ export function LogoStudio() {
   const pick = (next: LogoStyle) => { setTrial(null); setLogo(next); };
 
   return (
-    <SettingSection icon={<Pencil className="h-4 w-4" />} title={t.title} subtitle={t.subtitle}>
+    <SettingSection icon={<Pencil className="h-4 w-4" />} title={t.title}>
       <div className="divide-y divide-border-subtle rounded-xl border border-border-default bg-white px-4 py-3.5">
         <div className="flex flex-wrap items-start justify-center gap-x-8 gap-y-5 pb-4">
           <Stage look={trial ?? logo} onChange={pick} shown={shown} onTouched={() => setShown("own")} />
@@ -173,7 +169,7 @@ export function LogoStudio() {
         <SettingRow label={t.furLabel}>
           <Switch checked={logo.furry} onCheckedChange={(furry) => setLogo({ ...logo, furry })} aria-label={t.furLabel} />
         </SettingRow>
-        <SettingRow label={t.signsLabel} hint={t.signsHint}>
+        <SettingRow label={t.signsLabel}>
           <SegmentedControl<Shown> value={shown} onChange={setShown} options={SHOWN.map((value) => ({ value, label: t.signs[value] }))} />
         </SettingRow>
       </div>

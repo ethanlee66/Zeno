@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { ACCENTS, BRAND, LOGO, NEUTRAL } from "./tokens.ts";
+import { STANDARD_COLOR } from "./themeColors.ts";
+import { accentTokens, isAccent, NEUTRAL } from "./tokens.ts";
 
-const css = readFileSync(new URL("../../../web/src/theme.css", import.meta.url), "utf8");
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+const css = read("../../../web/src/theme.css");
 function block(selector: string): Record<string, string> {
   const at = css.indexOf(`${selector} {`);
   assert.notEqual(at, -1, selector);
@@ -64,11 +66,31 @@ test("the phone's colours are the console's", () => {
   };
   same(NEUTRAL.light, root, neutral, "light");
   same(NEUTRAL.dark, { ...root, ...dark }, neutral, "dark");
-  for (const accent of ACCENTS) {
-    const own = accent === "vermilion" ? {} : block(`:root[data-accent="${accent}"]`);
-    const ownDark = accent === "vermilion" ? {} : block(`:root[data-theme="dark"][data-accent="${accent}"]`);
-    same(BRAND.light[accent], { ...root, ...own }, brand, `light ${accent}`);
-    same(BRAND.dark[accent], { ...root, ...own, ...dark, ...ownDark }, brand, `dark ${accent}`);
-    same(LOGO[accent], { ...root, ...own }, logo, accent);
+  const standard = accentTokens(STANDARD_COLOR);
+  same(standard.light, root, brand, "light");
+  same(standard.dark, { ...root, ...dark }, brand, "dark");
+  same(standard.logo, root, logo, "logo");
+});
+
+test("every other colour gives the same set, in colours the phone can read", () => {
+  const standard = accentTokens(STANDARD_COLOR);
+  for (const accent of ["#2563eb", "#0d9468", "#ffe08a", "#000000", "#ffffff"]) {
+    const own = accentTokens(accent);
+    for (const part of ["light", "dark", "logo"] as const) {
+      assert.deepEqual(Object.keys(own[part]).sort(), Object.keys(standard[part]).sort(), `${accent} ${part}`);
+      for (const [key, value] of Object.entries(own[part])) {
+        assert.match(value, /^(#[0-9a-f]{6}|rgba\(\d+, \d+, \d+, [\d.]+\))$/, `${accent} ${part} ${key}`);
+      }
+    }
   }
+  assert.equal(accentTokens("#2563eb").light.brand, "#2563eb");
+});
+
+test("the phone works out its colours with the console's own file", () => {
+  assert.equal(read("./themeColors.ts"), read("../../../web/src/utils/themeColors.ts"));
+});
+
+test("a theme colour is #rrggbb in lower case, never one of the old names", () => {
+  assert.ok(isAccent(STANDARD_COLOR) && isAccent("#2563eb"));
+  for (const bad of ["cobalt", "#fff", "#12345g", "#EF4023", "#2563eb\n", "", null, 3]) assert.ok(!isAccent(bad), String(bad));
 });

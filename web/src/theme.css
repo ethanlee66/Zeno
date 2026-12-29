@@ -1,5 +1,6 @@
-/* Zeno Theme Tokens — Light & Dark surfaces, 4 accent palettes, and list density variables.
- * Single source of truth for surfaces, borders, ink hierarchy, brand accents, and elevation. */
+/* Zeno Theme Tokens — Light & Dark surfaces, the standard theme color, and list density variables.
+ * Single source of truth for surfaces, borders, ink hierarchy, and elevation. For any other theme color
+ * `utils/appearance.ts` overrides the --brand-* and --logo-* values with those of `utils/themeColors.ts`. */
 
 :root {
   /* Surfaces (Light) */
@@ -28,7 +29,7 @@
   --dom-text-ratio: 82%;
   --dom-bg-ratio: 10%;
 
-  /* Signature Brand Accent — Vermilion (default) */
+  /* Theme color — vermilion, the standard one */
   --brand: #ef4023;
   --brand-hover: #dc3419;
   --brand-active: #c82b12;
@@ -41,12 +42,6 @@
   --brand-ring-subtle: rgb(239 64 35 / 0.14);
   --brand-glow: radial-gradient(circle, rgb(239 64 35 / 0.16) 0%, rgb(239 64 35 / 0) 72%);
   --shadow-brand-btn: 0 1px 2px rgb(239 64 35 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.18);
-
-  /* Accent swatch tokens (for Settings preview dots) */
-  --swatch-vermilion: #ef4023;
-  --swatch-charcoal: #22242a;
-  --swatch-emerald: #0d9468;
-  --swatch-cobalt: #2563eb;
 
   /* AI, Live & Danger Accents */
   --ai-tint: #f5f3ff;
@@ -122,83 +117,6 @@
   --queue-meta-mt: 0.375rem;
 }
 
-/* ==================== Accent Palettes ==================== */
-
-:root[data-accent="charcoal"] {
-  --brand: #1c1d22;
-  --brand-hover: #2d3038;
-  --brand-active: #111216;
-  --brand-ink: #1c1d22;
-  --on-brand: #ffffff;
-  --brand-tint: #f1f2f5;
-  --brand-tint-hover: #e6e8ee;
-  --brand-border: #d5d7df;
-  --brand-ring: rgb(28 29 34 / 0.2);
-  --brand-ring-subtle: rgb(28 29 34 / 0.12);
-  --brand-glow: radial-gradient(circle, rgb(212 169 104 / 0.24) 0%, rgb(212 169 104 / 0) 72%);
-  --shadow-brand-btn: 0 1px 2px rgb(15 15 20 / 0.22), inset 0 1px 0 rgb(255 255 255 / 0.12);
-
-  --logo-bg-start: #2c3037;
-  --logo-bg-mid: #1a1d22;
-  --logo-bg-end: #0f1115;
-  --logo-glow-start: #f8d286;
-  --logo-glow-mid: #e6b260;
-  --logo-crescent-start: #d8af6f;
-  --logo-crescent-mid: #fff4d4;
-  --logo-crescent-end: #ebc585;
-  --logo-shadow: #07090c;
-}
-
-:root[data-accent="emerald"] {
-  --brand: #0d9468;
-  --brand-hover: #0a7e58;
-  --brand-active: #086848;
-  --brand-ink: #0a7854;
-  --on-brand: #ffffff;
-  --brand-tint: #ecfdf5;
-  --brand-tint-hover: #d8faea;
-  --brand-border: #b3eed5;
-  --brand-ring: rgb(13 148 104 / 0.24);
-  --brand-ring-subtle: rgb(13 148 104 / 0.14);
-  --brand-glow: radial-gradient(circle, rgb(13 148 104 / 0.18) 0%, rgb(13 148 104 / 0) 72%);
-  --shadow-brand-btn: 0 1px 2px rgb(13 148 104 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.18);
-
-  --logo-bg-start: #22b884;
-  --logo-bg-mid: #0d9468;
-  --logo-bg-end: #086b4a;
-  --logo-glow-start: #c8f9e4;
-  --logo-glow-mid: #5fe0ae;
-  --logo-crescent-start: #d8faec;
-  --logo-crescent-mid: #ffffff;
-  --logo-crescent-end: #c4f6e1;
-  --logo-shadow: #063d2a;
-}
-
-:root[data-accent="cobalt"] {
-  --brand: #2563eb;
-  --brand-hover: #1d4ed8;
-  --brand-active: #1e40af;
-  --brand-ink: #1d4ed8;
-  --on-brand: #ffffff;
-  --brand-tint: #eff6ff;
-  --brand-tint-hover: #deecff;
-  --brand-border: #c2dcff;
-  --brand-ring: rgb(37 99 235 / 0.24);
-  --brand-ring-subtle: rgb(37 99 235 / 0.14);
-  --brand-glow: radial-gradient(circle, rgb(37 99 235 / 0.18) 0%, rgb(37 99 235 / 0) 72%);
-  --shadow-brand-btn: 0 1px 2px rgb(37 99 235 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.18);
-
-  --logo-bg-start: #4a84ff;
-  --logo-bg-mid: #2563eb;
-  --logo-bg-end: #1b46b5;
-  --logo-glow-start: #d4e4ff;
-  --logo-glow-mid: #7ea8ff;
-  --logo-crescent-start: #dce9ff;
-  --logo-crescent-mid: #ffffff;
-  --logo-crescent-end: #cde0ff;
-  --logo-shadow: #0d2361;
-}
-
 /* ==================== Dark Theme (Layered Charcoal, WCAG AA) ==================== */
 
 :root[data-theme="dark"] {
@@ -236,8 +154,6 @@
   --brand-ring: rgb(242 81 52 / 0.32);
   --brand-ring-subtle: rgb(242 81 52 / 0.2);
 
-  --swatch-charcoal: #d6d8e2;
-  --swatch-emerald: #10b981;
 
   --ai-tint: rgb(139 116 248 / 0.16);
   --ai-border: rgb(139 116 248 / 0.34);
@@ -278,46 +194,6 @@
   --color-stone-800: #e9ebf2;
   --color-stone-900: #f2f3f7;
   --color-stone-950: #f8f9fc;
-}
-
-:root[data-theme="dark"][data-accent="charcoal"] {
-  --brand: #e4e6ee;
-  --brand-hover: #f2f3f8;
-  --brand-active: #cfd2de;
-  --brand-ink: #e4e6ee;
-  --on-brand: #15171d;
-  --brand-tint: rgb(255 255 255 / 0.1);
-  --brand-tint-hover: rgb(255 255 255 / 0.16);
-  --brand-border: rgb(255 255 255 / 0.22);
-  --brand-ring: rgb(255 255 255 / 0.24);
-  --brand-ring-subtle: rgb(255 255 255 / 0.14);
-  --shadow-brand-btn: 0 1px 2px rgb(0 0 0 / 0.35);
-}
-
-:root[data-theme="dark"][data-accent="emerald"] {
-  --brand: #10b981;
-  --brand-hover: #22c991;
-  --brand-active: #059669;
-  --brand-ink: #4adeaa;
-  --on-brand: #06281c;
-  --brand-tint: rgb(16 185 129 / 0.15);
-  --brand-tint-hover: rgb(16 185 129 / 0.23);
-  --brand-border: rgb(16 185 129 / 0.34);
-  --brand-ring: rgb(16 185 129 / 0.3);
-  --brand-ring-subtle: rgb(16 185 129 / 0.18);
-}
-
-:root[data-theme="dark"][data-accent="cobalt"] {
-  --brand: #3b82f6;
-  --brand-hover: #5293ff;
-  --brand-active: #2563eb;
-  --brand-ink: #7eb0ff;
-  --on-brand: #ffffff;
-  --brand-tint: rgb(59 130 246 / 0.16);
-  --brand-tint-hover: rgb(59 130 246 / 0.24);
-  --brand-border: rgb(59 130 246 / 0.35);
-  --brand-ring: rgb(59 130 246 / 0.32);
-  --brand-ring-subtle: rgb(59 130 246 / 0.18);
 }
 
 /* ==================== List Density ==================== */
@@ -546,8 +422,4 @@
   -webkit-line-clamp: 1;
 }
 
-.zeno-swatch-vermilion { background-color: var(--swatch-vermilion); }
-.zeno-swatch-charcoal { background-color: var(--swatch-charcoal); }
-.zeno-swatch-emerald { background-color: var(--swatch-emerald); }
-.zeno-swatch-cobalt { background-color: var(--swatch-cobalt); }
 .zeno-logo-shadow { filter: drop-shadow(0 2px 6px var(--logo-halo, var(--brand-ring))); }

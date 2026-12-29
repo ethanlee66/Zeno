@@ -1,4 +1,4 @@
-import { logoMarkup, logoPainter, logoStencil, type TileColors } from "../logo/logoDrawing";
+import { logoMarkup, logoPainter, logoStencil } from "../logo/logoDrawing";
 import { DEFAULT_LOGO, encodeLogo, type LogoStyle } from "../logo/logoStyle";
 import { restingPose } from "../logo/zenoLogoMotion";
 
@@ -8,11 +8,6 @@ import { restingPose } from "../logo/zenoLogoMotion";
 const KEY_IMAGE = "zeno.pref.logoImage";
 let current = "/favicon.svg";
 export const logoImageUrl = (): string => current;
-
-export function accentColors(): TileColors {
-  const css = getComputedStyle(document.documentElement), read = (name: string) => css.getPropertyValue(`--logo-${name}`).trim() || "#ef4023";
-  return { start: read("bg-start"), mid: read("bg-mid"), end: read("bg-end"), glow: read("glow-start"), shadow: read("shadow") };
-}
 
 function drawnSvg(style: LogoStyle, inner: string, detail: "fine" | "coarse", viewBox: string, size: number): string {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -43,16 +38,16 @@ async function shareWithDesktop(style: LogoStyle): Promise<void> {
   try {
     if (encodeLogo(style) === encodeLogo(DEFAULT_LOGO)) { await setLogo(null); return; }
     // macOS icons keep a margin; the menu bar shows 18 points, drawn at twice that.
-    const app = await toPng(drawnSvg(style, logoMarkup(style, "app", "fine", accentColors()), "fine", "-12 -12 124 124", 512), 512);
+    const app = await toPng(drawnSvg(style, logoMarkup(style, "app", "fine"), "fine", "-12 -12 124 124", 512), 512);
     const tray = await toPng(drawnSvg(style, logoStencil(style, "tray"), "coarse", "4 4 92 92", 36), 36);
     await setLogo({ app, tray });
   } catch { sent = null; }
 }
 
-/** Called whenever the look or the accent may have changed. Does nothing when the picture stays the same. */
+/** Called whenever the look may have changed. Does nothing when the picture stays the same. */
 export function shareLogoImage(style: LogoStyle): void {
   if (typeof document === "undefined") return;
-  const url = drawnSvg(style, logoMarkup(style, "icon", "coarse", accentColors()), "coarse", "0 0 100 100", 128);
+  const url = drawnSvg(style, logoMarkup(style, "icon", "coarse"), "coarse", "0 0 100 100", 128);
   if (url !== current) {
     current = url;
     document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.setAttribute("href", url);

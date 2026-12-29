@@ -6,18 +6,20 @@ use crate::{
 use serde_json::{Value, json};
 use std::{env, path::Path};
 
-/// The console's accent colours (`web/src/utils/appearance.ts`).
-const ACCENTS: [&str; 4] = ["vermilion", "charcoal", "emerald", "cobalt"];
+/// `#rrggbb` in lower case, as the console writes it.
+fn is_accent(v: &str) -> bool {
+    v.strip_prefix('#').is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
 
-/// The accent last picked in the console, for paired phones; `null` until one was saved.
+/// The console's theme colour (the background of the owner's Zeno), for paired phones; `null` until one was saved.
 pub fn appearance_json(root: &Path) -> Value {
     let accent = s(&config(root)["accent"]);
-    json!({"ok": true, "accent": ACCENTS.iter().find(|a| **a == accent)})
+    json!({"ok": true, "accent": is_accent(&accent).then_some(accent)})
 }
 pub fn save_appearance(root: &Path, body: &Value) -> Result<crate::http::Http> {
     let raw = s(&body["accent"]);
-    let Some(accent) = ACCENTS.iter().find(|a| **a == raw) else { return Ok(crate::http::error_tr(root, 400, "invalid_accent", &[("value", &raw)])); };
-    set_key(root, "accent", accent)?;
+    if !is_accent(&raw) { return Ok(crate::http::error_tr(root, 400, "invalid_accent", &[("value", &raw)])); }
+    set_key(root, "accent", &raw)?;
     Ok((200, appearance_json(root)))
 }
 

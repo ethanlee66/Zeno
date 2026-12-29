@@ -1,27 +1,25 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { DEFAULT_LOGO, decodeLogo, encodeLogo, type LogoStyle } from "../logo/logoStyle";
+import { DEFAULT_LOGO, TILE_COLORS, decodeLogo, encodeLogo, type LogoStyle } from "../logo/logoStyle";
 import { shareLogoImage } from "./logoImage";
+import { STANDARD_COLOR, themeColors } from "./themeColors";
 
 export type ThemeMode = "light" | "dark" | "system";
-export type AccentColor = "vermilion" | "charcoal" | "emerald" | "cobalt";
 export type ListDensity = "comfortable" | "compact";
 
 export interface AppearancePrefs {
   theme: ThemeMode;
-  accent: AccentColor;
   density: ListDensity;
+  /** The background of the logo is the theme colour of the console. */
   logo: LogoStyle;
 }
 
 const KEY_THEME = "zeno.pref.theme";
-const KEY_ACCENT = "zeno.pref.accent";
 const KEY_DENSITY = "zeno.pref.density";
 const KEY_LOGO = "zeno.pref.logo";
-
-export const ACCENT_ORDER: AccentColor[] = ["vermilion", "charcoal", "emerald", "cobalt"];
+/** `index.html` and the pages of the other windows put it in place before they start. */
+const KEY_THEME_CSS = "zeno.pref.themeCss";
 
 const VALID_THEMES = new Set<ThemeMode>(["light", "dark", "system"]);
-const VALID_ACCENTS = new Set<AccentColor>(ACCENT_ORDER);
 const VALID_DENSITIES = new Set<ListDensity>(["comfortable", "compact"]);
 
 function readStorage<T extends string>(key: string, valid: Set<T>, fallback: T): T {
@@ -30,6 +28,20 @@ function readStorage<T extends string>(key: string, valid: Set<T>, fallback: T):
     if (raw && valid.has(raw as T)) return raw as T;
   } catch { /* ignore */ }
   return fallback;
+}
+
+/** Until 0.11 the accent was a choice of its own, and a logo could follow it: its colour goes into the logo, once. */
+function mergeAccent(): void {
+  const KEY_ACCENT = "zeno.pref.accent";
+  try {
+    const accent = localStorage.getItem(KEY_ACCENT);
+    if (accent === null) return;
+    const tiles: Record<string, string> = { charcoal: TILE_COLORS.ink, emerald: TILE_COLORS.emerald, cobalt: TILE_COLORS.cobalt };
+    const tile = tiles[accent] ?? STANDARD_COLOR, logo = localStorage.getItem(KEY_LOGO);
+    if (!logo) localStorage.setItem(KEY_LOGO, encodeLogo({ ...DEFAULT_LOGO, tile }));
+    else if (logo.startsWith("z2-accent-")) localStorage.setItem(KEY_LOGO, logo.replace("accent", tile.slice(1)));
+    localStorage.removeItem(KEY_ACCENT);
+  } catch { /* ignore */ }
 }
 
 // Read again only when the text changed: logos compare the style to tell whether to draw a new one.
@@ -42,9 +54,9 @@ function readLogo(): LogoStyle {
 }
 
 export function readAppearancePrefs(): AppearancePrefs {
+  mergeAccent();
   return {
     theme: readStorage(KEY_THEME, VALID_THEMES, "light"),
-    accent: readStorage(KEY_ACCENT, VALID_ACCENTS, "vermilion"),
     density: readStorage(KEY_DENSITY, VALID_DENSITIES, "comfortable"),
     logo: readLogo(),
   };
@@ -56,11 +68,36 @@ function resolveTheme(mode: ThemeMode): "light" | "dark" {
   return "light";
 }
 
+/** What a theme colour changes in `theme.css`; nothing for the standard one. */
+export function themeCss(color: string): string {
+  if (color === STANDARD_COLOR) return "";
+  const { light, dark, logo } = themeColors(color);
+  const rule = (selector: string, values: Record<string, string>) => `${selector}{${Object.entries(values).map(([name, value]) => `--${name}:${value}`).join(";")}}`;
+  // `:root` twice: stronger than `theme.css`, whichever comes first.
+  return rule(":root:root", { ...light, ...logo }) + rule(':root:root[data-theme="dark"]', dark);
+}
+
+function applyThemeColor(color: string): void {
+  const root = document.documentElement;
+  if (root.dataset.accent === color) return;
+  const css = themeCss(color);
+  let own = document.getElementById("zeno-theme");
+  if (!own) {
+    own = document.createElement("style");
+    own.id = "zeno-theme";
+    document.head.append(own);
+  }
+  own.textContent = css;
+  try { localStorage.setItem(KEY_THEME_CSS, css); } catch { /* the next start then begins in the standard colour */ }
+  // Last: pages agents show read the colours anew when it changes.
+  root.dataset.accent = color;
+}
+
 function applyResolvedTheme(resolved: "light" | "dark", prefs: AppearancePrefs): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   root.dataset.theme = resolved;
-  root.dataset.accent = prefs.accent;
+  applyThemeColor(prefs.logo.tile);
   root.dataset.density = prefs.density;
   root.style.colorScheme = resolved;
 }
@@ -90,16 +127,16 @@ export function applyAppearancePrefs(prefs: AppearancePrefs): void {
 }
 
 const ENDPOINT = "/api/settings/appearance";
-/** Paired phones follow the accent; each browser keeps its own copy, so a failure here changes nothing on screen. */
-function shareAccent(accent: AccentColor): void {
+/** Paired phones follow the theme colour; each browser keeps its own copy, so a failure here changes nothing on screen. */
+function shareAccent(accent: string): void {
   void fetch(ENDPOINT, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accent }) }).catch(() => {});
 }
-/** Tells the backend about an accent picked before it kept one. */
+/** Tells the backend about a theme colour picked before it kept one. */
 export async function shareFirstAccent(): Promise<void> {
   try {
     const res = await fetch(ENDPOINT);
     const saved = res.ok ? ((await res.json()) as { accent?: unknown }) : null;
-    if (saved?.accent === null) shareAccent(currentPrefs.accent);
+    if (saved?.accent === null) shareAccent(currentPrefs.logo.tile);
   } catch { /* backend not reachable: asked again at the next start */ }
 }
 
@@ -114,7 +151,6 @@ function broadcast(next: AppearancePrefs) {
   applyAppearancePrefs(next);
   try {
     localStorage.setItem(KEY_THEME, next.theme);
-    localStorage.setItem(KEY_ACCENT, next.accent);
     localStorage.setItem(KEY_DENSITY, next.density);
     if (newLogo) {
       logoRead = next.logo;
@@ -124,7 +160,7 @@ function broadcast(next: AppearancePrefs) {
   for (const fn of listeners) fn(next);
 }
 
-/** Call once before React renders so initial paint matches persisted theme, accent, and density. */
+/** Call once before React renders so initial paint matches persisted theme, theme colour, and density. */
 export function initAppearance(): void {
   currentPrefs = readAppearancePrefs();
   applyAppearancePrefs(currentPrefs);
@@ -157,10 +193,13 @@ export function useAppearance() {
   }, []);
 
   const setTheme = useCallback((theme: ThemeMode) => broadcast({ ...currentPrefs, theme }), []);
-  const setAccent = useCallback((accent: AccentColor) => { broadcast({ ...currentPrefs, accent }); shareAccent(accent); }, []);
   const setDensity = useCallback((density: ListDensity) => broadcast({ ...currentPrefs, density }), []);
 
-  const setLogo = useCallback((logo: LogoStyle) => broadcast({ ...currentPrefs, logo }), []);
+  const setLogo = useCallback((logo: LogoStyle) => {
+    const newColor = logo.tile !== currentPrefs.logo.tile;
+    broadcast({ ...currentPrefs, logo });
+    if (newColor) shareAccent(logo.tile);
+  }, []);
 
-  return { ...prefs, setTheme, setAccent, setDensity, setLogo };
+  return { ...prefs, setTheme, setDensity, setLogo };
 }

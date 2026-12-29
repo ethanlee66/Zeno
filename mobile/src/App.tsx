@@ -13,6 +13,7 @@ import type { TodoStore } from "./logic/todoStore.ts";
 import { getLocale, setLocale, t } from "./i18n";
 import { SETTLE } from "./motion";
 import { Spread, spreadPage } from "./Spread";
+import { STANDARD_COLOR } from "./logic/themeColors.ts";
 import { isAccent, type Accent } from "./logic/tokens.ts";
 import { routeKey, type Desk, type Nav, type Route } from "./nav";
 import { Pane, Under, usePanes } from "./Panes";
@@ -329,7 +330,7 @@ function Root({ onAccent, onLocale }: { onAccent: (accent: Accent) => void; onLo
 export function App(): ReactNode {
   const [accent, setAccent] = useState<Accent>(() => {
     const last = native.getAccent();
-    return isAccent(last) ? last : "vermilion";
+    return isAccent(last) ? last : STANDARD_COLOR;
   });
   const [locale, setLocaleState] = useState<string>(() => getLocale());
   const follow = useCallback((next: Accent) => {

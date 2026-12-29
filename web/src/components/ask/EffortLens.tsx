@@ -53,7 +53,7 @@ function createRenderer(): LensRenderer | null {
 }
 const lensRenderer = () => (RENDERER === undefined ? (RENDERER = createRenderer()) : RENDERER);
 
-/** The lens ring wears the logo colour, so it follows the accent chosen in settings. */
+/** The lens ring wears the logo colour, so it follows the theme colour chosen in settings. */
 function ringColor(): [number, number, number] {
   const hex = getComputedStyle(document.documentElement).getPropertyValue("--logo-bg-mid").trim().match(/^#([0-9a-f]{6})$/i)?.[1] ?? "ef4023";
   return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as [number, number, number];

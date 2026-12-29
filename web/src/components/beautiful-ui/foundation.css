@@ -23,8 +23,8 @@
   --line: var(--border-subtle); --line-strong: var(--border-default);
   --accent: var(--brand); --accent-ink: var(--brand-ink); --accent-tint: var(--brand-tint); --text-on-accent: var(--on-brand); --gold: var(--brand);
   --green: var(--live-ink); --green-tint: rgb(22 163 74 / 0.1);
-  --orange: var(--brand-ink); --orange-tint: rgb(239 64 35 / 0.1);
-  --red: var(--brand-active); --red-tint: rgb(200 43 18 / 0.1);
+  --orange: var(--brand-ink); --orange-tint: var(--brand-ring-subtle);
+  --red: var(--danger-ink); --red-tint: var(--danger-tint);
   --shadow-hairline: 0 0 0 1px var(--line);
   --shadow-btn: 0 0 0 1px var(--line-strong), 0 1px 2px rgb(15 15 20 / 0.04);
   --shadow-card: 0 0 0 1px var(--line), 0 1px 3px rgb(15 15 20 / 0.045), 0 6px 16px -6px rgb(15 15 20 / 0.05);

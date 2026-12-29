@@ -207,7 +207,7 @@ export const parseWorkspaces = (raw: unknown): Workspace[] =>
       color: /^#[0-9a-f]{6}$/i.test(str(d.color)) ? str(d.color) : null,
     }));
 
-/** The console's accent colour; null when it never saved one or does not say. */
+/** The console's theme colour; null when it never saved one or does not say. */
 export const parseAccent = (raw: unknown): Accent | null => {
   const a = obj(raw).accent;
   return isAccent(a) ? a : null;

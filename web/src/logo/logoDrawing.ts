@@ -1,4 +1,4 @@
-import { luminance } from "../utils/color";
+import { STANDARD_COLOR, luminance } from "../utils/themeColors";
 import { BODY, furOf, lineFur } from "./logoFur";
 import { fixed, outlineOf } from "./logoLine";
 import type { LogoStyle } from "./logoStyle";
@@ -9,15 +9,14 @@ import type { LogoPose } from "./zenoLogoMotion";
 export const LOGO_EDGE = "M50 0 C76 0,86 0,93 7 C100 14,100 24,100 50 C100 76,100 86,93 93 C86 100,76 100,50 100 C24 100,14 100,7 93 C0 86,0 76,0 50 C0 24,0 14,7 7 C14 0,24 0,50 0 Z";
 const mix = (a: string, b: string, share: number) => `color-mix(in srgb, ${a}, ${b} ${share}%)`;
 
-export interface TileColors { start: string; mid: string; end: string; glow: string; shadow: string }
-/** The console's accent, as the page's own variables. A picture used outside the page needs real colours: `accentColors()`. */
-export const ACCENT_TILE: TileColors = { start: "var(--logo-bg-start)", mid: "var(--logo-bg-mid)", end: "var(--logo-bg-end)", glow: "var(--logo-glow-start)", shadow: "var(--logo-shadow)" };
+/** The shades of the standard tile are drawn by hand, as in `theme.css`. */
+const STANDARD_TILE = { start: "#f95c37", mid: STANDARD_COLOR, end: "#d52b12", glow: "#ffd9cb", shadow: "#6e1508" };
 
 /** Pale tiles get a lighter gradient and shadow. */
-const isPale = (tile: string) => tile !== "accent" && luminance(tile) > 0.43;
+const isPale = (tile: string) => luminance(tile) > 0.43;
 
-function tileColors({ tile: mid }: LogoStyle, accent: TileColors): TileColors {
-  if (mid === "accent") return accent;
+function tileColors({ tile: mid }: LogoStyle): typeof STANDARD_TILE {
+  if (mid === STANDARD_COLOR) return STANDARD_TILE;
   const pale = isPale(mid);
   return { start: mix(mid, "#fff", pale ? 35 : 14), mid, end: mix(mid, "#000", pale ? 6 : 17), glow: luminance(mid) < 0.03 ? "#f8d286" : mix(mid, "#fff", 72), shadow: mix(mid, "#000", 62) };
 }
@@ -31,8 +30,8 @@ const EYE = (color: string) => `<g data-eye><rect x="-4.4" y="-9.5" width="8.8" 
   + `<path d="M-5 0Q0 3.6 5 0" stroke="${color}" stroke-width="3" stroke-linecap="round" fill="none"/></g>`;
 
 /** What goes inside `<svg viewBox="0 0 100 100">`. `id` must be the logo's own on the page. */
-export function logoMarkup(style: LogoStyle, id: string, detail: "fine" | "coarse", accent: TileColors = ACCENT_TILE): string {
-  const t = tileColors(style, accent), pale = isPale(style.tile), fine = detail === "fine";
+export function logoMarkup(style: LogoStyle, id: string, detail: "fine" | "coarse"): string {
+  const t = tileColors(style), pale = isPale(style.tile), fine = detail === "fine";
   // On a dark body the eyes are light.
   const { ink, skin } = style, dark = luminance(skin) < 0.18;
   const fur = style.furry ? furOf(detail) : null, radius = fur?.radius ?? BODY, reach = radius + (fur ? 6 : 2.5);

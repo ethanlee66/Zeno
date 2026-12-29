@@ -182,9 +182,9 @@ test("workspace colours must be plain hex", () => {
   );
 });
 
-test("only a known accent is taken from the computer", () => {
-  assert.equal(parseAccent({ ok: true, accent: "cobalt" }), "cobalt");
-  for (const bad of [null, {}, { accent: null }, { accent: "pink" }, { accent: 3 }, "cobalt"]) {
+test("only a real colour is taken from the computer", () => {
+  assert.equal(parseAccent({ ok: true, accent: "#2563eb" }), "#2563eb");
+  for (const bad of [null, {}, { accent: null }, { accent: "cobalt" }, { accent: "#EF4023" }, { accent: 3 }, "#2563eb"]) {
     assert.equal(parseAccent(bad), null);
   }
 });

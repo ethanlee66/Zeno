@@ -1,23 +1,14 @@
-import { Check, Languages, Monitor, Moon, Palette, RotateCcw, SlidersHorizontal, Sun } from "lucide-react";
+import { Languages, Monitor, Moon, Palette, RotateCcw, SlidersHorizontal, Sun } from "lucide-react";
 import { toast } from "sonner";
 import { isSingleSpace, useDomains } from "../../domains";
 import { LOCALE_NAMES, LOCALES, useLocale, useT, type Locale } from "../../i18n";
-import {
-  ACCENT_ORDER, useAppearance, type AccentColor, type ListDensity, type ThemeMode,
-} from "../../utils/appearance";
+import { useAppearance, type ListDensity, type ThemeMode } from "../../utils/appearance";
 import type { ToastFn } from "../../utils/useTodoActions";
 import type { NavView } from "../SidebarParts";
 import type { GroupBy } from "../TodayCockpit";
 import { Button, SegmentedControl } from "../ui";
 import { LogoStudio } from "./LogoStudio";
 import { SettingRow, SettingSection } from "./SettingRow";
-
-const SWATCH_CLASS: Record<AccentColor, string> = {
-  vermilion: "zeno-swatch-vermilion",
-  charcoal: "zeno-swatch-charcoal",
-  emerald: "zeno-swatch-emerald",
-  cobalt: "zeno-swatch-cobalt",
-};
 
 export interface GeneralAppearanceTabProps {
   defaultView: NavView;
@@ -36,7 +27,7 @@ export function GeneralAppearanceTab({
   const ta = tg.appearance;
   const { locale, setLocale } = useLocale();
   const single = isSingleSpace(useDomains().list);
-  const { theme, accent, density, setTheme, setAccent, setDensity } = useAppearance();
+  const { theme, density, setTheme, setDensity } = useAppearance();
 
   const onLocaleChange = (next: Locale) => {
     void setLocale(next).then((res) => {
@@ -49,7 +40,7 @@ export function GeneralAppearanceTab({
       {/* Appearance & Theme */}
       <SettingSection icon={<Palette className="h-4 w-4" />} title={ta.title}>
         <div className="divide-y divide-border-subtle rounded-xl border border-border-default bg-white px-4 py-3.5">
-          <SettingRow label={ta.themeLabel} hint={ta.themeHint}>
+          <SettingRow label={ta.themeLabel}>
             <SegmentedControl<ThemeMode>
               size="md"
               value={theme}
@@ -62,41 +53,7 @@ export function GeneralAppearanceTab({
             />
           </SettingRow>
 
-          <div className="space-y-2.5 py-3.5">
-            <div className="space-y-0.5">
-              <div className="text-sm font-medium text-stone-900">{ta.accentLabel}</div>
-              <p className="text-xs leading-relaxed text-stone-500">{ta.accentHint}</p>
-            </div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="radiogroup" aria-label={ta.accentLabel}>
-              {ACCENT_ORDER.map((item) => {
-                const active = accent === item;
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    onClick={() => setAccent(item)}
-                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-sub font-medium transition-colors duration-150 ${
-                      active
-                        ? "border-brand bg-brand-tint/70 text-stone-900"
-                        : "border-border-default bg-subtle/60 text-stone-700 hover:border-border-strong hover:bg-pill/70 hover:text-stone-900"
-                    }`}
-                  >
-                    <span
-                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full shadow-xs ${SWATCH_CLASS[item]}`}
-                      aria-hidden="true"
-                    >
-                      {active && <Check className="h-2.5 w-2.5 stroke-[3] text-on-brand" />}
-                    </span>
-                    <span className="truncate">{ta.accents[item]}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <SettingRow label={ta.densityLabel} hint={ta.densityHint}>
+          <SettingRow label={ta.densityLabel}>
             <SegmentedControl<ListDensity>
               size="md"
               value={density}
