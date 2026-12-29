@@ -22,12 +22,16 @@ import type { ShareSelection } from "./useShareSelection";
 import { ZenoComposerBox } from "./ZenoComposerBox";
 
 /** Takes the place of the message box while messages are picked. */
-export function ShareBar({ selection }: { selection: ShareSelection }) {
+export function ShareBar({ selection, closePanel }: {
+  selection: ShareSelection;
+  /** Closes a panel open next to the messages; false when there was none. Esc does that first. */
+  closePanel?: () => boolean;
+}) {
   const { count, allSelected, canSelectAll, exporting, toggleAll, cancel, run } = selection;
   const tt = useT(), t = tt.ask.shareBar;
   const busy = exporting !== null, blocked = count === 0 || busy;
   const ref = useRef<HTMLDivElement>(null);
-  useOwnEscape(ref, () => { if (!busy) cancel(); });
+  useOwnEscape(ref, () => { if (!closePanel?.() && !busy) cancel(); });
   return (
     <motion.div
       ref={ref}
