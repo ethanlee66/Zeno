@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-29
+
+### Added
+
+- **Steer a running task session from the phone**: while a to-do or child thread is working with an engine that supports in-flight steering, sending a message from the phone inserts it into the current reply instead of waiting for the turn to end. Messages that allow a push or merge, or switch model or folder, still wait in the queue.
+- **Task history and live chat activity on the phone home tab**: the **Needs you** tab now surfaces Ask Zeno chats that are replying or awaiting your choice, lists recently finished tasks, and opens a **Task history** view with status and standalone-task filters.
+
+### Changed
+
+- **Cleaner to-do list on the phone**: the **To-dos** tab now switches between active and finished items at the top and keeps task detail folded by default until you open it.
+
+### Fixed
+
+- **To-do card actions work over remote access**: the remote `/api/sessions/send` allowlist now accepts `card_action`, so tapping suggested next-step buttons from the phone reaches the computer.
+- **Failed plan-first turns no longer look ready for approval**: a failed `design_first` turn is no longer marked as `design_ready` or kept in the waiting list, in the console and on the phone.
+
 ## [0.11.1] - 2026-12-29
 
 ### Added
