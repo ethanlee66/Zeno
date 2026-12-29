@@ -11,6 +11,7 @@ import { FileTile, removeBtnClass } from "../AttachmentTile";
 import { EditNotice } from "../composer/EditNotice";
 import type { EditTarget } from "../composer/messageEdit";
 import type { SendAction } from "../composer/sendAction";
+import { useOwnEscape } from "../composer/useOwnEscape";
 import { ExpiredImage } from "../ExpiredImage";
 import { Button, Checkbox, Tooltip } from "../ui";
 import {
@@ -25,8 +26,11 @@ export function ShareBar({ selection }: { selection: ShareSelection }) {
   const { count, allSelected, canSelectAll, exporting, toggleAll, cancel, run } = selection;
   const tt = useT(), t = tt.ask.shareBar;
   const busy = exporting !== null, blocked = count === 0 || busy;
+  const ref = useRef<HTMLDivElement>(null);
+  useOwnEscape(ref, () => { if (!busy) cancel(); });
   return (
     <motion.div
+      ref={ref}
       initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={FAST_EASE}
       className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-[20px] border border-line-strong bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgb(28_25_23_/_0.04)]"
     >

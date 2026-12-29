@@ -30,16 +30,16 @@ async function transcribe(audio: Blob, signal: AbortSignal) {
 let latest: Dictation | null = null;
 /** Ask Zeno can open over a task session: the recording there ends, and its text still goes in the box there. */
 function takeOver(next: Dictation): void {
-  if (latest !== next) latest?.stop();
+  if (latest !== next) latest?.interrupt();
   latest = next;
 }
 
-/** Ends a recording under way; its text still goes in its message box. */
-export const stopRecording = (): void => latest?.stop();
+/** Ends a recording under way; its text still goes in its message box, and is not sent. */
+export const interruptRecording = (): void => latest?.interrupt();
 
 /** Connects the dictation to this browser's microphone, the server and the toasts. */
 export function useVoiceRecorder({ onTranscribed, onToast }: {
-  onTranscribed: (text: string) => void;
+  onTranscribed: (text: string, interrupted: boolean) => void;
   onToast: ToastFn;
 }) {
   const callbacksRef = useRef({ onTranscribed, onToast });
@@ -49,7 +49,7 @@ export function useVoiceRecorder({ onTranscribed, onToast }: {
     const created: Dictation = createDictation({
       check: () => { takeOver(created); return check(); },
       record, transcribe,
-      write: (text) => callbacksRef.current.onTranscribed(text),
+      write: (text, interrupted) => callbacksRef.current.onTranscribed(text, interrupted),
       tell: (notice, error) => callbacksRef.current.onToast(errMsg(error, tr().ask.voice[notice]), { tone: NOTICE_TONES[notice] }),
     }, setState);
     return created;

@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { errMsg } from "../../utils/common";
-import { useWindowKeydown } from "../../utils/shortcuts";
 import type { ToastFn } from "../../utils/useTodoActions";
-import { stopRecording } from "../voice/useVoiceRecorder";
+import { interruptRecording } from "../voice/useVoiceRecorder";
 import type { AskMessage } from "./askModelHelpers";
 import { copyImage, downloadImage, isShareable, renderShareImage, ShareTooLongError, type ShareCanvasProps } from "./ShareImage";
 
@@ -53,14 +52,6 @@ export function useShareSelection({ messages, resetKey, domainShort, replies, on
 
   useEffect(cancel, [cancel, resetKey]);
 
-  // Before anyone else: Esc would also close the page around the conversation.
-  useWindowKeydown((e) => {
-    if (!selected || e.key !== "Escape" || e.isComposing) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (!exporting) cancel();
-  }, true);
-
   const shareable = useMemo(() => messages.filter(isShareable), [messages]);
   const picked = useMemo(() => (selected ? shareable.filter((m) => selected.has(m.id)) : []), [shareable, selected]);
   const allSelected = shareable.length > 0 && picked.length === shareable.length;
@@ -68,7 +59,7 @@ export function useShareSelection({ messages, resetKey, domainShort, replies, on
   const start = useCallback((ids: string[]) => {
     if (!ids.length) return;
     // The message box is out of sight now: what was said so far still goes in it.
-    stopRecording();
+    interruptRecording();
     setSelected(new Set(ids));
   }, []);
   const toggle = useCallback((id: string) => {
