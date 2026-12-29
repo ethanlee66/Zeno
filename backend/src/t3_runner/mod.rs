@@ -1,6 +1,9 @@
 //! T3 Code CLI (`t3`) adapter implementing the `zeno-runner-v1` external plugin protocol, for the program
 //! `zeno-runner-t3`. The model list is read from files T3 Code keeps for itself: see docs/design/t3-runner.md.
 
+mod stop;
+pub use stop::stop;
+
 use crate::{
     events::redact,
     runners::{
@@ -274,11 +277,16 @@ pub fn start(root: &Path, req: &StartSessionRequest) -> Result<Value> {
     }))
 }
 
-pub fn status(root: &Path, session_id: &str, messages: usize) -> Result<Value> {
+fn thread_id(session_id: &str) -> Result<&str> {
     let tid = session_id.trim();
     if !valid_session_id(tid) {
         return Err("session_id 格式无效".into());
     }
+    Ok(tid)
+}
+
+/// `t3 thread show`: the thread itself and the whole answer, with its latest messages.
+fn show_thread(root: &Path, tid: &str, messages: usize, timeout: f64) -> Result<(Value, Value)> {
     let mut args = base_args(root, &["thread", "show"]);
     args.extend([
         "--messages".into(),
@@ -286,7 +294,7 @@ pub fn status(root: &Path, session_id: &str, messages: usize) -> Result<Value> {
         "--json".into(),
         tid.into(),
     ]);
-    let out = run_t3_ok(root, &args, 15.0, "读取 T3 会话状态失败", 260)?;
+    let out = run_t3_ok(root, &args, timeout, "读取 T3 会话状态失败", 260)?;
     let doc =
         parse_json_output(&out.stdout).ok_or_else(|| "T3 返回的会话状态无法解析为 JSON".to_string())?;
     let t = if doc["thread"].is_object() {
@@ -300,6 +308,11 @@ pub fn status(root: &Path, session_id: &str, messages: usize) -> Result<Value> {
     if !known {
         return Err("T3 返回的会话状态缺少状态字段".into());
     }
+    Ok((t.clone(), doc))
+}
+
+pub fn status(root: &Path, session_id: &str, messages: usize) -> Result<Value> {
+    let (t, doc) = &show_thread(root, thread_id(session_id)?, messages, 15.0)?;
     let waiting_for_owner = t["pendingRequestCount"].as_u64().unwrap_or(0) > 0;
     let active = waiting_for_owner || !s(&t["activeRunId"]).trim().is_empty() || t["blockedOnThreadWait"] == true;
     let state = if active { SessionState::Running } else { SessionState::parse(&s(&t["status"])) };
@@ -325,7 +338,7 @@ pub fn status(root: &Path, session_id: &str, messages: usize) -> Result<Value> {
         model: first_str(t, &["model"]).map(str::to_string),
         branch: first_str(t, &["branch"]).map(str::to_string),
         worktree_path: first_str(t, &["worktreePath", "worktree_path"]).map(str::to_string),
-        error: first_str(&doc, &["error"])
+        error: first_str(doc, &["error"])
             .or_else(|| first_str(t, &["error", "lastError"]))
             .map(str::to_string),
         progress: None,
@@ -334,10 +347,7 @@ pub fn status(root: &Path, session_id: &str, messages: usize) -> Result<Value> {
 }
 
 pub fn send(root: &Path, session_id: &str, message: &str) -> Result<Value> {
-    let tid = session_id.trim();
-    if !valid_session_id(tid) {
-        return Err("session_id 格式无效".into());
-    }
+    let tid = thread_id(session_id)?;
     let msg = message.trim();
     if msg.is_empty() {
         return Err("消息内容不能为空".into());

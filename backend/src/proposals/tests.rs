@@ -288,7 +288,7 @@ fn zh_prompt_snapshots() {
     let code = snap_payload(task_session::WORKTREE, body(&["登录超时".into()], &[], None), &["补回归测试"], &[]);
     let general = snap_payload(SESSION_DIR, task_session::session_body(Locale::ZhCn, "调研两家供应商的接入方式", &["### 引用的原文与上下文\n客户问：哪家更便宜？".into()]), &["至少比较两种方案", "每条结论注明来源"], &["报价.xlsx", "报价.xlsx"]);
     let bare = snap_payload(SESSION_DIR, task_session::session_body(Locale::ZhCn, "整理会议纪要", &[]), &[], &[]);
-    snap("session_task_dispatch_folder", &dispatch_prompt_with_inputs(Locale::ZhCn, &general, "", &[], Some(Path::new("/zeno/session-workspaces/work/p_1/inputs"))), None);
+    snap("session_task_dispatch_folder", &dispatch_prompt_with_inputs(Locale::ZhCn, &general, "", &[], Some(Path::new("/zeno/session-workspaces/work/p_1/inputs")), false), None);
     snap("session_task_dispatch", &[build_session_prompt(Locale::ZhCn, &code), build_session_prompt(Locale::ZhCn, &general), build_session_prompt(Locale::ZhCn, &bare)].join("\n=====\n"), None);
     let (home, hints) = pptx_hint();
     let memory = "### 主人档案\n- 使用者：测试主人\n\n### 主人的偏好与规则（本域 `work` 与全局 `all`）\n- [work] 改鉴权必须补回归测试\n- [all] 汇报先给结论";
@@ -704,9 +704,54 @@ fn walkdir_names(dir: &Path) -> Vec<PathBuf> {
 fn todo_chat_in_an_owner_folder_names_the_private_directory() {
     let dir = Path::new("/zeno/session-workspaces/work/p_1/inputs");
     for loc in [Locale::ZhCn, Locale::En] {
-        let own = task_session::ade_chat_closing_sections_with_repos(loc, &[], "work", &[], None);
-        let folder = task_session::ade_chat_closing_sections_with_repos(loc, &[], "work", &[], Some(dir));
+        let own = task_session::ade_chat_closing_sections_with_repos(loc, &[], "work", &[], None, false);
+        let folder = task_session::ade_chat_closing_sections_with_repos(loc, &[], "work", &[], Some(dir), false);
         assert!(!own.contains("p_1") && folder.contains("`/zeno/session-workspaces/work/p_1/deliverables/`"), "{folder}");
+    }
+}
+
+/// Another program starts a plugin's agent: it has no `zeno_*` tools and no `git push` lock, and may be unable to stop.
+#[test]
+fn a_plugin_session_is_told_the_truth_and_so_is_the_owner_when_it_does_not_stop() {
+    use crate::prompts::text;
+    for (loc, not_stopped) in [(Locale::ZhCn, "Mock (fake) 没有停下来"), (Locale::En, "Mock (fake) did not stop")] {
+        let tmp = setup_repo(); let r = tmp.path();
+        crate::testkit::set_external_runner(r, "fake", "fake-runner-plugin.sh", &format!(r#"#!/bin/sh
+case "$1" in
+  manifest) echo '{{"supports_followup":true}}' ;;
+  start) cat > '{0}/start.json'; echo '{{"session_id":"sess-plugin-1"}}' ;;
+  send) cat > '{0}/send.json'; echo '{{"ok":true}}' ;;
+  status) echo '{{"state":"completed"}}' ;;
+  *) echo "error: unrecognized subcommand '$1'" >&2; exit 2 ;;
+esac
+"#, r.display()));
+        let cfg = r.join("config/runtime.json");
+        let mut rt = util::read_json(&cfg);
+        rt["locale"] = json!(loc.as_str());
+        util::write_json(&cfg, &rt).unwrap();
+
+        let (code, out) = todo_ade_send(r, &json!({"domain": "work", "todo_id": add_todo(r, "导出账单"), "message": "导出成表格"})).unwrap();
+        assert_eq!(code, 200, "{out}");
+        let first = s(&util::read_json(&r.join("start.json"))["prompt"]);
+        let rules = prompts::tr(loc, "session.handoff", &[("push_lock", "")]);
+        assert!(first.trim_end().ends_with(format!("{rules}{}", text(loc, "session.external_runner")).trim_end()) && !first.contains(text(loc, "session.handoff.push_lock")), "{first}");
+        assert!(rules.contains(if loc == Locale::En { "need the owner to name them" } else { "只有主人在当前指令里点名说了才做" }));
+
+        let target = json!({"domain": "work", "id": out["proposal"]["id"], "message": "继续"});
+        assert_eq!(followup_session(r, &target).unwrap().0, 200);
+        let next = s(&util::read_json(&r.join("send.json"))["message"]);
+        assert!(next.contains(text(loc, "session.handoff.reminder.head")) && !next.contains("git push"), "{next}");
+
+        let (code, out) = stop_session_api(r, &target).unwrap();
+        assert!(code == 400 && s(&out["error"]).starts_with(not_stopped) && !out.to_string().contains("unrecognized"), "{out}");
+        assert_ne!(get_p(r, &s(&target["id"])).receipt.unwrap().session_status.as_deref(), Some("cancelled"));
+    }
+    // Every kind of session closes with the same rules; a built-in runner's text has the lock and nothing about plugins.
+    for kind in [SESSION_DIR, task_session::WORKTREE] {
+        let closing = |external| task_session::closing_sections(Locale::En, kind, &[], &[], &[], None, external);
+        let lock = text(Locale::En, "session.handoff.push_lock");
+        assert!(closing(false).contains(lock));
+        assert_eq!(closing(true), closing(false).replace(lock, "") + text(Locale::En, "session.external_runner"));
     }
 }
 
@@ -865,7 +910,7 @@ fn todo_ade_send_starts_bound_session_and_routes_second_turn_to_followup() {
     assert_eq!(s(&out2["proposal"]["id"]), pid);
     let sent = s(&util::read_json(&send_cap)["message"]);
     assert_eq!(next_input::without_reminder(&sent), "把超时时间抽成环境变量");
-    assert!(sent.contains("`git push` 已锁住"), "{sent}");
+    assert!(sent.contains("没有点名合并、推送或发布"), "{sent}");
     let after = get_p(r, &pid).receipt.unwrap();
     assert!(after.harvested_at.is_none() && after.session_status.as_deref() == Some("running"));
 }

@@ -85,6 +85,13 @@ impl WaitingStep {
     }
 }
 
+/// What went wrong when a turn was cut short; `None`: the owner stopped it and the plugin did stop.
+fn early_end_error(timed_out: Option<String>, stopped: Result<Value, String>) -> Option<String> {
+    let still_running = stopped.err().map(|e| redact(&e, 160));
+    let notes: Vec<String> = timed_out.into_iter().chain(still_running).collect();
+    (!notes.is_empty()).then(|| notes.join("。"))
+}
+
 struct ExternalTurn<'a> {
     root: &'a Path,
     ctx: &'a TurnCtx,
@@ -178,10 +185,9 @@ impl ExternalTurn<'_> {
         let mut poll_wait = POLL_FIRST;
         loop {
             if over() {
-                let _ = self.runner.stop_session(self.root, session_id);
-                if stop() { st.cancelled = true; } else {
-                    st.error = Some(format!("本轮执行超过 {} 分钟上限，已被中断", (limit / 60).max(1)));
-                }
+                let timed_out = (!stop()).then(|| format!("本轮执行超过 {} 分钟上限，已被中断", (limit / 60).max(1)));
+                st.error = early_end_error(timed_out, self.runner.stop_session(self.root, session_id));
+                st.cancelled = st.error.is_none();
                 break;
             }
             let snap = match self.runner.poll_status(self.root, session_id, 50, 10.0) {
@@ -221,6 +227,15 @@ mod tests {
 
     fn said(rows: &[(&str, &str)]) -> Vec<SessionMessage> {
         rows.iter().map(|(role, text)| SessionMessage { role: (*role).into(), text: (*text).into(), ..Default::default() }).collect()
+    }
+
+    #[test]
+    fn a_turn_cut_short_says_when_the_plugin_goes_on() {
+        let end = |timed_out: Option<&str>, stopped| early_end_error(timed_out.map(String::from), stopped);
+        assert_eq!(end(None, Ok(json!({"ok": true}))), None);
+        assert_eq!(end(None, Err("still running".into())).as_deref(), Some("still running"));
+        assert_eq!(end(Some("time is up"), Ok(json!({"ok": true}))).as_deref(), Some("time is up"));
+        assert_eq!(end(Some("time is up"), Err("still running".into())).as_deref(), Some("time is up。still running"));
     }
 
     #[test]

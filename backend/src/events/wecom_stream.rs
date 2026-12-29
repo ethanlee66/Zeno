@@ -1,13 +1,14 @@
 //! Enterprise WeChat (WeCom) AI Bot WebSocket long-connection stream (`zeno-event-router --mode wecom-stream`).
 //!
 //! Reads enabled `wecom` collectors from `config/sources.json` that have `stream_enabled: true` and `bot_id` set,
-//! connects via `wecom_ws::WsClient` (`wss://openws.work.weixin.qq.com`) and appends normalized callbacks to
+//! connects via `WsClient` (`wss://openws.work.weixin.qq.com`) and appends normalized callbacks to
 //! `<inbox>/wecom/events-YYYY-MM-DD.jsonl`, which the next tick reads.
 use super::{stream, *};
 use crate::{
     sources,
-    sync::{git, wecom_ws::{self, Frame, WsClient}},
+    sync::{git, wecom_ws},
     todos::Todos,
+    websocket::{Frame, WsClient},
 };
 use std::{path::PathBuf, time::Instant};
 
@@ -56,7 +57,7 @@ fn worker(root: &Path, spec: &Spec) {
                 continue;
             }
         };
-        if let Err((e, kind)) = ws.subscribe(&spec.bot_id, &secret) {
+        if let Err((e, kind)) = wecom_ws::subscribe(&mut ws, &spec.bot_id, &secret) {
             ws.send_close();
             let sleep_for = if kind == "auth" { backoff.max(60) } else { backoff };
             log_warn(root, &format!("WeCom stream ({}) subscribe failed ({kind}): {}; retry in {sleep_for}s", spec.domain, redact(&e, 180)));
@@ -69,7 +70,7 @@ fn worker(root: &Path, spec: &Spec) {
         let mut last_ping = Instant::now();
         while !runtime::cancelled() {
             if last_ping.elapsed() >= HEARTBEAT_INTERVAL {
-                if let Err(e) = ws.send_heartbeat() {
+                if let Err(e) = wecom_ws::send_heartbeat(&mut ws) {
                     log_warn(root, &format!("WeCom stream ({}) heartbeat failed: {}", spec.domain, redact(&e, 160)));
                     break;
                 }

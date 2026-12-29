@@ -34,6 +34,8 @@ enum Cmd {
     },
     /// Send a follow-up message JSON ({ "message": "..." }) on stdin to an existing thread
     Send { session_id: String },
+    /// Interrupt the active run of a thread; succeeds when nothing runs
+    Stop { session_id: String },
     /// Open workspace in the T3 Code desktop app ({ "session_id", "workspace_path" } on stdin)
     Open,
 }
@@ -63,6 +65,7 @@ fn run(cli: Cli) -> util::Result<Value> {
             let msg = v["message"].as_str().unwrap_or("");
             t3_runner::send(&root, &session_id, msg)
         }
+        Cmd::Stop { session_id } => t3_runner::stop(&root, &session_id),
         Cmd::Open => {
             let v = read_stdin_json()?;
             let ws = v["workspace_path"]

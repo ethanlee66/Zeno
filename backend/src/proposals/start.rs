@@ -86,7 +86,7 @@ pub(crate) fn start_record(root: &Path, body: &Value, by: &str) -> Result<Http> 
 
     let reference = reference_block(root, &domain, &doc.payload);
     let checks = session_check_commands(root, &doc.payload, &repo);
-    let requested_runner = non_empty_value(&body["runner_id"]);
+    let runner_id = non_empty_value(&body["runner_id"]).unwrap_or_else(|| runners::active_runner_id(root));
     let reuse_wt = non_empty_value(&body["reuse_worktree_path"])
         .filter(|p| Path::new(p).is_dir());
     let reuse_br = non_empty_value(&body["reuse_branch"]);
@@ -111,7 +111,7 @@ pub(crate) fn start_record(root: &Path, body: &Value, by: &str) -> Result<Http> 
         repo_path: Some(repo.path.clone()),
         project_title: Some(if session_dir.is_some() { format!("{} · {}", repo.name, clip(&doc.payload.title, 40)) } else { repo.name.clone() }),
         title: doc.payload.title.clone(),
-        prompt: dispatch_prompt_for_doc(root, crate::runtime::locale(root), &doc, &reference, &checks, ext_inputs_dir.as_deref(), owner_text.as_deref()),
+        prompt: dispatch_prompt_for_doc(root, &doc, &reference, &checks, ext_inputs_dir.as_deref(), owner_text.as_deref(), runners::is_external(&runner_id)),
         workspace_kind: doc.payload.workspace_kind.clone(),
         design_only: false,
         use_worktree: if reuse_wt.is_some() { false } else { doc.payload.use_worktree },
@@ -131,7 +131,7 @@ pub(crate) fn start_record(root: &Path, body: &Value, by: &str) -> Result<Http> 
         release_ok: release_ok && !doc.payload.design_first,
     };
     let design_base = crate::verify::design::start_mark(root, &doc, &repo.path, req.branch.as_deref());
-    match runners::start_session(root, requested_runner.as_deref(), &req) {
+    match runners::start_session(root, Some(&runner_id), &req) {
         Ok(res) => {
             let (store, mut todo_moved, mut updated_todo) = (Todos::new(root), false, Value::Null);
             if let Some(tid) = doc.todo_id.as_deref().filter(|_| doc.payload.move_todo_to_active)

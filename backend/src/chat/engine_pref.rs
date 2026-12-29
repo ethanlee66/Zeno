@@ -2,7 +2,7 @@
 use super::EnginePref;
 use crate::{
     brain::{self, fast, providers}, events::redact, http::Http,
-    runners::{ModelCatalog, agy, external::external_entries, registry}, task_models, task_session::SESSION_DIR,
+    runners::{self, ModelCatalog, agy, external::external_entries, registry}, task_models, task_session::SESSION_DIR,
     util::{self, Result, s}, verify::config::ModelSel,
 };
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ fn chat_runner_id(root: &Path, cfg: &brain::BrainConfig, engine: &str, provider:
     let ready = match engine {
         "fast_brain" if provider.is_empty() || provider == cfg.fast_brain.provider =>
             return (cfg.fast_brain.enabled && fast::has_api_key(root, &cfg.fast_brain)).then(|| "fast".into()),
-        "local_cli" if provider.starts_with("external:") => registry::get_by_id(root, provider)?.is_available(root).is_ok(),
+        "local_cli" if runners::is_external(provider) => registry::get_by_id(root, provider)?.is_available(root).is_ok(),
         "local_cli" => providers::chat_binary(root, cfg, provider).is_some(),
         _ => false,
     };
@@ -49,7 +49,7 @@ pub(super) fn default_pref(root: &Path, cfg: &brain::BrainConfig, selected: Opti
         if rid == "fast" {
             if chat_runner_id(root, cfg, "fast_brain", "").is_some() { return Some(fast_pref(cfg)); }
         } else if chat_runner_id(root, cfg, "local_cli", &rid).is_some() {
-            let instance = if rid.starts_with("external:") { sel.provider.as_str() } else { "" };
+            let instance = if runners::is_external(&rid) { sel.provider.as_str() } else { "" };
             return Some(cli_pref(&rid, instance, &sel.model, sel.options.values().next().map_or("", String::as_str)));
         }
     }
@@ -70,7 +70,7 @@ pub(super) fn validate_pref(root: &Path, cfg: &brain::BrainConfig, pref: &Engine
     let (engine, provider) = (pref.engine.trim(), pref.provider.trim());
     let rid = chat_runner_id(root, cfg, engine, provider)
         .ok_or_else(|| format!("{ENGINE_INVALID}：{} 当前不可用于对话", if provider.is_empty() { engine } else { provider }))?;
-    let needs_catalog = !pref.model.trim().is_empty() || (rid.starts_with("external:") && !pref.instance.trim().is_empty());
+    let needs_catalog = !pref.model.trim().is_empty() || (runners::is_external(&rid) && !pref.instance.trim().is_empty());
     let cat = registry::get_by_id(root, &rid).filter(|_| needs_catalog).map(|r| r.list_models(root)).unwrap_or_default();
     let mut out = check_selection(&cat, &rid, pref)?;
     out.engine = engine.into();
@@ -79,7 +79,7 @@ pub(super) fn validate_pref(root: &Path, cfg: &brain::BrainConfig, pref: &Engine
 }
 
 pub(super) fn check_selection(cat: &ModelCatalog, rid: &str, pref: &EnginePref) -> std::result::Result<EnginePref, String> {
-    let external = rid.starts_with("external:");
+    let external = runners::is_external(rid);
     let label = match rid { "fast" => "Fast Brain", id => providers::spec(id).map_or(id, |sp| sp.label) };
     let (model, mut effort) = normalized(rid, &pref.model, &pref.effort);
     let mut instance = if external { pref.instance.trim().to_string() } else { String::new() };

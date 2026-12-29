@@ -569,7 +569,7 @@ impl MailProvider for EwsProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::mail::{imap::Io, normalize};
+    use crate::{sync::mail::normalize, tls::Io};
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::{TcpListener, TcpStream},

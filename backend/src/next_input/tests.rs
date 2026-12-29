@@ -57,12 +57,19 @@ fn the_block_leaves_the_reply_and_becomes_the_prediction() {
 #[test]
 fn the_reminder_is_added_and_removed_in_both_languages() {
     for loc in [Locale::ZhCn, Locale::En] {
-        let locked = with_reminder(loc, "可以，那你加上", false, false);
+        let locked = with_reminder(loc, "可以，那你加上", false, false, false);
         assert!(locked.starts_with("可以，那你加上\n") && locked.contains(FENCE) && locked.contains("git push"));
-        assert_ne!(locked, with_reminder(loc, "可以，那你加上", true, false));
-        let plan = with_reminder(loc, "换个思路", true, true);
+        assert_ne!(locked, with_reminder(loc, "可以，那你加上", true, false, false));
+        let plan = with_reminder(loc, "换个思路", true, true, false);
         assert!(plan.contains("git push") && !plan.contains("可以改代码") && !plan.contains("you may change code"), "{plan}");
         assert_eq!(without_reminder(&locked), "可以，那你加上");
+        // Nothing locks a plugin's `git push`: only that sentence goes, the rule and the rest stay.
+        let lock = prompts::text(loc, "session.handoff.reminder.push_lock");
+        for (built_in, plan_only) in [(locked, false), (plan, true)] {
+            let external = with_reminder(loc, built_in.lines().next().unwrap(), false, plan_only, true);
+            assert!(built_in.contains(lock) && !external.contains("git push"), "{external}");
+            assert_eq!(external, built_in.replace(lock, ""));
+        }
     }
     assert_eq!(without_reminder("普通消息"), "普通消息");
 }

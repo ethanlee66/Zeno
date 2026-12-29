@@ -268,12 +268,13 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         run_cfg.chat_permission_mode = brain::ChatPermissionMode::Review;
         run_cfg.timeout_seconds = providers::EXTERNAL_CHAT_TIMEOUT_SECONDS;
     }
+    let external = crate::runners::is_external(&local_pref.provider);
     let can_dispatch = spawn.is_some() && turns::url().is_some();
     let permission_rules = &format!("{}\n{}",
         cli_permission_rules(ctx.loc, &run_cfg, sink.as_ref().and_then(|s| s.permission_url()).is_some()),
-        prompts::text(ctx.loc, if can_dispatch { "chat.dispatch.on" } else { "chat.dispatch.off" }));
+        prompts::text(ctx.loc, if external { "chat.dispatch.external" } else if can_dispatch { "chat.dispatch.on" } else { "chat.dispatch.off" }));
     st.engine_used = "local_cli".into();
-    st.model_used = if local_pref.provider.starts_with("external:") {
+    st.model_used = if external {
         if local_pref.model.is_empty() { local_pref.provider.clone() } else { format!("{} ({})", local_pref.provider, local_pref.model) }
     } else {
         brain::runner_label(&run_cfg)
@@ -282,7 +283,6 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     emit("meta", json!({"session_id": ctx.session_id, "domain": ctx.domain, "engine": "local_cli", "model": st.model_used, "engine_pref": local_pref, "engine_notice": ctx.engine_notice, "chat_permission_mode": run_cfg.chat_permission_mode, "persona": ctx.persona_json}));
 
     // An external runner's follow-up keeps the session's model, so any other choice needs a fresh native session.
-    let external = local_pref.provider.starts_with("external:");
     let resume_ctx_compatible = ctx.session.native_resume_ctx.as_ref().is_some_and(|nc| {
         if external { return *nc == local_pref.native_context(run_cfg.chat_permission_mode); }
         nc.rules == RULES_REV && nc.permission_mode == run_cfg.chat_permission_mode

@@ -158,13 +158,14 @@ pub fn push_lock_env(root: &Path, repos: &[PathBuf]) -> BTreeMap<String, String>
 fn reminder_head(loc: Locale) -> &'static str { prompts::text(loc, "session.handoff.reminder.head") }
 
 /// The follow-up as the agent gets it. A resumed session only has the rules of its first turn, so the boundary and the
-/// `zeno-next` contract are repeated here.
-pub fn with_reminder(loc: Locale, message: &str, release_ok: bool, plan_only: bool) -> String {
-    let gate = prompts::text(loc, match (plan_only, release_ok) {
+/// `zeno-next` contract are repeated here. `external`: a plugin's session, where nothing locks `git push`.
+pub fn with_reminder(loc: Locale, message: &str, release_ok: bool, plan_only: bool, external: bool) -> String {
+    let lock = if external { "" } else { prompts::text(loc, "session.handoff.reminder.push_lock") };
+    let gate = prompts::tr(loc, match (plan_only, release_ok) {
         (true, _) => "session.handoff.reminder.plan",
         (false, true) => "session.handoff.reminder.open",
         (false, false) => "session.handoff.reminder.locked",
-    });
+    }, &[("push_lock", lock)]);
     format!("{}\n\n{}\n{gate}\n{}", message.trim_end(), reminder_head(loc), prompts::text(loc, "session.handoff.reminder.next"))
 }
 

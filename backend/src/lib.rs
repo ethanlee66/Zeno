@@ -85,6 +85,7 @@ pub mod task_session;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod timestamps;
+pub mod tls;
 pub mod todo_card;
 pub mod todo_ids_migration;
 pub(crate) mod todo_refs;
@@ -98,6 +99,7 @@ pub mod util;
 pub mod verify;
 pub mod voice;
 pub mod worktrees;
+pub mod websocket;
 pub mod wechat_api;
 pub mod wechat_policy;
 pub mod wechat_suggest;

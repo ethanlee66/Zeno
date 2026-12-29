@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - **Your Zeno is on the phone too**: the phone app now draws the Zeno from **Settings → General → Appearance** with your line, your colors and its fur, instead of the standard one. While Zeno works it writes your line, as in the console. The phone takes over a change when you open the app. It needs the new app and the new Zeno on the computer; the icon on the home screen stays as it is.
+- **Stop works for T3 Code**: **Stop** in a to-do or in Ask Zeno now interrupts the T3 Code thread; until now it kept working. It needs the new T3 Code plugin (build and install it again). Zeno uses a credential that is valid for one minute, on this computer only, and revokes it right away.
 
 ### Changed
 
@@ -27,6 +28,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - **No secrets in the error messages of external runners**: Zeno now cleans the errors a runner plugin reports, as it already did for its messages.
 - **Stopped and failed T3 Code sessions look like it**: a thread interrupted in T3 Code counts as stopped, and a failed one shows the reason. Long threads show up to 200 messages instead of 20.
 - **Ask Zeno with an external runner no longer waits forever**: a reply now also ends when the runner goes idle after it, and a follow-up no longer briefly shows the previous reply. Long replies need far less processor time, because Zeno asks the runner less often.
+- **"Stopped" means stopped**: when an external runner cannot stop, or Ask Zeno's time limit ends a turn, Zeno no longer claims that the work ended. It says that the task may still be running and where to stop it; the technical reason is in the log.
+- **External runners are told what they really have**: their agents were told that `git push` is locked and to use Zeno's tools, but neither reaches them. They now learn that they have no Zeno tools, to change code in a separate worktree, and to put reply drafts into the answer. The rule that merging, pushing and releasing need your word stays. Ask Zeno with such a runner no longer claims that it can hand out work.
 
 ## [0.11.0] - 2026-12-29
 

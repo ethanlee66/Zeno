@@ -1939,7 +1939,7 @@ fn en_prompts() {
     for (i, cfg) in [brain::BrainConfig { chat_permission_mode: brain::ChatPermissionMode::FullAccess, ..Default::default() }, brain::BrainConfig { provider: "claude".into(), ..Default::default() }, brain::BrainConfig::default()].iter().enumerate() {
         en(&format!("perm{i}"), cli_permission_rules(loc, cfg, i == 1));
     }
-    for k in ["chat.dispatch.on", "chat.dispatch.off"] { en(k, prompts::text(loc, k)); }
+    for k in ["chat.dispatch.on", "chat.dispatch.off", "chat.dispatch.external"] { en(k, prompts::text(loc, k)); }
     let (sys, user) = compact_messages(loc, None, "- x");
     en("compact", &format!("{sys}\n{user}"));
     let turn = cli_turn_prompt(loc, "SYS", "", "PERM", "", "O");
@@ -2399,6 +2399,49 @@ esac
         let stored: Vec<_> = saved.tool_calls.iter().map(|t| (t.name.as_str(), t.status.as_str(), s(&t.arguments["url"]))).collect();
         assert_eq!(stored, vec![("waiting_for_owner", "complete", "https://app.example.com/t/1".to_string()); 2], "{end}");
     }
+}
+
+/// Stopping a plugin's turn is only called stopped when the plugin says so, and its prompt promises no Zeno tools.
+#[test]
+fn an_external_turn_is_only_stopped_when_the_plugin_stopped() {
+    let root = two_domain_root();
+    let r = root.path();
+    crate::testkit::hide_builtin_clis(r);
+    crate::testkit::set_external_runner(r, "busy", "busy.sh", &format!(r#"#!/bin/sh
+case "$1" in
+  manifest) echo '{{"supports_read_only":true}}' ;;
+  start) cat > '{0}/start.json'; echo '{{"session_id":"busy-1"}}' ;;
+  send) cat > '{0}/send.json'; echo '{{"ok":true}}' ;;
+  status)
+    # A turn nobody stops ends after a few polls instead of never.
+    echo x >> '{0}/polls'; state=running; [ "$(wc -l < '{0}/polls')" -gt 15 ] && state=failed
+    text=first; [ -f '{0}/send.json' ] && text=second
+    printf '%s' '{{"messages":[{{"role":"assistant","text":"'$text'\nhalf"}}],"state":"'$state'"}}' ;;
+  stop) [ -f '{0}/can-stop' ] && {{ echo '{{"ok":true}}'; exit 0; }}; echo "error: unrecognized subcommand 'stop'" >&2; exit 2 ;;
+  *) echo '{{}}' ;;
+esac
+"#, r.display()));
+    write_brain(r, json!({"mode": "disabled"}));
+    let stop_turn = |sid: &'static str| {
+        let body = json!({"domain": "work", "session_id": sid, "engine": "local_cli", "provider": "external:busy", "message": "go"});
+        drive(r, &body, &ChatTicket::new(&body), Launch { interactive: true, ..Launch::new(&body) }, &mut |e, _| if e == "delta" { cancel_session_run(sid); }).unwrap();
+        let saved = read_session(r, sid).unwrap().unwrap().messages.pop().unwrap();
+        (saved.cancelled, saved.error.unwrap_or_default())
+    };
+    let (cancelled, error) = stop_turn("s_nostop1");
+    assert!(!cancelled && error.starts_with("Mock (busy) 没有停下来") && !error.contains("unrecognized"), "{error}");
+
+    fs::write(r.join("can-stop"), "").unwrap();
+    assert_eq!(stop_turn("s_stop0001"), (true, String::new()));
+
+    let external = prompts::text(Locale::ZhCn, "chat.dispatch.external");
+    let first = s(&util::read_json(&r.join("start.json"))["prompt"]);
+    let tail = first.split_once("## 本轮工具权限").unwrap().1;
+    assert!(tail.contains(external) && ["chat.dispatch.on", "chat.dispatch.off"].iter().all(|k| !first.contains(prompts::text(Locale::ZhCn, k))), "{tail}");
+    // Said again when the session goes on, after everything that names a tool.
+    assert_eq!(stop_turn("s_stop0001"), (true, String::new()));
+    let next = s(&util::read_json(&r.join("send.json"))["message"]);
+    assert!(next.rfind("zeno_").is_some_and(|last| last < next.find(external).unwrap() + external.len()), "{next}");
 }
 
 #[test]

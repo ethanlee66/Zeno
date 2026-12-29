@@ -5,8 +5,8 @@
 //! owns exactly one connection: ALPN is pinned to `http/1.1`, every request of a handshake goes over the same
 //! socket, and a dropped keep-alive connection is reopened (and re-authenticated) once. Only `POST` is
 //! implemented. Credentials never appear in errors.
-use super::{imap::Io, ntlm};
-use crate::util::Result;
+use super::ntlm;
+use crate::{tls::Io, util::Result};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use std::io::{Read, Write};
 
@@ -228,5 +228,5 @@ impl Client {
 
 /// Production connector: TCP (20 s timeouts) + rustls with ALPN `http/1.1`.
 pub fn tls_connector(host: String, port: u16) -> Connector {
-    Box::new(move || super::imap::tls_stream(&host, super::imap::tcp_connect(&host, port)?, &[b"http/1.1"]))
+    Box::new(move || crate::tls::tls_stream(&host, super::imap::tcp_connect(&host, port)?, &[b"http/1.1"]))
 }

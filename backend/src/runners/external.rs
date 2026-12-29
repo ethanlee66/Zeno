@@ -7,7 +7,8 @@ use super::{
 };
 use crate::{
     brain::providers,
-    events::redact,
+    events::{log_warn, redact},
+    i18n,
     plugin_package,
     runtime,
     util::{Result, expand, first_str},
@@ -205,9 +206,14 @@ impl TaskRunner for ExternalRunner {
         self.run_json(root, &args, 25.0, Some(&payload), &format!("外部执行器 {} send 失败", self.name))
     }
 
+    /// An error is what the owner reads; the technical reason goes to the log.
     fn stop_session(&self, root: &Path, session_id: &str) -> Result<Value> {
         let args = vec!["stop".into(), session_id.into()];
-        self.run_json(root, &args, 15.0, None, &format!("外部执行器 {} stop 失败", self.name))
+        self.run_json(root, &args, 15.0, None, &format!("外部执行器 {} stop 失败", self.name)).map_err(|why| {
+            log_warn(root, &why);
+            let label = trim_opt(self.cfg.label.as_deref()).map_or_else(|| self.capabilities(root).label, str::to_string);
+            i18n::t(root, "err.runner_stop_failed", &[("label", &label)])
+        })
     }
 
     fn open_external(&self, root: &Path, session_id: &str, workspace_path: &Path) -> Result<Value> {

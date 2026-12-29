@@ -127,6 +127,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("err.coding_loop_type", "{key} 类型无效（应为 {expected}）", "{key} has the wrong type (expected {expected})"),
     ("err.coding_loop_range", "{key} 必须在 {min} 到 {max} 之间", "{key} must be between {min} and {max}"),
     ("err.coding_loop_model_unknown", "{key}：当前任务执行器没有可用的模型 {provider} / {model}，请在执行器中启用后再选择", "{key}: the active runner does not list the model {provider} / {model}; enable it in the runner first"),
+    ("err.runner_stop_failed", "{label} 没有停下来，任务可能还在运行。请到 {label} 里停止。", "{label} did not stop, and the task may still be running. Stop it in {label}."),
     ("err.coding_loop_unknown_runner", "未注册的任务执行器：{runner}", "Unknown task runner: {runner}"),
     ("err.coding_loop_runner_unavailable", "任务执行器 {runner} 当前不可用，无法校验所选模型；请先让该执行器可用，或只选择「执行器默认」", "The task runner {runner} is not available, so the selected model cannot be checked; make the runner available first or pick the runner default"),
 

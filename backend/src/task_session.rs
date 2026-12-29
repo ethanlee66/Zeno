@@ -614,6 +614,14 @@ pub fn agreements_section(loc: Locale, lines: &str) -> String {
     prompts::tr(loc, "session.agreements", &[("lines", lines.trim())])
 }
 
+/// The rules every session prompt ends with. `external`: the session runs on a plugin (`runners::is_external`), without
+/// the `git push` lock and without the `zeno_*` tools the sections before it name.
+fn handoff_section(loc: Locale, external: bool) -> String {
+    let lock = if external { "" } else { prompts::text(loc, "session.handoff.push_lock") };
+    let rules = prompts::tr(loc, "session.handoff", &[("push_lock", lock)]);
+    if external { rules + prompts::text(loc, "session.external_runner") } else { rules }
+}
+
 /// Lightweight conversational closing sections for inline Todo ADE turns running without a pre-allocated git repository
 /// (`workspace_kind == "session_dir"` and no formal acceptance checklist): skips `DELIVERY.md` ceremony while
 /// listing domain repositories for direct code reading and on-demand `zeno_prepare_worktree` branch editing.
@@ -623,6 +631,7 @@ pub fn ade_chat_closing_sections_with_repos(
     domain: &str,
     repos: &[crate::projects::ProjectRepo],
     ext_inputs_dir: Option<&Path>,
+    external: bool,
 ) -> String {
     let mut out = String::new();
     let names = input_file_names(inputs);
@@ -646,7 +655,7 @@ pub fn ade_chat_closing_sections_with_repos(
     if let Some(dir) = ext_inputs_dir.and_then(Path::parent) {
         out.push_str(&prompts::tr(loc, "session.ade_chat.folder", &[("dir", &dir.to_string_lossy())]));
     }
-    out.push_str(prompts::text(loc, "session.handoff"));
+    out.push_str(&handoff_section(loc, external));
     out
 }
 
@@ -664,6 +673,7 @@ pub fn closing_sections(
     inputs: &[InputRef],
     checks: &[String],
     ext_inputs_dir: Option<&Path>,
+    external: bool,
 ) -> String {
     let mut out = String::new();
     if !acceptance.is_empty() || kind == SESSION_DIR {
@@ -694,7 +704,7 @@ pub fn closing_sections(
         };
         out.push_str(&prompts::tr(loc, "session.self_check.code", &[("commands", commands.trim_end())]));
     }
-    out.push_str(prompts::text(loc, "session.handoff"));
+    out.push_str(&handoff_section(loc, external));
     out
 }
 

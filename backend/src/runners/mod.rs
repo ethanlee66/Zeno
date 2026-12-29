@@ -770,6 +770,12 @@ pub fn is_managed_cli_runner(id: &str) -> bool {
     matches!(id.trim(), "claude" | "codex" | "agy" | "opencode" | "fast")
 }
 
+/// Whether the runner is a plugin. Another program starts its agent, so nothing Zeno sets for its own runners reaches it:
+/// no `zeno_*` tools and no `git push` lock.
+pub fn is_external(id: &str) -> bool {
+    id.trim().starts_with("external:")
+}
+
 pub fn active_runner_id(root: &Path) -> String {
     registry::active_id(root)
 }
@@ -957,13 +963,13 @@ pub fn send_followup_with_meta(
     if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
     let raw = message.trim();
     if raw.is_empty() { return Err("消息内容不能为空".into()); }
-    let prompt = crate::next_input::with_reminder(crate::runtime::locale(root), raw, meta.release_ok, meta.plan_only);
+    let with_reminder = |external: bool| crate::next_input::with_reminder(crate::runtime::locale(root), raw, meta.release_ok, meta.plan_only, external);
     if managed_cli::read_meta(root, sid)?.is_some() {
         let fallback_display = providers::redact_secrets(raw);
         return managed_cli::send_followup_with_meta(
             root,
             sid,
-            &prompt,
+            &with_reminder(false),
             FollowupMeta { display: meta.display.or(Some(&fallback_display)), ..meta },
         );
     }
@@ -972,7 +978,7 @@ pub fn send_followup_with_meta(
     if !caps.supports_followup {
         return Err(format!("执行器 {} 不支持向已有会话发送跟进消息", caps.label));
     }
-    runner.send_followup(root, sid, &prompt)
+    runner.send_followup(root, sid, &with_reminder(is_external(runner.id())))
 }
 
 pub fn stop_session(root: &Path, runner_id: Option<&str>, session_id: &str) -> Result<Value> {

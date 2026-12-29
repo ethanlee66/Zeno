@@ -733,10 +733,10 @@ mod tests {
         };
         assert!(assess(tmp.path(), &p, true, None, &[Some("方案如下")]).is_none());
 
-        let plan_zh = next_input::with_reminder(Locale::ZhCn, "请给方案", false, true);
-        let plan_en = next_input::with_reminder(Locale::En, "Give a plan", false, true);
-        let code_zh = next_input::with_reminder(Locale::ZhCn, "修复超时", false, false);
-        let code_en = next_input::with_reminder(Locale::En, "Fix timeout", false, false);
+        let plan_zh = next_input::with_reminder(Locale::ZhCn, "请给方案", false, true, false);
+        let plan_en = next_input::with_reminder(Locale::En, "Give a plan", false, true, false);
+        let code_zh = next_input::with_reminder(Locale::ZhCn, "修复超时", false, false, false);
+        let code_en = next_input::with_reminder(Locale::En, "Fix timeout", false, false, false);
         assert!(!plan_zh.contains("验证命令") && !plan_en.contains("verification commands"));
         assert!(code_zh.contains("验证命令") && code_zh.contains("未验证项及原因"));
         assert!(code_en.contains("verification commands") && code_en.contains("unverified items"));

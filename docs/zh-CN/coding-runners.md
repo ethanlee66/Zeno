@@ -85,7 +85,11 @@ node scripts/pack-runner-plugin.mjs /tmp/t3-runner --id t3 --label "T3 Code" --v
 
 T3 Code 线程使用 T3 Code 自己的权限设置，Zeno 看不到。它不能只读运行，所以问 Zeno 的对话权限为「逐项确认」（默认）时会拒绝使用 T3 Code。线程等待回答或批准时，待办和对话里会显示「等你处理」和链接，请到 T3 Code 里处理。
 
-模型列表来自 T3 Code 自己保存的文件，T3 Code 更新后可能不完整（[说明](../design/t3-runner.md)）。
+在 Zeno 里点「停止」会中止线程当前的运行。为此 Zeno 会向 T3 Code 申请一个 1 分钟有效的凭据，只在这台电脑上使用，用完立即撤销，不保存。停不下来时，Zeno 会提示任务可能还在运行，请到 T3 Code 里停止。
+
+Zeno 自己的工具（`zeno_*`）和 `git push` 锁对外部执行器不起作用。Zeno 会把这一点告诉 Agent，并写明合并、推送、发布必须由你点名，但没有强制手段。
+
+模型列表来自 T3 Code 自己保存的文件，T3 Code 更新后可能不完整；停止也依赖未公开的接口（[说明](../design/t3-runner.md)）。
 
 ## 编写外部执行器插件（`zeno-runner-v1`）
 
@@ -108,7 +112,7 @@ T3 Code 线程使用 T3 Code 自己的权限设置，Zeno 看不到。它不能�
 2. `<cmd> start` ← 从 `stdin` 读取 `StartSessionRequest` JSON，返回 `{ "session_id", "worktree_path?", "branch?", "link?", "provider?", "model?" }`。
 3. `<cmd> status <session_id> [--messages <N>]` → 返回 `SessionSnapshot` JSON（`state` 为 `running|idle|completed|failed|cancelled`，以及 `messages`、`provider`、`model`、`branch`、`worktree_path`、`error`、`waiting_for_owner` 等）。Zeno 会去除 `messages` 与 `error` 里的敏感信息。`running` 的回合需要主人在你的应用里回答或批准时，返回 `"waiting_for_owner": true`；Zeno 会显示「等你处理」，并用 `link`（http 或 https，手机端只打开 https）提供打开入口。在问 Zeno 里，`idle` 要等本轮的新回复出现后才算结束，此前 Zeno 会继续等待。
 4. `<cmd> send <session_id>`（当 `supports_followup: true` 时可选）← 从 `stdin` 读取 `{ "message", "mode?" }`。
-5. `<cmd> stop <session_id>`（可选）→ 中止正在运行的回合并保留已流式输出的内容与续接句柄。
+5. `<cmd> stop <session_id>`（可选）→ 中止正在运行的回合并保留已流式输出的内容与续接句柄，在 15 秒内输出 JSON，如 `{ "ok": true }`。只有回合确实已经结束（包括本来就没有运行）才能以 `0` 退出。退出码不为 `0` 或没有实现这个命令时，Zeno 会告诉主人任务可能还在运行、请到你的应用里停止；`stderr` 的内容写入 Zeno 的日志。
 6. `<cmd> models`（当 `supports_model_catalog: true` 时可选）→ 返回 `{ "default?", "providers": [...] }`。
 7. `<cmd> open`（当 `supports_open_external: true` 时可选）← 从 `stdin` 读取 `{ "session_id", "workspace_path" }`。
 
