@@ -168,7 +168,7 @@ function SidebarBody({
             aria-label="Zeno"
             className="flex shrink-0 items-center justify-center rounded-lg p-0.5 transition active:scale-[0.95]"
           >
-            <ZenoLogo size={28} busy={Boolean(syncing)} sign={brandSign(askNeedsApproval, hasAlerts)} brief sleepy hovered={brandHovered} pokeSignal={pokeCount} listenReactions={shown && !onCloseMobile} paused={!shown} />
+            <ZenoLogo size={28} busy={Boolean(syncing)} sign={brandSign(askNeedsApproval, hasAlerts)} brief sleepy expressive hovered={brandHovered} pokeSignal={pokeCount} listenReactions={shown && !onCloseMobile} paused={!shown} />
           </button>
           <Popover open={brandMenuOpen} onOpenChange={setBrandMenuOpen}>
             <PopoverTrigger asChild>

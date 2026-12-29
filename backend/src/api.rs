@@ -348,9 +348,11 @@ mod locale_tests {
     fn the_logo_is_saved_next_to_the_other_settings() {
         let root = util::test_root();
         let mut api = Api::new(root.path());
-        let logo = format!("z2-2059dd-ffffff-fffdfa-1-e8dt8k-{}-{}", "a0".repeat(96), "1z".repeat(16));
+        let logo_v2 = format!("z2-2059dd-ffffff-fffdfa-1-e8dt8k-{}-{}", "a0".repeat(96), "1z".repeat(16));
+        let logo = format!("z3-161b26-7be8ff-f4ca6c-43-e8dt8k-{}-{}", "a0".repeat(96), "1z".repeat(16));
         api.put("/api/settings/locale", &json!({"locale": "en"})).unwrap();
         assert_eq!(api.get("/api/settings/appearance", &[]).unwrap(), (200, json!({"ok": true, "logo": null})));
+        assert_eq!(api.put("/api/settings/appearance", &json!({"logo": logo_v2})).unwrap(), (200, json!({"ok": true, "logo": logo_v2})));
         assert_eq!(api.put("/api/settings/appearance", &json!({"logo": logo})).unwrap(), (200, json!({"ok": true, "logo": logo})));
         assert_eq!(api.get("/api/settings/appearance", &[]).unwrap().1["logo"], json!(logo));
         for bad in [json!({"logo": "cobalt"}), json!({"logo": format!("{logo}\"><svg>")}), json!({"logo": logo.repeat(2)}), json!({"logo": 1}), json!({})] {
