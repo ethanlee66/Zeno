@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-29
+
 ### Added
 
 - **Materials, personalities and mecha suit-up for your Zeno**: in **Settings → General → Appearance**, pick a material (fur, smooth, metal, slime or a 3D-turning Iron Man–style mecha with suit-up and visor toggle), a sixth mecha preset, and a motion personality (classic, lively, quiet or tsundere). Existing `z2-` logos keep decoding; phones need the updated app to read the new `z3-` format (older builds fall back to the standard logo and theme color).
