@@ -18,6 +18,7 @@ import { isMacPlatform, shortcutHint } from "../../utils/shortcuts";
 import { mayHaveCard } from "../../utils/todoCard";
 import { agentPhase } from "../../utils/todoMeta";
 import type { ToastFn } from "../../utils/useTodoActions";
+import { ShareBar } from "../ask/AskComposerParts";
 import { QuestionPanel } from "../ask/QuestionPanel";
 import type { PlanTopic } from "../ask/usePlanApproval";
 import { usePlanDock } from "../ask/usePlanDock";
@@ -25,7 +26,7 @@ import { ChangesButton, ChangesRow } from "../changes/ChangesParts";
 import { useCodeChanges } from "../changes/useCodeChanges";
 import { DetailTopBar, SourceEvidence } from "../DetailPane";
 import {
-  SessionComposer, SessionQueuedMessages, useAgentSession, ZenoSessionThread,
+  SessionComposer, SessionQueuedMessages, useAgentSession, useSessionShare, ZenoSessionThread,
   type AgentSessionHandle,
 } from "../session";
 import { TodoActionsMenu } from "../TodoBits";
@@ -206,6 +207,8 @@ export function TodoWorkbenchPane({
   const onPlanAnswered = useCallback(() => { session.handleTurnSettled(); }, [session.handleTurnSettled]);
   const { dock, controller, placeholder } = usePlanDock({ session, plan, onAnswered: onPlanAnswered, onToast });
   const changes = useCodeChanges({ scope: { domain, todoId: todo.id }, title: plainTitle, session, onToast });
+  const share = useSessionShare({ proposals: session.sessionProposals, resetKey: entity.key, onToast });
+  const sharing = share.selection.selected !== null;
 
   const results = useMemo(() => todoResults(session.sessionProposals, draft), [session.sessionProposals, draft]);
   /** False when the panel was not on screen, so Esc can go on to close the to-do. */
@@ -523,6 +526,7 @@ export function TodoWorkbenchPane({
           {session.sessionProposals.length > 0 && (
             <ZenoSessionThread
               domain={domain}
+              share={share}
               proposals={session.sessionProposals}
               runners={session.runnerModels?.runners}
               reloadSignal={session.reloadSignal}
@@ -551,7 +555,7 @@ export function TodoWorkbenchPane({
 
       <div className="relative shrink-0">
         <AnimatePresence>
-          {showScrollBottom && hasSessionTurns && (
+          {showScrollBottom && hasSessionTurns && !sharing && (
             <motion.div
               initial={{ opacity: 0, y: 10, scale: 0.9 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -571,14 +575,20 @@ export function TodoWorkbenchPane({
             </motion.div>
           )}
         </AnimatePresence>
-        {dock.step && <div className="px-6 sm:px-8"><div className="mx-auto max-w-[680px]"><QuestionPanel dock={dock} /></div></div>}
-        <SessionComposer
-          ref={composerRef}
-          domain={domain}
-          controller={controller}
-          placeholder={placeholder}
-          onToast={onToast}
-        />
+        {sharing ? (
+          <div className="px-6 pt-2 pb-4 sm:px-8"><div className="mx-auto max-w-[680px]"><ShareBar selection={share.selection} /></div></div>
+        ) : (
+          <>
+            {dock.step && <div className="px-6 sm:px-8"><div className="mx-auto max-w-[680px]"><QuestionPanel dock={dock} /></div></div>}
+            <SessionComposer
+              ref={composerRef}
+              domain={domain}
+              controller={controller}
+              placeholder={placeholder}
+              onToast={onToast}
+            />
+          </>
+        )}
       </div>
     </>
   );

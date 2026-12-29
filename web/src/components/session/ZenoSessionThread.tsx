@@ -7,6 +7,8 @@ import type { ActionProposal, DomainId, RunnerSummary } from "../../types";
 import { errMsg, stableStringify } from "../../utils/common";
 import { previewItemsFromTaskInputs } from "../../utils/filePreviewBus";
 import type { ToastFn } from "../../utils/useTodoActions";
+import { noteTitle } from "../notes/noteTitle";
+import { SaveToObsidianDialog, type SaveToObsidianSource } from "../notes/SaveToObsidianDialog";
 import { SessionDetailDrawer } from "../SessionDetailDrawer";
 import { buildTurnGroups } from "../sessionDetailHelpers";
 import { isSessionStateActive, useSessionDetailStream } from "../useSessionDetailStream";
@@ -16,7 +18,9 @@ import { readOwnerMessage } from "./ownerText";
 import { lastNextInput, stripNextInput } from "./nextInput";
 import { SessionTurnRow } from "./SessionTurnRow";
 import type { EditableTurn, ResendTurn, SessionTurnItem, TurnRef } from "./sessionTypes";
+import { shareMessagesOf } from "./shareTurns";
 import { answersOf, splitTurn, waitingCall } from "./turnParts";
+import type { SessionShare } from "./useSessionShare";
 
 /** Name of the engine a session was started on ("" when unknown). */
 function sessionEngineName(p: ActionProposal, runners?: RunnerSummary[]): string {
@@ -48,6 +52,8 @@ interface TurnEditProps {
 }
 
 interface SessionSegmentStreamProps extends TurnEditProps {
+  share: SessionShare;
+  onSaveNote: (source: SaveToObsidianSource) => void;
   domain: DomainId;
   proposal: ActionProposal;
   runners?: RunnerSummary[];
@@ -70,6 +76,8 @@ interface SessionSegmentStreamProps extends TurnEditProps {
 }
 
 function SessionSegmentStream({
+  share,
+  onSaveNote,
   domain,
   proposal,
   runners,
@@ -358,18 +366,33 @@ function SessionSegmentStream({
   const cut = cutRef.current?.snapshot === stream.snapshot && cutRef.current?.cut.proposalId === proposal.id ? cutRef.current.cut.turn : Infinity;
   const edited = editedTurn?.proposalId === proposal.id ? editedTurn.turn : Infinity;
 
+  const shown = turns.filter((turn) => turn.turn < cut).map((turn) => {
+    const isLatestTurn = turn === turns[turns.length - 1];
+    return {
+      turn, isLatestTurn,
+      turnId: `${proposal.id}:${turn.turn}`,
+      turnRunning: isLatestTurn && isActive,
+      activeError: turn.turnError || (isLatestTurn && isFailed ? errorText || tw.turnFailed : undefined),
+    };
+  });
+  share.sources.set(proposal.id, () => shown.flatMap((s) => shareMessagesOf(s.turnId, s.turn, { running: s.turnRunning, error: s.activeError })));
+
+  const { title: sessionTitle } = proposal.payload;
+  const saveNote = useCallback((body: string, userText: string) => onSaveNote({
+    domain, title: noteTitle(body, sessionTitle, userText), content: body, sourceKind: "task_session", todoId: proposal.todo_id ?? undefined,
+  }), [domain, onSaveNote, proposal.todo_id, sessionTitle]);
+
   return (
     <div className="space-y-5">
-      {turns.map((turn, idx) => {
-        if (turn.turn >= cut) return null;
-        const isLatestTurn = idx === turns.length - 1;
-        const turnRunning = isLatestTurn && isActive;
-        const activeError = turn.turnError || (isLatestTurn && isFailed ? errorText || tw.turnFailed : undefined);
+      {shown.map(({ turn, turnId, isLatestTurn, turnRunning, activeError }) => {
         const resend = isLatestProposal && isLatestTurn && isFailed && onRetry ? turn.resend : undefined;
         return (
           <SessionTurnRow
             key={turn.turn}
             turn={turn}
+            turnId={turnId}
+            share={share.rows}
+            onSaveNote={saveNote}
             turnRunning={turnRunning}
             sessionId={stream.sessionId || undefined}
             onPickReply={onPickReply}
@@ -402,6 +425,8 @@ function SessionSegmentStream({
 
 export interface ZenoSessionThreadProps extends TurnEditProps {
   domain: DomainId;
+  /** From `useSessionShare`; the page shows its `ShareBar` in place of the message box. */
+  share: SessionShare;
   /** The session whose messages can be changed. */
   editableProposalId?: string;
   proposals: ActionProposal[];
@@ -425,6 +450,7 @@ export interface ZenoSessionThreadProps extends TurnEditProps {
 
 export function ZenoSessionThread({
   domain,
+  share,
   proposals,
   runners,
   reloadSignal,
@@ -447,6 +473,7 @@ export function ZenoSessionThread({
 }: ZenoSessionThreadProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [latestActive, setLatestActive] = useState(false);
+  const [noteSource, setNoteSource] = useState<SaveToObsidianSource | null>(null);
 
   const handleLatestActive = useCallback((act: boolean) => {
     setLatestActive(act);
@@ -469,6 +496,8 @@ export function ZenoSessionThread({
           <Fragment key={p.id}>
             {idx > 0 && <SessionDivider engine={sessionEngineName(p, runners)} />}
             <SessionSegmentStream
+              share={share}
+              onSaveNote={setNoteSource}
               domain={domain}
               proposal={p}
               runners={runners}
@@ -494,6 +523,7 @@ export function ZenoSessionThread({
         );
       })}
       <div ref={bottomRef} />
+      <SaveToObsidianDialog open={noteSource !== null} source={noteSource} onClose={() => setNoteSource(null)} onToast={onToast} />
     </div>
   );
 }

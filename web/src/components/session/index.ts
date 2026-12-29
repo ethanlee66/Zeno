@@ -5,6 +5,7 @@ export {
   type UseAgentSessionOptions,
 } from "./useAgentSession";
 export { SessionQueuedMessages } from "./SessionQueuedMessages";
+export { useSessionShare } from "./useSessionShare";
 export { ZenoSessionThread, type ZenoSessionThreadProps } from "./ZenoSessionThread";
 export type {
   AgentSessionHandle,

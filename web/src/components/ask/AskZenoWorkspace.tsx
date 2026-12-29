@@ -12,7 +12,7 @@ import { DOM_CLS, domStyle, isSingleSpace, useDomains } from "../../domains";
 import { useT, type Messages } from "../../i18n";
 import type { ChatPermissionMode, ChatSessionSummary, DomainId, DomainScope } from "../../types";
 import { cn } from "../../utils/cn";
-import { errMsg, readJsonStorage, writeJsonStorage } from "../../utils/common";
+import { readJsonStorage, writeJsonStorage } from "../../utils/common";
 import { FAST_EASE, SPRING_POP } from "../../utils/motion";
 import { formatWhen } from "../../utils/todoMeta";
 import type { ToastFn } from "../../utils/useTodoActions";
@@ -21,6 +21,7 @@ import { QueuedMessages } from "../composer/QueuedMessages";
 import { sendAction, type SendSituation } from "../composer/sendAction";
 import { useSteerMode } from "../composer/steerMode";
 import { useReplyDraft } from "../html-view/useReplyDraft";
+import { noteTitle } from "../notes/noteTitle";
 import { SaveToObsidianDialog, type SaveToObsidianSource } from "../notes/SaveToObsidianDialog";
 import { Badge, Button, Dialog, DialogContent, DialogTitle, Tooltip, useConfirm } from "../ui";
 import { ComposerBox, LightboxImage, ShareBar } from "./AskComposerParts";
@@ -32,7 +33,6 @@ import { engineSupportsLiveSteer } from "./engineDisplay";
 import { EnginePicker } from "./EnginePicker";
 import { SessionSidebar, SessionSwitcher } from "./SessionRail";
 import { AskVoiceComposerBridge } from "../voice/VoiceControls";
-import { copyImage, downloadImage, isShareable, renderShareImage, ShareTooLongError } from "./ShareImage";
 import { isThreadMessage, queuedMessage, sessionLabel } from "./askModelHelpers";
 import { ChildTopicPage } from "./ChildTopicPage";
 import { isUnfinished } from "./childTopics";
@@ -42,6 +42,7 @@ import { TopicAnnouncer } from "./TopicAnnouncer";
 import { TopicActionsProvider, type TopicActions } from "./useChildTopics";
 import type { PlanTopic } from "./usePlanApproval";
 import { useQuestionDock } from "./useQuestionDock";
+import { useShareSelection, withQuestion } from "./useShareSelection";
 import { MAIN_SESSION_ID, type AskMessage, type AskZenoController } from "./useAskZeno";
 
 export interface AskZenoWorkspaceProps {
@@ -117,6 +118,9 @@ export function AskZenoWorkspace({
     return { lastAsst, lastAsked, replies };
   }, [messages]);
 
+  const share = useShareSelection({ messages, resetKey: sessionId, domainShort: (id) => domains.byId[id]?.short_label, replies: choiceMeta.replies, onToast });
+  const selecting = share.selected !== null;
+
   const { confirm, dialog: confirmDialog } = useConfirm();
   const ensureDefaultRef = useRef(ensureDefaultSession);
   ensureDefaultRef.current = ensureDefaultSession;
@@ -127,9 +131,6 @@ export function AskZenoWorkspace({
   }, [enterView]);
 
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [selection, setSelection] = useState<Set<string> | null>(null);
-  const [exporting, setExporting] = useState<"copy" | "download" | null>(null);
-  const selecting = selection !== null;
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
@@ -297,44 +298,10 @@ export function AskZenoWorkspace({
     },
   };
 
-  const toggleSelect = useCallback((id: string) => {
-    setSelection((prev) => {
-      if (!prev) return prev;
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  }, []);
   const startShare = (id: string) => {
     if (streaming) { onToast(t.shareBar.busy, { tone: "warning" }); return; }
-    const idx = messages.findIndex((m) => m.id === id);
-    if (idx === -1) return;
-    const next = new Set([id]);
-    for (let i = idx - 1; i >= 0; i--) if (messages[i].role === "user" || messages[i].role === "subagent_report") { next.add(messages[i].id); break; }
-    setSelection(next);
+    share.start(withQuestion(messages, id, (m) => m.role === "user" || m.role === "subagent_report"));
   };
-  const cancelSelection = useCallback(() => setSelection(null), []);
-
-  const shareableIds = useMemo(() => messages.filter(isShareable).map((m) => m.id), [messages]);
-  const selectedMessages = useMemo(() => (selection ? messages.filter((m) => selection.has(m.id) && isShareable(m)) : []), [messages, selection]);
-  const allSelected = shareableIds.length > 0 && selectedMessages.length === shareableIds.length;
-  const toggleSelectAll = () => setSelection(allSelected ? new Set() : new Set(shareableIds));
-
-  useEffect(() => {
-    setSelection(null);
-  }, [sessionId]);
-
-  useEffect(() => {
-    if (!selecting) return;
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (!exporting) setSelection(null);
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [selecting, exporting]);
 
   const openBrainSettings = useCallback(() => { if (mode === "drawer") onClose?.(); settingsSectionRequest.emit("brain"); }, [mode, onClose]);
 
@@ -353,20 +320,11 @@ export function AskZenoWorkspace({
 
   const [saveNoteSource, setSaveNoteSource] = useState<SaveToObsidianSource | null>(null);
   const saveToObsidian = (id: string, body: string) => {
-    const firstHeading = body.match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim();
     const idx = messages.findIndex((m) => m.id === id);
-    let userPrompt = "";
-    for (let i = idx - 1; i >= 0; i--) {
-      if (messages[i].role === "user" && messages[i].content.trim()) {
-        userPrompt = messages[i].content.trim().split("\n")[0];
-        break;
-      }
-    }
-    const fallbackLine = body.trim().split("\n").find((l) => l.trim())?.replace(/^[#>*\-\s]+/, "").trim() ?? "";
-    const rawTitle = firstHeading || todoTitle || userPrompt || fallbackLine || "Zeno";
+    const asked = messages.slice(0, Math.max(0, idx)).filter((m) => m.role === "user" && m.content.trim()).at(-1);
     setSaveNoteSource({
       domain: activeDomain !== "all" ? activeDomain : undefined,
-      title: rawTitle.slice(0, 72),
+      title: noteTitle(body, todoTitle, asked?.content),
       content: body,
       sourceKind: "ask_zeno",
       todoId: todoId ?? undefined,
@@ -392,7 +350,7 @@ export function AskZenoWorkspace({
       openBrainSettings: () => L().openBrainSettings(),
       onToast: (...args) => L().onToast(...args),
       onTodoChanged: () => L().onTodoChanged?.(),
-      toggleSelect,
+      toggleSelect: share.toggle,
       startShare: (id) => L().startShare(id),
       saveToObsidian: (id, body) => L().saveToObsidian(id, body),
       openImage,
@@ -400,23 +358,7 @@ export function AskZenoWorkspace({
       sessionId: () => L().sessionId ?? MAIN_SESSION_ID,
       syncSubagents: (sid, followupStarted) => L().syncSubagents(sid, followupStarted),
     };
-  }, [canOpenMsg, domains, toggleSelect, openImage]);
-
-  const runExport = (kind: "copy" | "download") => {
-    if (exporting || !selectedMessages.length) return;
-    setExporting(kind);
-    const blob = renderShareImage(selectedMessages, ctx.domainShort, choiceMeta.replies);
-    const done = kind === "copy" ? copyImage(blob) : blob.then((b) => { downloadImage(b); return "downloaded" as const; });
-    void done
-      .then((result) => {
-        if (kind === "download") onToast(t.shareBar.downloaded);
-        else if (result === "copied") onToast(t.shareBar.copiedImage);
-        else onToast(t.shareBar.clipboardFallback);
-        setSelection(null);
-      })
-      .catch((err) => onToast(err instanceof ShareTooLongError ? err.message : errMsg(err, t.shareBar.failed), { tone: "error" }))
-      .finally(() => setExporting(null));
-  };
+  }, [canOpenMsg, domains, share.toggle, openImage]);
 
   const composerShared = {
     value: input, onChange: setInput, onSubmit: submitCurrentInput, onStop: stopStreaming, actionOf,
@@ -622,7 +564,7 @@ export function AskZenoWorkspace({
                       m={m} replyText={choiceMeta.replies.get(m.id)}
                       canRetry={!streaming && m.id === choiceMeta.lastAsst && choiceMeta.lastAsked !== undefined}
                       isCompact={isCompact} chatPermissionMode={chatPermissionMode} ctx={ctx}
-                      selecting={selecting} selected={selection?.has(m.id) ?? false}
+                      selecting={selecting} selected={share.selected?.has(m.id) ?? false}
                       staggerOrder={Math.min(8, Math.max(0, messages.length - 1 - idx))}
                     />
                   </div>
@@ -654,12 +596,7 @@ export function AskZenoWorkspace({
               </AnimatePresence>
               <div className={`mx-auto ${threadMaxW}`}>
                 {selecting ? (
-                  <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={FAST_EASE}>
-                    <ShareBar
-                      count={selectedMessages.length} allSelected={allSelected} canSelectAll={shareableIds.length > 0} exporting={exporting}
-                      onToggleAll={toggleSelectAll} onCancel={cancelSelection} onDownload={() => runExport("download")} onCopy={() => runExport("copy")}
-                    />
-                  </motion.div>
+                  <ShareBar selection={share} />
                 ) : (
                   <div>
                     {!openTopic && <QuestionPanel dock={dock} />}
