@@ -97,7 +97,7 @@ v1 不做：iOS、网页远程访问、局域网明文直连、SSH、多台电�
 
 收到 `resolved` 时，客户端按 `ref_id` 撤下通知，不按类型匹配。
 
-**远程消息不能指定本机文件和目录**：控制台发 sessions/send 时可以附上任意路径的文件、换仓库或目录。手机上只接受文字、模型选择，以及用 `{session, id}` 引用的对话附件（`inputs`、`extra_inputs`）；带 `path`、`repo`、`workspace_kind`、`use_worktree`、`base_ref`、`branch` 或其他字段一律返回 `400 remote_send_fields`。
+**远程消息不能指定本机文件和目录**：控制台发 sessions/send 时可以附上任意路径的文件、换仓库或目录。手机上只接受文字、待办卡片动作编号（`card_action`，正文与关联仓库由服务端按卡片记录查表决定）、模型选择，以及用 `{session, id}` 引用的对话附件（`inputs`、`extra_inputs`）；带 `path`、`repo`、`workspace_kind`、`use_worktree`、`base_ref`、`branch` 或其他字段一律返回 `400 remote_send_fields`。
 
 **消息只发一次**：手机在 chat/ask、chat/steer、chat/queue、sessions/send、todos/add 上带请求头 `X-Zeno-Send-Id`（8–64 位字母、数字、`_`、`-`，格式不对返回 `400 invalid_send_id`）。断线后用同一编号重试，如果上一次已经交出去，返回 `409 already_sent`，不会再发一遍。
 
