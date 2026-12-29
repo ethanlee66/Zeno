@@ -82,14 +82,15 @@ export function expireMeta(): void {
 
 /** Everything the lists show, or `null` when a part is missing: a partial answer must not read as "nothing waiting". */
 export async function loadSnapshot(
-  before: { workspaces: Workspace[]; logo: string | null; locale?: string | null },
+  before: { workspaces: Workspace[]; logo: string | null; locale?: string | null; topics?: Topic[] },
 ): Promise<Snapshot | null> {
   const startedAt = Date.now();
   const needMeta = before.workspaces.length === 0 || startedAt - metaLoadedAt > META_TTL_MS;
-  const [cardsReply, permissionsReply, workspacesReply, looksReply, localeReply] = await Promise.all([
+  const [cardsReply, permissionsReply, topicsReply, workspacesReply, looksReply, localeReply] = await Promise.all([
     // `session_live` marks the cards whose session is running now (`session_active`).
     get("/api/proposals?session_live=1"),
     get("/api/chat/permission/pending"),
+    get("/api/chat/sessions"),
     needMeta ? get("/api/domains") : Promise.resolve(null),
     needMeta ? get("/api/settings/appearance") : Promise.resolve(null),
     needMeta ? get("/api/settings/locale") : Promise.resolve(null),
@@ -102,6 +103,7 @@ export async function loadSnapshot(
   return {
     cards: parseCards(cardsReply.body.proposals),
     permissions: parsePermissions(permissionsReply.body.permissions, startedAt),
+    topics: topicsReply?.status === 200 ? parseTopics(topicsReply.body.sessions) : (before.topics ?? []),
     workspaces:
       workspacesReply?.status === 200 ? parseWorkspaces(workspacesReply.body.domains) : before.workspaces,
     logo: looksReply?.status === 200 ? parseLogo(looksReply.body) : before.logo,

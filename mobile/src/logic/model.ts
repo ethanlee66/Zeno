@@ -1,5 +1,6 @@
 /** What the computer sends, read defensively: a missing or odd field never crashes a screen and never looks safer than it is. */
 
+import type { Topic } from "./chat.ts";
 import type { Choice } from "./engine.ts";
 import { parseRich, readingText } from "./rich.ts";
 import { decodeLogo } from "../logo/logoStyle.ts";
@@ -84,6 +85,7 @@ export interface Workspace {
 export interface Snapshot {
   cards: Card[];
   permissions: Permission[];
+  topics?: Topic[];
   workspaces: Workspace[];
   /** As the console writes it down. */
   logo: string | null;
@@ -93,7 +95,8 @@ export interface Snapshot {
 
 export type Item =
   | { kind: "permission"; id: string; permission: Permission }
-  | { kind: "card"; id: string; card: Card };
+  | { kind: "card"; id: string; card: Card }
+  | { kind: "topic"; id: string; topic: Topic };
 
 export const obj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
 export const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -241,7 +244,7 @@ export const isPlanReady = (c: Card): boolean =>
   && !c.running
   && c.designPhase === "design_ready"
   && !PLAN_BLOCKED_SESSION_STATUSES.includes(c.sessionStatus);
-/** Everything waiting for the owner: tool approvals by urgency, then plans, newest first. */
+/** Everything waiting for the owner: tool approvals by urgency, plans, then chat choice questions, newest first. */
 export function waitingItems(s: Snapshot, now: number): Item[] {
   const permissions = s.permissions
     .filter((p) => p.deadline > now)
@@ -251,10 +254,22 @@ export function waitingItems(s: Snapshot, now: number): Item[] {
     .filter(isPlanReady)
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((card): Item => ({ kind: "card", id: card.id, card }));
-  return [...permissions, ...plans];
+  const topics = (s.topics ?? [])
+    .filter((topic) => topic.pendingQuestion)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .map((topic): Item => ({ kind: "topic", id: topic.id, topic }));
+  return [...permissions, ...plans, ...topics];
 }
 export const runningCards = (s: Snapshot): Card[] =>
   s.cards.filter((c) => c.status === "executing" || (c.status === "executed" && c.running));
+
+/** Running chat topics not already surfaced in `waitingItems` (pending choice or active permission). */
+export function runningTopics(s: Snapshot, now: number): Topic[] {
+  const activePermissions = new Set(s.permissions.filter((p) => p.deadline > now).map((p) => p.sessionId));
+  return (s.topics ?? [])
+    .filter((t) => t.running && !t.pendingQuestion && !activePermissions.has(t.id))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
 
 export type CardOutcome = "completed" | "failed" | "cancelled";
 export const RECENT_FINISHED_LIMIT = 8;
@@ -281,14 +296,21 @@ export const finishedCards = (s: Snapshot): Card[] =>
 
 export type WaitingTarget =
   | { kind: "permission"; id: string }
-  | { kind: "card"; id: string };
+  | { kind: "card"; id: string }
+  | { kind: "chat"; id: string };
 
 /** Highest-priority item for the wide split-view detail pane on the Waiting tab. */
 export function defaultWaitingTarget(s: Snapshot, now: number): WaitingTarget | null {
   const firstWaiting = waitingItems(s, now)[0];
-  if (firstWaiting) return { kind: firstWaiting.kind, id: firstWaiting.id };
+  if (firstWaiting) {
+    return firstWaiting.kind === "topic"
+      ? { kind: "chat", id: firstWaiting.id }
+      : { kind: firstWaiting.kind, id: firstWaiting.id };
+  }
   const firstRunning = runningCards(s)[0];
   if (firstRunning) return { kind: "card", id: firstRunning.id };
+  const firstRunningTopic = runningTopics(s, now)[0];
+  if (firstRunningTopic) return { kind: "chat", id: firstRunningTopic.id };
   const firstFinished = finishedCards(s)[0];
   if (firstFinished) return { kind: "card", id: firstFinished.id };
   return null;
@@ -327,7 +349,10 @@ export function putCard(s: Snapshot, card: Card): Snapshot {
 /** What the list shows, to tell a changed list from a refreshed one. */
 export function listKey(s: Snapshot, now: number): string {
   const waiting = waitingItems(s, now).map((i) => `${i.kind}:${i.id}`);
-  const running = runningCards(s).map((c) => c.id);
+  const running = [
+    ...runningCards(s).map((c) => c.id),
+    ...runningTopics(s, now).map((t) => `chat:${t.id}`),
+  ];
   const finished = finishedCards(s)
     .slice(0, RECENT_FINISHED_LIMIT)
     .map((c) => `${c.id}:${cardOutcome(c)}`);

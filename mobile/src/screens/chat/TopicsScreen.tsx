@@ -129,7 +129,7 @@ export function TopicsScreen({ desk, active }: { desk: Desk; active: boolean }):
                     <View style={styles.line}>
                       <Dot color={c.brand} />
                       <Txt size="small" tone="brandInk">
-                        {t.chat.needsOwner}
+                        {topic.pendingQuestion && !topic.pendingPermission ? t.home.choiceWaiting : t.chat.needsOwner}
                       </Txt>
                     </View>
                   )}

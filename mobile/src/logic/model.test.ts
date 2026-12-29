@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { encodeLogo, LOGO_PRESETS } from "../logo/logoStyle.ts";
+import { parseTopics } from "./chat.ts";
 import {
   cardOutcome,
   defaultWaitingTarget,
@@ -21,6 +22,7 @@ import {
   parseWorkspaces,
   putCard,
   runningCards,
+  runningTopics,
   waitingItems,
   type Card,
   type Json,
@@ -271,19 +273,50 @@ test("finished cards parse receipt details, exclude legacy drafts, classify outc
   assert.equal(finishedTime(list.find((c) => c.id === "failed_start")!), Date.parse("2026-12-23T12:00:00Z"));
 });
 
-test("default waiting target follows priority: permissions > plans > running > finished", () => {
+test("default waiting target follows priority: permissions > plans > choice topics > running > finished", () => {
   const done = card("done", { status: "executed", receipt: { session_id: "s1", finished_at: "2026-12-24T10:00:00Z" } });
   const run = card("run", { status: "executed", session_active: true });
   const p = plan("plan");
-  const perm = parsePermissions([{ request_id: "perm", session_id: "s", expires_in_seconds: 60 }], 1000);
+  const perm = parsePermissions([{ request_id: "perm", session_id: "s_perm", expires_in_seconds: 60 }], 1000);
+  const [choiceTopic] = parseTopics([{ id: "s_choice", title: "Pick one", updated_at: "2026-12-24T11:00:00Z", pending_question: true }]);
+  const [runningTopic] = parseTopics([{ id: "main", title: "Main", updated_at: "2026-12-24T10:30:00Z", running: true }]);
   assert.equal(defaultWaitingTarget(snap({}), 1000), null);
   assert.deepEqual(defaultWaitingTarget(snap({ cards: [done] }), 1000), { kind: "card", id: "done" });
-  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run] }), 1000), { kind: "card", id: "run" });
-  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run, p] }), 1000), { kind: "card", id: "plan" });
-  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run, p], permissions: perm }), 1000), {
+  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done], topics: [runningTopic!] }), 1000), { kind: "chat", id: "main" });
+  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run], topics: [runningTopic!] }), 1000), { kind: "card", id: "run" });
+  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run], topics: [choiceTopic!, runningTopic!] }), 1000), {
+    kind: "chat",
+    id: "s_choice",
+  });
+  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run, p], topics: [choiceTopic!] }), 1000), {
+    kind: "card",
+    id: "plan",
+  });
+  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run, p], permissions: perm, topics: [choiceTopic!] }), 1000), {
     kind: "permission",
     id: "perm",
   });
+});
+
+test("topics with pending choices enter waiting items, while running topics deduplicate against waiting choices and active permissions", () => {
+  const topics = parseTopics([
+    { id: "main", updated_at: "2026-12-24T10:00:00Z", running: true },
+    { id: "s_choice_old", updated_at: "2026-12-24T09:00:00Z", pending_question: true, running: true },
+    { id: "s_choice_new", updated_at: "2026-12-24T11:00:00Z", pending_question: true },
+    { id: "s_perm", updated_at: "2026-12-24T12:00:00Z", running: true, pending_permission: true },
+    { id: "s_idle", updated_at: "2026-12-24T08:00:00Z" },
+  ]);
+  const permissions = parsePermissions([{ request_id: "req1", session_id: "s_perm", expires_in_seconds: 60 }], 1000);
+  const s = snap({ topics, permissions });
+  assert.deepEqual(
+    waitingItems(s, 1000).map((i) => `${i.kind}:${i.id}`),
+    ["permission:req1", "topic:s_choice_new", "topic:s_choice_old"],
+  );
+  // While req1 is active, s_perm is deduplicated out of runningTopics; s_choice_old is deduplicated because it asks a choice.
+  assert.deepEqual(runningTopics(s, 1000).map((t) => t.id), ["main"]);
+  // Once req1 expires, s_perm returns to runningTopics if still running.
+  assert.deepEqual(runningTopics(s, 70_000).map((t) => t.id), ["s_perm", "main"]);
+  assert.notEqual(listKey(snap({ topics }), 1000), listKey(snap({}), 1000));
 });
 
 test("split-pane list width adapts cleanly across narrow and wide foldables", () => {

@@ -89,6 +89,8 @@ export interface Topic {
   domain: string;
   updatedAt: number;
   running: boolean;
+  pendingPermission: boolean;
+  pendingQuestion: boolean;
   needsOwner: boolean;
   /** The topics Zeno opened from this one, in that order. */
   children: Child[];
@@ -285,15 +287,21 @@ export function parseTopics(raw: unknown): Topic[] {
   return list(raw)
     .map(obj)
     .filter((s) => str(s.id))
-    .map((s) => ({
-      id: str(s.id),
-      title: str(s.title).trim(),
-      domain: str(s.domain) || "all",
-      updatedAt: time(s.updated_at),
-      running: s.running === true,
-      needsOwner: s.pending_permission === true,
-      children: parseChildren(s.children),
-    }))
+    .map((s) => {
+      const pendingPermission = s.pending_permission === true;
+      const pendingQuestion = s.pending_question === true;
+      return {
+        id: str(s.id),
+        title: str(s.title).trim(),
+        domain: str(s.domain) || "all",
+        updatedAt: time(s.updated_at),
+        running: s.running === true,
+        pendingPermission,
+        pendingQuestion,
+        needsOwner: pendingPermission || pendingQuestion,
+        children: parseChildren(s.children),
+      };
+    })
     .sort((a, b) => Number(b.id === MAIN) - Number(a.id === MAIN) || b.updatedAt - a.updatedAt);
 }
 

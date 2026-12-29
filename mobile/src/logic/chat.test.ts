@@ -166,13 +166,20 @@ test("a key heard here is not used for the message that replaced it", () => {
 
 test("topics: the main chat first, then the newest", () => {
   const topics = parseTopics([
-    { id: "s_1", updated_at: "2026-12-01T00:00:00Z" },
+    { id: "s_1", updated_at: "2026-12-01T00:00:00Z", pending_question: true },
     { id: "main", updated_at: "2026-11-01T00:00:00Z", running: true },
     { id: "s_2", updated_at: "2026-12-02T00:00:00Z", pending_permission: true },
     {},
   ]);
   assert.deepEqual(topics.map((x) => x.id), ["main", "s_2", "s_1"]);
-  assert.deepEqual([topics[0]?.running, topics[1]?.needsOwner], [true, true]);
+  assert.deepEqual(
+    topics.map((x) => [x.running, x.pendingPermission, x.pendingQuestion, x.needsOwner]),
+    [
+      [true, false, false, false],
+      [false, true, false, true],
+      [false, false, true, true],
+    ],
+  );
   assert.deepEqual(topics.map((x) => x.children), [[], [], []]);
   const [parent] = parseTopics([{ id: "s_3", children: [{ id: "c1", parent_chat: "s_3" }] }]);
   assert.deepEqual(parent?.children.map((c) => [c.id, c.parent]), [["c1", "s_3"]]);

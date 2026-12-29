@@ -6,12 +6,14 @@ import { Bones } from "../../Bones";
 import { useNow, useSettled, type Inbox } from "../../hooks";
 import { t, toolTitle } from "../../i18n";
 import { Icon, Spinner, TimeRing } from "../../Icons";
+import { MAIN } from "../../logic/chat.ts";
 import {
   RECENT_FINISHED_LIMIT,
   cardOutcome,
   finishedCards,
   finishedTime,
   runningCards,
+  runningTopics,
   waitingItems,
   type Card as TaskCard,
   type Item,
@@ -34,6 +36,11 @@ function lineOf(item: Item): { head: string; domain: string } {
       return { head: toolTitle(item.permission.tool), domain: item.permission.domain };
     case "card":
       return { head: item.card.title || t.common.untitled, domain: item.card.domain };
+    case "topic":
+      return {
+        head: item.topic.id === MAIN ? t.chat.title : item.topic.title || t.chat.newTopic,
+        domain: item.topic.domain,
+      };
   }
 }
 
@@ -44,6 +51,8 @@ function timeText(item: Item, now: number): string {
       return t.home.left(clock(secondsLeft(item.permission.deadline, now)));
     case "card":
       return t.age(now - item.card.createdAt);
+    case "topic":
+      return item.topic.updatedAt > 0 ? t.age(now - item.topic.updatedAt) : "";
   }
 }
 
@@ -65,7 +74,9 @@ function Line({ item, data, now, selected, onOpen }: {
 }) {
   const c = useTheme();
   const { head, domain } = lineOf(item);
-  const color = colorOf(data, domain);
+  const showWorkspace = Boolean(domain) && domain !== "all";
+  const color = showWorkspace ? colorOf(data, domain) : c.brand;
+  const age = timeText(item, now);
   return (
     <ItemCard selected={selected} color={color} onPress={onOpen}>
       {item.kind === "permission" ? (
@@ -75,6 +86,8 @@ function Line({ item, data, now, selected, onOpen }: {
             <Icon name="key" size={16} color={c.brandInk} />
           </View>
         </View>
+      ) : item.kind === "topic" ? (
+        <Tile icon="chat" color={c.brand} />
       ) : (
         <Tile icon="plan" color={c.amberDot} />
       )}
@@ -88,15 +101,22 @@ function Line({ item, data, now, selected, onOpen }: {
           </Txt>
         )}
         <View style={styles.wrap}>
-          <WorkspaceTag data={data} id={domain} />
+          {showWorkspace && <WorkspaceTag data={data} id={domain} />}
           {item.kind === "card" && (
             <Txt size="small" medium tone="amber">
               {t.state.planReady}
             </Txt>
           )}
-          <Txt size="small" tone="inkMuted" style={styles.digits}>
-            {timeText(item, now)}
-          </Txt>
+          {item.kind === "topic" && (
+            <Txt size="small" medium tone="brandInk">
+              {t.home.choiceWaiting}
+            </Txt>
+          )}
+          {Boolean(age) && (
+            <Txt size="small" tone="inkMuted" style={styles.digits}>
+              {age}
+            </Txt>
+          )}
         </View>
       </View>
       <Icon name="next" size={16} color={c.strong} />
@@ -239,6 +259,8 @@ export function WaitingTab({
   };
   const waiting = data ? waitingItems(data, now) : [];
   const running = data ? runningCards(data) : [];
+  const activeTopics = data ? runningTopics(data, now) : [];
+  const runningTotal = running.length + activeTopics.length;
   const finished = data ? finishedCards(data) : [];
   const failedCount = finished.filter((card) => cardOutcome(card) === "failed").length;
   const activeFilter = failedCount > 0 ? recentFilter : "all";
@@ -246,7 +268,7 @@ export function WaitingTab({
   const recentShown = filteredFinished.slice(0, RECENT_FINISHED_LIMIT);
   const hasMoreHistory = finished.length > RECENT_FINISHED_LIMIT;
   const isTotallyEmpty =
-    data !== null && waiting.length === 0 && running.length === 0 && finished.length === 0 && !failed;
+    data !== null && waiting.length === 0 && runningTotal === 0 && finished.length === 0 && !failed;
   const pickFilter = (next: "all" | "failed") => {
     if (next === activeFilter) return;
     native.haptic("step");
@@ -274,14 +296,16 @@ export function WaitingTab({
         <View style={styles.stack}>
           {waiting.map((item) => {
             const key = `${item.kind}:${item.id}`;
+            const route: Route = item.kind === "topic" ? { kind: "chat", id: item.id } : { kind: item.kind, id: item.id };
+            const routeId = item.kind === "topic" ? `chat:${item.id}` : key;
             return (
               <Animated.View key={key} entering={FadeIn.duration(220)} exiting={FadeOut.duration(160)} layout={LinearTransition.duration(260)}>
                 <Line
                   item={item}
                   data={data}
                   now={now}
-                  selected={selected === key}
-                  onOpen={() => onOpen({ kind: item.kind, id: item.id })}
+                  selected={selected === routeId}
+                  onOpen={() => onOpen(route)}
                 />
               </Animated.View>
             );
@@ -296,18 +320,49 @@ export function WaitingTab({
           </Txt>
         </Animated.View>
       )}
-      {data && running.length > 0 && (
+      {data && runningTotal > 0 && (
         <Animated.View layout={LinearTransition.duration(260)} style={local.group}>
-          <Label count={running.length}>{t.home.running}</Label>
+          <Label count={runningTotal}>{t.home.running}</Label>
           <Card>
+            {activeTopics.map((topic, i) => {
+              const isSelected = selected === `chat:${topic.id}`;
+              const showWorkspace = Boolean(topic.domain) && topic.domain !== "all";
+              return (
+                <Press key={`chat:${topic.id}`} flat selected={isSelected} onPress={() => onOpen({ kind: "chat", id: topic.id })}>
+                  {(pressed) => (
+                    <View style={[styles.line, local.runningCard, (pressed || isSelected) && { backgroundColor: c.held }]}>
+                      <Spinner size={20} />
+                      <View style={[styles.line, local.runningText, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line }]}>
+                        <View style={styles.itemBody}>
+                          <Txt lines={2}>
+                            {topic.id === MAIN ? t.chat.title : topic.title || t.chat.newTopic}
+                          </Txt>
+                          <View style={styles.wrap}>
+                            <View style={local.filesTag}>
+                              <Icon name="chat" size={12} color={c.brandInk} />
+                              <Txt size="small" tone="brandInk">
+                                {t.home.chatRunning}
+                              </Txt>
+                            </View>
+                            {showWorkspace && <WorkspaceTag data={data} id={topic.domain} />}
+                          </View>
+                        </View>
+                        <Icon name="next" size={16} color={c.strong} />
+                      </View>
+                    </View>
+                  )}
+                </Press>
+              );
+            })}
             {running.map((card, i) => {
               const isSelected = selected === `card:${card.id}`;
+              const needsTopLine = i > 0 || activeTopics.length > 0;
               return (
                 <Press key={card.id} flat selected={isSelected} onPress={() => onOpen({ kind: "card", id: card.id })}>
                   {(pressed) => (
                     <View style={[styles.line, local.runningCard, (pressed || isSelected) && { backgroundColor: c.held }]}>
                       <Spinner size={20} />
-                      <View style={[styles.line, local.runningText, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line }]}>
+                      <View style={[styles.line, local.runningText, needsTopLine && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line }]}>
                         <Txt lines={2} style={styles.shrink}>
                           {card.title || t.common.untitled}
                         </Txt>
