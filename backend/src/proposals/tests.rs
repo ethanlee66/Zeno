@@ -1124,3 +1124,92 @@ fn harvest_stream_completion_settles_todo_summary_cache_and_workbench_immediatel
         updated_todo.details
     );
 }
+
+#[test]
+fn design_first_harvest_only_enters_design_ready_when_completed_with_plan() {
+    let tmp = setup_repo();
+    let r = tmp.path();
+    let seed_design = |title: &str, sid: &str| {
+        seed_p(r, title, |d| {
+            d["status"] = json!("executed");
+            d["payload"]["design_first"] = json!(true);
+            d["receipt"] = json!({
+                "runner_id": "external:stub",
+                "session_id": sid,
+                "title": title,
+                "repo_path": r.join("code/service-a").to_string_lossy(),
+                "executed_at": iso_now(),
+                "design_phase": "design",
+            });
+        })
+    };
+
+    // 1. Failed design turn: must stay out of `design_ready`, never create `.design.md`, record redacted failure summary,
+    //    avoid the "方案待审" notice, reject approval, and keep `blocks_verification` true for retry follow-ups.
+    let p_fail = seed_design("失败方案", "sess_df_fail");
+    let fail_snap = SessionSnapshot {
+        state: SessionState::Failed,
+        updated_at: Some(iso_now()),
+        error: Some("upstream 502 token=secret_abcdef123456".into()),
+        ..Default::default()
+    };
+    let row_fail = harvest_probed(r, &get_p(r, &p_fail), &fail_snap, false).expect("harvest failed design");
+    assert_eq!((&row_fail["session_status"], &row_fail["design_ready"], &row_fail["session_failed"]), (&json!("failed"), &json!(false), &json!(true)));
+    let doc_fail = get_p(r, &p_fail);
+    let rec_fail = doc_fail.receipt.as_ref().unwrap();
+    assert_eq!(rec_fail.design_phase.as_deref(), Some("design"));
+    assert!(!rec_fail.is_design_ready() && rec_fail.session_failed());
+    assert!(!design_plan_path(r, "work", &p_fail).exists(), "failed design turn must not create empty .design.md");
+    let fail_summary = read_session_summary(r, &doc_fail).unwrap_or_default();
+    assert!(fail_summary.contains("upstream 502") && !fail_summary.contains("secret_abcdef123456"), "{fail_summary}");
+    assert_eq!(finished_notice_meta(rec_fail), ("执行失败", "notify.session_finished.title"));
+    assert!(crate::verify::design::blocks_verification(&doc_fail));
+    assert_eq!(crate::verify::design::api_send(r, "work", &p_fail, &json!({"expected_hash": "x"}), true).unwrap().0, 409);
+
+    // 2. Cancelled design turn: same guard, never enters `design_ready` or writes `.design.md`.
+    let p_cancel = seed_design("取消方案", "sess_df_cancel");
+    let cancel_snap = SessionSnapshot { state: SessionState::Cancelled, updated_at: Some(iso_now()), ..Default::default() };
+    let row_cancel = harvest_probed(r, &get_p(r, &p_cancel), &cancel_snap, false).expect("harvest cancelled design");
+    assert_eq!((&row_cancel["session_status"], &row_cancel["design_ready"], &row_cancel["session_failed"]), (&json!("cancelled"), &json!(false), &json!(true)));
+    let rec_cancel = get_p(r, &p_cancel).receipt.unwrap();
+    assert_ne!(rec_cancel.design_phase.as_deref(), Some("design_ready"));
+    assert!(!design_plan_path(r, "work", &p_cancel).exists());
+    assert_eq!(finished_notice_meta(&rec_cancel), ("已取消", "notify.session_finished.title"));
+
+    // 3. Completed design turn with empty output: never creates a 0-byte `.design.md`.
+    let p_empty = seed_design("空输出方案", "sess_df_empty");
+    let empty_snap = SessionSnapshot { state: SessionState::Completed, updated_at: Some(iso_now()), ..Default::default() };
+    let row_empty = harvest_probed(r, &get_p(r, &p_empty), &empty_snap, false).expect("harvest empty design");
+    assert_eq!(&row_empty["design_ready"], &json!(false));
+    assert!(!design_plan_path(r, "work", &p_empty).exists());
+
+    // 4. Completed design turn with actual plan text: enters `design_ready`, writes `.design.md`, and notifies "方案待审".
+    let p_ok = seed_design("正常方案", "sess_df_ok");
+    let ok_snap = finished_snap("# 方案\n第一步：修复 harvest 状态检查。");
+    let row_ok = harvest_probed(r, &get_p(r, &p_ok), &ok_snap, false).expect("harvest completed design");
+    assert_eq!((&row_ok["session_status"], &row_ok["design_ready"], &row_ok["session_failed"]), (&json!("completed"), &json!(true), &json!(false)));
+    let rec_ok = get_p(r, &p_ok).receipt.unwrap();
+    assert_eq!(rec_ok.design_phase.as_deref(), Some("design_ready"));
+    assert!(rec_ok.is_design_ready());
+    assert!(read_design_plan(r, "work", &p_ok).is_some_and(|t| t.contains("修复 harvest 状态检查")));
+    assert_eq!(finished_notice_meta(&rec_ok), ("方案待审", "notify.session_design_ready.title"));
+
+    // 5. Legacy record with stale `design_phase = "design_ready"` + failed/cancelled status is treated as non-ready.
+    let p_legacy = seed_p(r, "历史坏卡片", |d| {
+        d["status"] = json!("executed");
+        d["receipt"] = json!({
+            "runner_id": "external:stub",
+            "session_id": "sess_df_legacy",
+            "title": "历史坏卡片",
+            "repo_path": r.join("code/service-a").to_string_lossy(),
+            "executed_at": iso_now(),
+            "harvested_at": iso_now(),
+            "design_phase": "design_ready",
+            "session_status": "failed",
+        });
+    });
+    let rec_legacy = get_p(r, &p_legacy).receipt.unwrap();
+    assert!(!rec_legacy.is_design_ready());
+    assert_eq!(finished_notice_meta(&rec_legacy), ("执行失败", "notify.session_finished.title"));
+    assert_eq!(crate::verify::design::api_send(r, "work", &p_legacy, &json!({"expected_hash": "x"}), true).unwrap().0, 409);
+}

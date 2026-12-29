@@ -292,3 +292,42 @@ test("split-pane list width adapts cleanly across narrow and wide foldables", ()
   assert.equal(listPaneWidth(1200), 420);
 });
 
+test("legacy design_ready cards that failed or were cancelled never wait for approval and move to finished", () => {
+  const s = snap({
+    cards: [
+      plan("p_ok_completed", {
+        receipt: { session_id: "s1", design_phase: "design_ready", session_status: "completed" },
+      }),
+      plan("p_ok_empty", {
+        receipt: { session_id: "s2", design_phase: "design_ready" },
+      }),
+      plan("p_legacy_failed", {
+        receipt: { session_id: "s3", design_phase: "design_ready", session_status: "failed", finished_at: "2026-12-24T12:00:00Z" },
+      }),
+      plan("p_legacy_error", {
+        receipt: { session_id: "s4", design_phase: "design_ready", session_status: "ERROR", finished_at: "2026-12-24T11:00:00Z" },
+      }),
+      plan("p_legacy_cancelled", {
+        receipt: { session_id: "s5", design_phase: "design_ready", session_status: "cancelled", finished_at: "2026-12-24T10:00:00Z" },
+      }),
+      card("p_new_design_failed", {
+        status: "executed",
+        receipt: { session_id: "s6", design_phase: "design", session_status: "failed", finished_at: "2026-12-24T09:00:00Z" },
+      }),
+    ],
+  });
+  assert.deepEqual(
+    waitingItems(s, 0).map((i) => i.id),
+    ["p_ok_completed", "p_ok_empty"],
+  );
+  assert.deepEqual(
+    finishedCards(s).map((c) => [c.id, isPlanReady(c), cardOutcome(c)]),
+    [
+      ["p_legacy_failed", false, "failed"],
+      ["p_legacy_error", false, "failed"],
+      ["p_legacy_cancelled", false, "cancelled"],
+      ["p_new_design_failed", false, "failed"],
+    ],
+  );
+});
+

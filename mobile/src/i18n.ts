@@ -4,7 +4,7 @@ import * as files from "./i18n/files.ts";
 import * as session from "./i18n/session.ts";
 import * as todos from "./i18n/todos.ts";
 import type { Notice } from "./logic/chatter.ts";
-import type { Card, Target } from "./logic/model.ts";
+import { isPlanReady, type Card, type Target } from "./logic/model.ts";
 import type { Outcome, SessionPhase } from "./logic/results.ts";
 import { WAITING_STEP, canonicalTool } from "./logic/trace.ts";
 import { largestUnit } from "./logic/time.ts";
@@ -731,7 +731,11 @@ export function cardState(card: Card, s: Strings = t): string {
   if (card.status === "pending_approval") return s.state.notStarted;
   if (card.status === "executed") {
     if (card.running) return s.state.session.running;
-    if (card.designPhase === "design_ready") return s.state.planReady;
+    if (card.sessionStatus === "failed" || card.sessionStatus === "error") return s.state.session.failed;
+    if (card.sessionStatus === "cancelled") return s.state.session.cancelled;
+    if (isPlanReady(card)) return s.state.planReady;
+    if (card.sessionStatus === "idle") return s.state.session.idle;
+    if (card.sessionStatus === "completed") return s.state.session.completed;
     if (card.designPhase === "design") return s.state.planWriting;
     if (card.designPhase === "dispatching") return s.state.planDispatching;
   }

@@ -185,20 +185,25 @@ fn backfill_receipt(r: &mut SessionExecutionReceipt, link: &Option<String>, prov
 
 fn parse_finished_snapshot(snap: &SessionSnapshot, executed_at: &str) -> Option<ParsedSessionResult> {
     if runners::is_active(snap) { return None; }
-    let latest_text = runners::latest_assistant_text(snap);
+    let assistant_text = runners::latest_assistant_text(snap);
     let terminal = snap.state.is_terminal();
-    if !terminal && latest_text.is_none()
+    if !terminal && assistant_text.is_none()
         && chrono::DateTime::parse_from_rfc3339(executed_at).ok()
             .is_none_or(|dt| (chrono::Utc::now() - dt.with_timezone(&chrono::Utc)).num_seconds() < MIN_IDLE_HARVEST_GRACE_SECS)
     {
         return None;
     }
     let normalized_status = match snap.state {
-        SessionState::Idle if latest_text.is_some() => "completed",
+        SessionState::Idle if assistant_text.is_some() => "completed",
         other => other.as_str(),
     }.to_string();
-    let mut external_refs = latest_text.as_deref().map(crate::todos::external_refs).unwrap_or_default();
+    let mut external_refs = assistant_text.as_deref().map(crate::todos::external_refs).unwrap_or_default();
     external_refs.truncate(10);
+    let latest_text = assistant_text.or_else(|| {
+        (snap.state == SessionState::Failed)
+            .then(|| snap.error.as_deref().map(|e| providers::redact_secrets(e).trim().to_string()).filter(|e| !e.is_empty()))
+            .flatten()
+    });
     Some(ParsedSessionResult {
         normalized_status,
         finished_at: snap.updated_at.clone().unwrap_or_else(iso_now),
@@ -258,7 +263,10 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, turn: u32, parsed: &Pars
     r.external_refs = parsed.external_refs.clone();
     r.harvested_at = Some(now.clone());
     r.pending_nonce = None;
-    let design_ready = r.design_phase.as_deref() == Some("design");
+    let in_design = r.design_phase.as_deref() == Some("design");
+    let design_ready = in_design
+        && parsed.normalized_status == "completed"
+        && parsed.latest_text.as_deref().is_some_and(|t| !t.trim().is_empty());
     if design_ready {
         r.design_phase = Some("design_ready".into());
         let plan = parsed.latest_text.as_deref().map(|t| clip(&providers::redact_secrets(t), DESIGN_PLAN_MAX)).unwrap_or_default();
@@ -268,7 +276,7 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, turn: u32, parsed: &Pars
     }
     pin_session_shas(root, r);
     // Task-session directory: archive deliverables (+ DELIVERY.md) into the data root before releasing the card.
-    let delivery_md = if design_ready { None } else { archive_delivery(root, domain, id, r, doc.created_by == CREATED_BY_TODO_ADE) };
+    let delivery_md = if in_design { None } else { archive_delivery(root, domain, id, r, doc.created_by == CREATED_BY_TODO_ADE) };
     doc.updated_at = now;
     save_proposal(root, &doc)?;
     drop(lock);
@@ -324,6 +332,14 @@ pub(super) fn post_finished_event(root: &Path, doc: &ActionProposal, input: crat
     }
 }
 
+pub(super) fn finished_notice_meta(receipt: &SessionExecutionReceipt) -> (&'static str, &'static str) {
+    if receipt.is_design_ready() {
+        ("方案待审", "notify.session_design_ready.title")
+    } else {
+        (session_status_label(receipt.session_status.as_deref().unwrap_or("")), "notify.session_finished.title")
+    }
+}
+
 /// Desktop + chat + Feishu notification for a finished task session (also the coding-loop fallback when a
 /// verification could not be queued).
 pub fn notify_session_finished(root: &Path, doc: &ActionProposal, full_summary: Option<&str>) {
@@ -334,12 +350,11 @@ pub fn notify_session_finished(root: &Path, doc: &ActionProposal, full_summary: 
     #[cfg(test)]
     { FINISHED_NOTICES.with(|n| n.borrow_mut().push(doc.id.clone())); }
     if cfg!(test) { return; }
-    let design_ready = receipt.design_phase.as_deref() == Some("design_ready");
-    let st_label = if design_ready { "方案待审" } else { session_status_label(receipt.session_status.as_deref().unwrap_or("")) };
+    let (st_label, title_key) = finished_notice_meta(receipt);
     let label = Todos::new(root).registry().ok().and_then(|r| r.domains.into_iter().find(|d| d.id == domain).map(|d| d.short_label)).unwrap_or_else(|| domain.into());
     let final_summary = full_summary.or(receipt.result_summary.as_deref()).unwrap_or("");
     let snip = if final_summary.trim().is_empty() { String::new() } else { format!(" · {}", clip(&util::clean(final_summary), 80)) };
-    events::notify(root, &format!("[{label}] {}（{st_label}）{snip}", clip(&util::clean(&receipt.title), 50)), &crate::i18n::t(root, if design_ready { "notify.session_design_ready.title" } else { "notify.session_finished.title" }, &[]), &format!("{label} · {st_label}"));
+    events::notify(root, &format!("[{label}] {}（{st_label}）{snip}", clip(&util::clean(&receipt.title), 50)), &crate::i18n::t(root, title_key, &[]), &format!("{label} · {st_label}"));
     let body = if final_summary.trim().is_empty() { clip(&util::clean(&receipt.title), 140) }
         else { format!("{}\n{}", clip(&util::clean(&receipt.title), 100), clip(final_summary, 420)) };
     post_finished_event(root, doc, crate::chat::MainEventInput {
@@ -398,7 +413,7 @@ pub(crate) fn harvest_probed(root: &Path, p: &ActionProposal, snap: &SessionSnap
     if dry { return Some(row(&p.id, &p.todo_id)); }
     let doc = persist_harvest(root, domain, &p.id, r.turn, &parsed, true).ok().flatten()?;
     let mut r = row(&doc.id, &doc.todo_id);
-    let design_ready = doc.receipt.as_ref().is_some_and(|r| r.design_phase.as_deref() == Some("design_ready"));
+    let design_ready = doc.receipt.as_ref().is_some_and(SessionExecutionReceipt::is_design_ready);
     r["design_ready"] = json!(design_ready);
     let failed = doc.receipt.as_ref().is_some_and(SessionExecutionReceipt::session_failed);
     r["session_failed"] = json!(failed);

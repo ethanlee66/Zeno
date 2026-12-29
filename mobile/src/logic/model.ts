@@ -232,10 +232,15 @@ export const parseLocale = (raw: unknown): string | null => {
 };
 
 const HAS_SESSION: readonly string[] = ["executing", "executed", "failed"];
+const PLAN_BLOCKED_SESSION_STATUSES: readonly string[] = ["failed", "error", "cancelled"];
 /** Started, so there is a conversation to show. */
 export const hasTalk = (c: Card): boolean => c.started && HAS_SESSION.includes(c.status);
 /** A started session whose plan is ready and waits for owner approval or revision. */
-export const isPlanReady = (c: Card): boolean => c.status === "executed" && !c.running && c.designPhase === "design_ready";
+export const isPlanReady = (c: Card): boolean =>
+  c.status === "executed"
+  && !c.running
+  && c.designPhase === "design_ready"
+  && !PLAN_BLOCKED_SESSION_STATUSES.includes(c.sessionStatus);
 /** Everything waiting for the owner: tool approvals by urgency, then plans, newest first. */
 export function waitingItems(s: Snapshot, now: number): Item[] {
   const permissions = s.permissions
@@ -256,7 +261,7 @@ export const RECENT_FINISHED_LIMIT = 8;
 
 /** How a finished task ended. */
 export function cardOutcome(c: Card): CardOutcome {
-  if (c.status === "failed" || c.sessionStatus === "failed") return "failed";
+  if (c.status === "failed" || c.sessionStatus === "failed" || c.sessionStatus === "error") return "failed";
   if (c.sessionStatus === "cancelled") return "cancelled";
   return "completed";
 }

@@ -51,7 +51,7 @@ impl HarvestContext {
     /// Runs the lightweight git probe, repo gate lookup, and SQLite tool-event query once for `p`.
     pub fn collect(root: &Path, p: &ActionProposal) -> Option<Self> {
         let r = p.receipt.as_ref()?;
-        let design_ready = r.design_phase.as_deref() == Some("design_ready");
+        let design_ready = r.is_design_ready();
         if design_ready {
             return Some(Self {
                 turn: r.turn,

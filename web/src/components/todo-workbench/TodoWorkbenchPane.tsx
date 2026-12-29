@@ -198,7 +198,13 @@ export function TodoWorkbenchPane({
     onToast,
   });
 
-  const planned = session.activeProposal?.receipt?.design_phase === "design_ready" && !session.effectiveRunning ? session.activeProposal : null;
+  const activeSessionStatus = (session.activeProposal?.receipt?.session_status ?? "").trim().toLowerCase();
+  const planned =
+    session.activeProposal?.receipt?.design_phase === "design_ready"
+    && !["failed", "error", "cancelled"].includes(activeSessionStatus)
+    && !session.effectiveRunning
+      ? session.activeProposal
+      : null;
   const plannedId = planned?.id;
   const plan = useMemo<PlanTopic | null>(
     () => (plannedId ? { id: plannedId, title: plainTitle, domain, proposalId: plannedId } : null),

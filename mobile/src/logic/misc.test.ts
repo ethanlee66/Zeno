@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Delivery } from "../../modules/zeno-link/src/ZenoLink.ts";
-import { chatLabel, childState, stringsFor, toolTitle } from "../i18n.ts";
+import { cardState, chatLabel, childState, stringsFor, toolTitle } from "../i18n.ts";
+import { parseCard } from "./model.ts";
 import { deliveryStats } from "./deliveries.ts";
 import { Reloader } from "./reloader.ts";
 import { clock, largestUnit, mustLock, parseLockAfter, secondsLeft } from "./time.ts";
@@ -113,4 +114,30 @@ test("the states of a child thread in words", () => {
     ["排队中", "排队中", "处理中", "处理中", "等你定", "已完成", "失败", "失败", "已停止", "已转交给你"],
   );
   assert.equal(childState("completed", true, zh), "有结果");
+});
+
+test("cardState never labels failed or cancelled design cards as awaiting plan approval", () => {
+  const zh = stringsFor("zh-CN");
+  const en = stringsFor("en-US");
+  const mk = (receipt: Record<string, unknown>) =>
+    parseCard({ id: "p_1", domain: "work", status: "executed", receipt: { session_id: "s1", ...receipt } })!;
+  assert.deepEqual(
+    [
+      cardState(mk({ design_phase: "design_ready", session_status: "failed" }), zh),
+      cardState(mk({ design_phase: "design_ready", session_status: "error" }), zh),
+      cardState(mk({ design_phase: "design_ready", session_status: "cancelled" }), zh),
+      cardState(mk({ design_phase: "design", session_status: "failed" }), zh),
+      cardState(mk({ design_phase: "design_ready", session_status: "completed" }), zh),
+      cardState(mk({ design_phase: "design_ready" }), zh),
+    ],
+    ["执行失败", "执行失败", "已停止", "执行失败", "方案等你定", "方案等你定"],
+  );
+  assert.deepEqual(
+    [
+      cardState(mk({ design_phase: "design_ready", session_status: "failed" }), en),
+      cardState(mk({ design_phase: "design_ready", session_status: "cancelled" }), en),
+      cardState(mk({ design_phase: "design_ready", session_status: "completed" }), en),
+    ],
+    ["Failed", "Cancelled", "Plan needs you"],
+  );
 });

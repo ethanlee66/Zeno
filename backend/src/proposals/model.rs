@@ -143,7 +143,15 @@ pub struct SessionExecutionReceipt {
 fn is_zero(n: &u32) -> bool { *n == 0 }
 
 impl SessionExecutionReceipt {
-    pub fn session_failed(&self) -> bool { matches!(self.session_status.as_deref(), Some("failed" | "cancelled")) }
+    pub fn session_failed(&self) -> bool {
+        self.session_status
+            .as_deref()
+            .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "failed" | "error" | "cancelled"))
+    }
+    /// True only when a plan turn finished cleanly and is waiting for owner review (guards legacy failed `design_ready` cards).
+    pub fn is_design_ready(&self) -> bool {
+        self.design_phase.as_deref() == Some("design_ready") && !self.session_failed()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

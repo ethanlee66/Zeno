@@ -279,7 +279,7 @@ fn recover_running(root: &Path, d: &Dispatch) {
     if r.turn > d.turn.unwrap_or(0) { hooks::superseded(root, &d.id); return; }
     if r.harvested_at.is_some() {
         // Settled without the hook: read back what the harvest saved.
-        let text = if r.design_phase.as_deref() == Some("design_ready") { None } else { proposals::read_session_summary(root, &p) };
+        let text = if r.is_design_ready() { None } else { proposals::read_session_summary(root, &p) };
         hooks::on_harvested(root, &p, text.as_deref());
         return;
     }

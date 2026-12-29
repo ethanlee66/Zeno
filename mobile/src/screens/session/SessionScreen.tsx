@@ -3,7 +3,7 @@ import { StyleSheet, View } from "react-native";
 import { cardState, t, toolTitle } from "../../i18n";
 import { Icon } from "../../Icons";
 import { latestQuestion } from "../../logic/choice.ts";
-import { isLongRich, type Card, type Delivered, type Snapshot } from "../../logic/model.ts";
+import { isLongRich, isPlanReady, type Card, type Delivered, type Snapshot } from "../../logic/model.ts";
 import { ownerText, withLead, withoutPlan, type NextInput } from "../../logic/session.ts";
 import { WAITING_STEP } from "../../logic/trace.ts";
 import type { Desk, Route } from "../../nav";
@@ -38,7 +38,12 @@ function SessionState({ card, session, planReady }: { card: Card; session: TaskS
     if (card.designPhase === "dispatching") return <StateLine text={t.session.planDispatching} tone="live" small />;
     return <StateLine text={t.state.session.running} tone="live" small />;
   }
-  if (phase === "failed") return <StateLine text={t.state.session.failed} tone="danger" small />;
+  if (phase === "failed" || (!phase && (card.sessionStatus === "failed" || card.sessionStatus === "error"))) {
+    return <StateLine text={t.state.session.failed} tone="danger" small />;
+  }
+  if (phase === "cancelled" || (!phase && card.sessionStatus === "cancelled")) {
+    return <StateLine text={t.state.session.cancelled} tone="plain" small />;
+  }
   if (planReady) return <StateLine text={t.session.planReady} tone="amber" small />;
   if (phase === "completed") return <StateLine text={t.state.session.completed} tone="done" small />;
   return <StateLine text={phase ? t.state.session[phase] : cardState(card)} tone="plain" small />;
@@ -225,7 +230,12 @@ export function SessionScreen({
   const page = child?.page ?? null;
   const reloadChild = child?.reload;
 
-  const planReady = !readOnly && card.designPhase === "design_ready" && !running;
+  const readingPhase = state.reading?.phase;
+  const planReady =
+    !readOnly
+    && isPlanReady({ ...card, running })
+    && readingPhase !== "failed"
+    && readingPhase !== "cancelled";
   const plan = usePlan(card, card.updatedAt, planReady);
   const { close: closePlan } = plan;
   const deciding = planReady || decide.stage !== "idle";

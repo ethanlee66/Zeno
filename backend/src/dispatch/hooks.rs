@@ -122,9 +122,9 @@ pub fn owns_turn(root: &Path, p: &ActionProposal) -> bool { !open_records(root, 
 pub(crate) fn on_harvested(root: &Path, p: &ActionProposal, text: Option<&str>) {
     let open = open_records(root, p);
     let Some(r) = p.receipt.as_ref().filter(|_| !open.is_empty()) else { return };
-    let plan = r.design_phase.as_deref() == Some("design_ready");
+    let plan = r.is_design_ready();
     let state = match r.session_status.as_deref() {
-        Some("failed") => State::Failed,
+        Some("failed" | "error") => State::Failed,
         Some("cancelled") => State::Stopped,
         _ if plan => State::NeedsOwner,
         _ => State::Completed,

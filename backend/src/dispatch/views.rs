@@ -18,7 +18,7 @@ pub(super) fn session_state(p: &ActionProposal) -> (&'static str, Option<String>
     let ended = r.finished_at.clone().or_else(|| r.harvested_at.clone());
     if r.harvested_at.is_none() { return ("running", None); }
     (match (r.design_phase.as_deref(), r.session_status.as_deref()) {
-        (_, Some("failed")) => "failed",
+        (_, Some("failed" | "error")) => "failed",
         (_, Some("cancelled")) => "stopped",
         (Some("design_ready" | "dispatching"), _) => "needs_owner",
         _ => "completed",

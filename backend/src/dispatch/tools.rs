@@ -194,7 +194,7 @@ pub fn read_session(root: &Path, args: &Value, refuse: impl Fn(&str) -> Option<S
     let Some(p) = session else { return out };
     out["instructions"] = json!(instructions(root, &p, &records));
     let r = p.receipt.as_ref().unwrap();
-    if r.design_phase.as_deref() == Some("design_ready") && let Some(plan) = proposals::read_design_plan(root, &p.domain, &p.id) {
+    if r.is_design_ready() && let Some(plan) = proposals::read_design_plan(root, &p.domain, &p.id) {
         out["plan"] = json!(wrap(&plan, PLAN_CHARS));
     } else if let Some(text) = proposals::read_session_summary(root, &p) {
         out["conclusion"] = json!(wrap(&text, CONCLUSION_CHARS));

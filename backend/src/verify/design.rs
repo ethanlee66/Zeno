@@ -89,6 +89,7 @@ pub(crate) fn start_mark(root: &Path, p: &proposals::ActionProposal, repo_path: 
 /// After a design-phase harvest: flag code changes made during the "plan only" phase (cheap git check).
 pub fn on_design_ready(root: &Path, domain: &str, pid: &str) {
     let Ok(Some(p)) = proposals::read_proposal(root, domain, pid) else { return };
+    if !p.receipt.as_ref().is_some_and(proposals::SessionExecutionReceipt::is_design_ready) { return; }
     let changed = changed(root, &p);
     if changed.is_empty() || p.receipt.as_ref().and_then(|r| r.design_base.clone()) == mark(&changed) { return; }
     let files: usize = changed.iter().map(|s| s.files.len()).sum();
@@ -117,7 +118,7 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
     let Some(r) = doc.receipt.as_ref().filter(|_| doc.status == "executed") else { return Ok(err(400, "invalid", "该提案尚未创建任务会话")) };
     let phase = r.design_phase.clone().unwrap_or_default();
     let stale_dispatch = phase == "dispatching" && super::minutes_since(r.nonce_sent_at.as_deref().unwrap_or("")) >= STALE_DISPATCH_MINUTES;
-    if phase != "design_ready" && !stale_dispatch { return Ok(err(409, "not_allowed", "当前不在「方案待审」阶段")); }
+    if !r.is_design_ready() && !stale_dispatch { return Ok(err(409, "not_allowed", "当前不在「方案待审」阶段")); }
     let expected = s(&body["expected_hash"]);
     if approve && expected.trim().is_empty() { return Ok(crate::http::error_tr(root, 400, "expected_hash_required", &[])); }
     if approve && expected.trim() != plan_hash(root, &doc) { return Ok(err(409, "hash_mismatch", "方案内容已变化，请重新查看后再同意")); }
