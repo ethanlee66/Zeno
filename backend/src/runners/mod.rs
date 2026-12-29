@@ -15,6 +15,7 @@ pub mod managed_cli;
 pub mod model_cache;
 pub mod opencode;
 pub mod package;
+pub mod questions;
 pub mod registry;
 pub mod resident;
 pub(crate) mod rewind;

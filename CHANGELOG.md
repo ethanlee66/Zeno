@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - **Errors stay red**: error messages in agent steps took on the theme color, so they were blue or green with such a theme.
+- **Questions from Antigravity and Codex can be clicked**: when Antigravity asked with its own question tool, Ask Zeno showed the options as plain text; with Codex the question was missing from the reply, in to-do sessions too. In Ask Zeno they now appear as buttons above the message box like every other question, in the console and on the phone, and the conversation counts as waiting for you. To-do sessions show them as text.
 
 ## [0.11.0] - 2026-12-29
 

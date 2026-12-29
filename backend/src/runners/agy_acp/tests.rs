@@ -269,3 +269,64 @@ fn only_old_descriptions_of_our_own_servers_are_swept() {
     left.sort();
     assert_eq!(left, ["github", "zeno", "zeno_s012345678x", "zeno_sabcdef0123"]);
 }
+
+/// What `agy acp` 1.6.4 sends for `ask_question`: the call stays pending, its questions follow without a message id.
+#[test]
+fn questions_of_agy_become_choices_in_chat_only() {
+    struct ChoiceSink(TestSink);
+    impl AcpEventSink for ChoiceSink {
+        fn on_thinking(&mut self, d: &str) { self.0.on_thinking(d); }
+        fn on_message_break(&mut self) { self.0.on_message_break(); }
+        fn on_text(&mut self, d: &str) { self.0.on_text(d); }
+        fn questions(&self, asked: &[Question]) -> Option<String> { crate::runners::questions::choice_text(crate::i18n::Locale::ZhCn, asked) }
+        fn on_tool_start(&mut self, t: &AcpToolEvent) { self.0.on_tool_start(t); }
+        fn on_tool_done(&mut self, t: &AcpToolEvent) { self.0.on_tool_done(t); }
+    }
+    let _guard = test_pool_guard();
+    shutdown_all();
+    let dir = util::test_root();
+    let r = dir.path();
+    let script = r#"#!/usr/bin/env python3
+import sys, json
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+def update(u): send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-ask-1","update":u}})
+for line in sys.stdin:
+    req = json.loads(line)
+    mid, m = req.get("id"), req.get("method")
+    if m == "session/new": send({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"acp-ask-1"}})
+    elif m == "session/prompt":
+        update({"sessionUpdate":"agent_message_chunk","messageId":"step-1","content":{"type":"text","text":"Two questions."}})
+        args = {"questions":[{"is_multi_select":False,"options":["Red","(Recommended) Blue"],"question":"Which color?"},{"is_multi_select":True,"options":["(Recommended) S","M"],"question":"Which sizes?"}]}
+        for status in ("in_progress", "pending"):
+            update({"sessionUpdate":"tool_call","toolCallId":"q1","name":"ask_question","args":args,"rawInput":args,"status":status})
+        update({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\nWhich color?\n- [1] Red\n- [2] (Recommended) Blue\n\nWhich sizes?\n- [1] (Recommended) S\n- [2] M\n"}})
+        send({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}})
+    elif mid is not None: send({"jsonrpc":"2.0","id":mid,"result":{}})
+"#;
+    let bin = crate::testkit::write_exec_script(r, "mock-agy-ask.py", script);
+    let run = |sink: &mut dyn AcpEventSink| {
+        let req = AcpTurnRequest {
+            profile: Profile::Standard, cwd: r.to_path_buf(), additional_dirs: vec![], mcp_servers: vec![], resume_session_id: None,
+            model: None, effort: None, prompt: "ask".into(), images: vec![], cancel: None, timeout: Some(Duration::from_secs(10)), raw_log_path: None,
+        };
+        execute_turn(r, &bin, &req, sink).unwrap().full_text
+    };
+
+    let mut chat = ChoiceSink(TestSink::default());
+    let text = run(&mut chat);
+    let (body, blocks) = text.split_once("\n\n```zeno-choice\n").unwrap();
+    assert_eq!(body, "Two questions.\n\nWhich color?\n\n1. Red\n2. Blue（推荐）\n\nWhich sizes?\n\n1. S（推荐）\n2. M");
+    let specs: Vec<Value> = blocks.trim_end_matches("\n```").split("\n```\n\n```zeno-choice\n").map(|b| serde_json::from_str(b).unwrap()).collect();
+    assert_eq!(specs, [
+        json!({"question": "Which color?", "options": [{"id": "1", "label": "Red"}, {"id": "2", "label": "Blue（推荐）"}]}),
+        json!({"question": "Which sizes?", "multi": true, "options": [{"id": "1", "label": "S（推荐）", "selected": true}, {"id": "2", "label": "M"}]}),
+    ]);
+    assert_eq!(chat.0.breaks, 1);
+
+    // A task session has no panel for choices and keeps the text as it came.
+    let plain = run(&mut TestSink::default());
+    assert!(plain.contains("- [2] (Recommended) Blue") && !plain.contains("zeno-choice"), "{plain}");
+    shutdown_all();
+}

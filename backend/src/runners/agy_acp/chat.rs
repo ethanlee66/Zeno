@@ -7,7 +7,8 @@ use crate::{
     brain::{BrainConfig, ChatPermissionMode, providers},
     dispatch::turns,
     events,
-    runners::{trim_opt, valid_session_id, worktree_mgr},
+    i18n::Locale,
+    runners::{questions::{Question, choice_text}, trim_opt, valid_session_id, worktree_mgr},
     runtime,
     usage::TokenUsage,
     util,
@@ -19,6 +20,7 @@ use std::{
 };
 
 struct ChatAcpSink<'a> {
+    loc: Locale,
     on_event: &'a mut dyn FnMut(providers::ChatStreamEvent),
 }
 
@@ -47,6 +49,7 @@ impl AcpEventSink for ChatAcpSink<'_> {
     fn on_text(&mut self, delta: &str) {
         (self.on_event)(providers::ChatStreamEvent::TextDelta(delta.to_string()));
     }
+    fn questions(&self, asked: &[Question]) -> Option<String> { choice_text(self.loc, asked) }
     fn on_tool_start(&mut self, tool: &AcpToolEvent) {
         let name = Self::resolve_name(tool);
         if name == providers::CHAT_PERMISSION_PROMPT_TOOL {
@@ -171,7 +174,7 @@ pub fn try_execute_chat_acp(
         raw_log_path: None,
     };
     let started = Instant::now();
-    let mut sink = ChatAcpSink { on_event };
+    let mut sink = ChatAcpSink { loc: runtime::locale(root), on_event };
     let acp_out = execute_turn(root, &binary, &req, &mut sink);
     if let Some(slot) = &wt_slot {
         let _ = fs::remove_dir(slot);

@@ -1,6 +1,7 @@
 //! Turns on the resident Codex App Server (`codex app-server --stdio`), one thread per session: no `codex exec` cold
 //! start, live reasoning / message deltas / tool items and native `turn/interrupt`.
 use super::{
+    questions::Question,
     resident::{
         Profile, Steers, TurnStop,
         rpc::{Launch, Lease, Protocol, RpcClient, RpcError, Slot, unsupported},
@@ -75,6 +76,8 @@ pub struct CodexToolEvent {
 pub trait CodexEventSink {
     fn on_thinking(&mut self, delta: &str);
     fn on_text(&mut self, delta: &str);
+    /// The reply text for questions asked with Codex's own tool; `None` keeps the plain list Codex writes.
+    fn questions(&self, _asked: &[Question]) -> Option<String> { None }
     fn on_tool_start(&mut self, tool: &CodexToolEvent);
     fn on_tool_done(&mut self, tool: &CodexToolEvent);
 }
@@ -224,6 +227,10 @@ impl TurnUsage {
     }
 }
 
+fn parse_question(q: &Value) -> Question {
+    Question { title: s(&q["title"]), options: q["options"].as_array().into_iter().flatten().map(s).collect(), multi: false }
+}
+
 /// Runs one turn on the resident `codex app-server`; `steers` join it with `turn/steer`.
 pub fn execute_turn(
     root: &Path,
@@ -326,6 +333,7 @@ fn run_turn(
     let mut stop = TurnStop::new(req.cancel, req.timeout);
     let (mut streamed, mut answer) = (String::new(), String::new());
     let (mut started_tools, mut finished_tools) = (HashSet::new(), HashSet::new());
+    let (mut asked, mut asked_text) = (vec![], vec![]);
     let mut usage = TurnUsage::default();
     let mut err: Option<String> = None;
     let mut open = OpenSteers::default();
@@ -370,7 +378,16 @@ fn run_turn(
             "item/completed" => {
                 let item = &params["item"];
                 if item["type"] == "agentMessage" {
-                    if let Some(t) = first_str(item, &["text"]).map(str::trim).filter(|t| !t.is_empty()) { answer = t.to_string(); }
+                    if let Some(t) = first_str(item, &["text"]).map(str::trim).filter(|t| !t.is_empty()) {
+                        // Questions come as a message of their own, without deltas, and the turn goes on after them.
+                        match item["questions"].as_array().filter(|q| !q.is_empty()) {
+                            Some(q) => {
+                                asked.extend(q.iter().map(parse_question));
+                                asked_text.push(t.to_string());
+                            }
+                            None => answer = t.to_string(),
+                        }
+                    }
                 } else if let Some(tool) = parse_item_tool(item) {
                     if started_tools.insert(tool.id.clone()) { sink.on_tool_start(&tool); }
                     if finished_tools.insert(tool.id.clone()) { sink.on_tool_done(&tool); }
@@ -398,6 +415,12 @@ fn run_turn(
         answer = streamed.trim().to_string();
     } else if streamed.trim().is_empty() {
         sink.on_text(&answer);
+    }
+    if !asked.is_empty() && !stop.stopped() {
+        let list = sink.questions(&asked).unwrap_or_else(|| asked_text.join("\n\n"));
+        let tail = if answer.is_empty() { list } else { format!("\n\n{list}") };
+        sink.on_text(&tail);
+        answer.push_str(&tail);
     }
     Ok(CodexTurnResult { thread_id: tid.to_string(), full_text: answer, cancelled: stop.cancelled, timed_out: stop.timed_out, usage: usage.sum })
 }
@@ -621,6 +644,40 @@ for line in sys.stdin:
         let rpc = fs::read_to_string(&log).unwrap();
         let steer: Value = rpc.lines().filter_map(|l| serde_json::from_str(l).ok()).find(|d: &Value| d["method"] == "turn/steer").unwrap();
         assert_eq!(steer["params"], json!({"threadId": "th-1", "expectedTurnId": "t2", "input": [{"type": "text", "text": "more"}]}));
+        shutdown_all();
+    }
+
+    /// What `codex app-server` 0.179.0 sends for its question tool.
+    #[test]
+    fn questions_are_kept_and_end_the_reply() {
+        struct Chat(Sink);
+        impl CodexEventSink for Chat {
+            fn on_thinking(&mut self, d: &str) { self.0.on_thinking(d); }
+            fn on_text(&mut self, d: &str) { self.0.on_text(d); }
+            fn questions(&self, asked: &[Question]) -> Option<String> { crate::runners::questions::choice_text(crate::i18n::Locale::En, asked) }
+            fn on_tool_start(&mut self, t: &CodexToolEvent) { self.0.on_tool_start(t); }
+            fn on_tool_done(&mut self, t: &CodexToolEvent) { self.0.on_tool_done(t); }
+        }
+        let _g = test_guard();
+        shutdown_all();
+        let dir = crate::util::test_root();
+        let (bin, _) = mock(dir.path(), r#"
+        ask = {"type": "agentMessage", "id": "call_1", "text": "Which name?\n- zap\n- bolt", "phase": "final_answer", "delivery": "async", "questions": [{"title": "Which name?", "options": ["zap", "bolt"]}]}
+        note("item/started", turnId="t2", item=ask)
+        note("item/completed", turnId="t2", item=ask)
+        note("item/agentMessage/delta", turnId="t2", itemId="m1", delta="Both are short.")
+        note("item/completed", turnId="t2", item={"type": "agentMessage", "id": "m1", "text": "Both are short.", "questions": None})
+        note("turn/completed", turn={"id": "t2", "status": "completed"})
+"#);
+        let mut plain = Sink::default();
+        let res = execute_turn(dir.path(), &bin, &request(dir.path(), None), &mut (), &mut plain).unwrap();
+        assert_eq!(res.full_text, "Both are short.\n\nWhich name?\n- zap\n- bolt");
+        assert_eq!(plain.text, res.full_text);
+
+        let mut chat = Chat(Sink::default());
+        let res = execute_turn(dir.path(), &bin, &request(dir.path(), None), &mut (), &mut chat).unwrap();
+        assert!(res.full_text.starts_with("Both are short.\n\nWhich name?\n\n1. zap\n2. bolt\n\n```zeno-choice\n{") && res.full_text.ends_with("}\n```"), "{}", res.full_text);
+        assert_eq!(chat.0.text, res.full_text);
         shutdown_all();
     }
 

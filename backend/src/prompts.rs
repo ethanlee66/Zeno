@@ -269,6 +269,7 @@ const SHORT: &[(&str, &str, &str)] = &[
     ("chat.compact.system", "你是 Zeno 的长期会话压缩器。请把已有历史摘要与新增的较早对话/系统事件合并为精炼的中文要点列表（不超过 18 条，总字数不超过 1200 字）。保留：重要决定、未完事项、主人偏好、关键任务会话进展与待办线索；删除寒暄与重复细节。严禁编造事实，直接输出要点列表。", "You are Zeno's long-running conversation compressor. Merge the existing history summary with the newly added earlier conversation / system events into a concise bullet list in the owner's language (at most 18 bullets, at most about 1200 characters in total). Keep: important decisions, unfinished items, the owner's preferences, key task session progress and todo leads; drop small talk and repeated details. Never invent facts; output the bullet list directly."),
     ("chat.compact.user", "## 已有历史摘要\n{existing}\n\n## 新增较早记录\n{digest}", "## Existing history summary\n{existing}\n\n## Newly added earlier records\n{digest}"),
     ("chat.none", "（无）", "(none)"),
+    ("chat.recommended", "（推荐）", " (recommended)"),
     ("chat.new_conversation", "（新对话）", "(new conversation)"),
     ("chat.digest.user", "问", "Q"),
     ("chat.digest.subagents", "子任务结果", "Sub-agent results"),

@@ -1,6 +1,7 @@
 //! Turns on the resident Antigravity ACP server (`agy acp`): no ~7 s auth / model handshake per turn, and live
 //! `agent_thought_chunk`, `agent_message_chunk` and `tool_call` updates.
 use super::{
+    questions::Question,
     resident::{
         self, Profile, TurnStop,
         rpc::{Launch, Lease, Protocol, RpcClient, RpcError, Slot, unsupported},
@@ -30,6 +31,8 @@ const SESSION_OP_TIMEOUT: Duration = Duration::from_secs(30);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_WARM_SESSIONS: usize = 24;
+/// `agy`'s own tool for questions with options.
+const ASK_TOOL: &str = "ask_question";
 
 static PROTOCOL: Protocol = Protocol {
     label: "agy acp",
@@ -160,6 +163,8 @@ pub trait AcpEventSink {
     fn on_thinking(&mut self, delta: &str);
     fn on_message_break(&mut self) {}
     fn on_text(&mut self, delta: &str);
+    /// The reply text for questions asked with `ask_question`; `None` keeps the plain list `agy` writes.
+    fn questions(&self, _asked: &[Question]) -> Option<String> { None }
     fn on_tool_start(&mut self, tool: &AcpToolEvent);
     fn on_tool_done(&mut self, tool: &AcpToolEvent);
 }
@@ -277,6 +282,14 @@ fn parse_acp_tool(upd: &Value) -> AcpToolEvent {
     let ok = status == "completed" || status == "done" || status == "ok";
     let summary = extract_tool_summary(upd, &status, ok);
     AcpToolEvent { id, raw_name, server_name, mcp_tool_name, args, ok, summary }
+}
+
+fn parse_questions(args: &Value) -> Vec<Question> {
+    args["questions"].as_array().into_iter().flatten().map(|q| Question {
+        title: s(&q["question"]),
+        options: q["options"].as_array().into_iter().flatten().map(s).collect(),
+        multi: q["is_multi_select"] == true,
+    }).collect()
 }
 
 fn extract_tool_summary(upd: &Value, status: &str, ok: bool) -> String {
@@ -454,6 +467,7 @@ fn run_turn(
     });
     let mut full_text = String::new();
     let mut last_msg_id: Option<String> = None;
+    let mut asked: Option<Vec<Question>> = None;
     let mut started_tools: HashSet<String> = HashSet::new();
     let mut finished_tools: HashSet<String> = HashSet::new();
     let mut usage = TokenUsage::default();
@@ -470,8 +484,12 @@ fn run_turn(
             "agent_message_chunk" => {
                 if let Some(t) = first_text(&upd["content"], &["text"]) {
                     let mid = first_str(upd, &["messageId"]).map(str::to_string);
-                    if let (Some(prev), Some(cur)) = (&last_msg_id, &mid)
-                        && prev != cur
+                    // `ask_question` ends the turn: `agy` lists the questions in a chunk without a message id.
+                    let listed = asked.take().filter(|_| mid.is_none());
+                    let own = listed.as_ref().and_then(|q| sink.questions(q));
+                    let t = own.as_deref().unwrap_or(t);
+                    if (listed.is_some() && !full_text.is_empty())
+                        || matches!((&last_msg_id, &mid), (Some(prev), Some(cur)) if prev != cur)
                     {
                         sink.on_message_break();
                         if !full_text.is_empty() && !full_text.ends_with('\n') {
@@ -487,6 +505,7 @@ fn run_turn(
             }
             "tool_call" | "tool_call_update" => {
                 let tool = parse_acp_tool(upd);
+                if tool.raw_name == ASK_TOOL && tool.args["questions"].is_array() { asked = Some(parse_questions(&tool.args)); }
                 let status = s(&upd["status"]).to_ascii_lowercase();
                 let terminal = matches!(status.as_str(), "completed" | "done" | "failed" | "error" | "cancelled");
                 if started_tools.insert(tool.id.clone()) {

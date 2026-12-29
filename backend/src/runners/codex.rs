@@ -7,12 +7,14 @@ use super::{
     events::SessionEventRecorder,
     managed_cli::{self, ManagedSessionMeta, TurnOutput},
     model_cache::{CliModel, ModelList, locked, saved_default_models},
+    questions::{Question, choice_text},
     resident::{self, Profile},
     RUNNER_STRIP_ENV, trim_opt, valid_model_token, valid_option_token, worktree_mgr,
 };
 use crate::{
     brain::providers,
     events::redact,
+    i18n::Locale,
     runtime,
     sessions::steer::TurnSteers,
     util::{self, Result, expand, first_str, s},
@@ -261,6 +263,9 @@ pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path
     args
 }
 
+/// Codex's own tool for questions with options, as `codex exec --json` names it.
+const ASK_TOOL: &str = "request_user_input_async";
+
 #[derive(Debug, Default)]
 pub(crate) struct CodexTurnParsed {
     pub thread_id: Option<String>,
@@ -272,6 +277,7 @@ pub(crate) struct CodexTurnParsed {
 
 pub(crate) fn parse_codex_jsonl(stdout: &str) -> CodexTurnParsed {
     let mut parsed = CodexTurnParsed::default();
+    let (mut texts, mut asked): (Vec<String>, Vec<String>) = (vec![], vec![]);
     for line in stdout.lines().map(str::trim).filter(|l| l.starts_with('{')) {
         let Ok(doc) = serde_json::from_str::<Value>(line) else { continue };
         let ty = s(&doc["type"]);
@@ -284,8 +290,11 @@ pub(crate) fn parse_codex_jsonl(stdout: &str) -> CodexTurnParsed {
             let item_type = s(&item["type"]);
             if item_type.is_empty() || item_type == "agent_message" || item_type == "message" {
                 if let Some(text) = first_str(item, &["text", "content"]).map(str::trim).filter(|t| !t.is_empty()) {
-                    parsed.text = Some(text.to_string());
+                    texts.push(text.to_string());
                 }
+            } else if item_type == "tool_call" && item["tool"] == ASK_TOOL {
+                // The message right before the call holds its questions; the turn goes on after them.
+                asked.extend(texts.pop());
             }
         } else if ty == "turn.completed" {
             parsed.saw_turn_completed = true;
@@ -300,6 +309,8 @@ pub(crate) fn parse_codex_jsonl(stdout: &str) -> CodexTurnParsed {
             if !msg.trim().is_empty() { parsed.err = Some(msg.trim().to_string()); }
         }
     }
+    let parts: Vec<String> = texts.pop().into_iter().chain(asked).collect();
+    parsed.text = (!parts.is_empty()).then(|| parts.join("\n\n"));
     parsed
 }
 
@@ -315,12 +326,15 @@ pub fn execute_turn(
 }
 
 struct ManagedCodexSink<'a> {
+    /// Set in Ask Zeno only: a task session has no panel for choices.
+    choices: Option<Locale>,
     recorder: &'a Arc<SessionEventRecorder>,
 }
 
 impl CodexEventSink for ManagedCodexSink<'_> {
     fn on_thinking(&mut self, delta: &str) { self.recorder.emit_thinking_delta(delta); }
     fn on_text(&mut self, delta: &str) { self.recorder.emit_text_delta(delta); }
+    fn questions(&self, asked: &[Question]) -> Option<String> { choice_text(self.choices?, asked) }
     fn on_tool_start(&mut self, t: &CodexToolEvent) {
         self.recorder.emit_tool_start(&t.id, &t.name, t.args.clone());
     }
@@ -371,7 +385,8 @@ fn try_execute_turn_app_server(
         timeout: None,
         raw_log_path: Some(stdout_log.to_path_buf()),
     };
-    match super::codex_app::execute_turn(root, bin, &req, &mut TurnSteers::new(root, meta, recorder), &mut ManagedCodexSink { recorder }) {
+    match super::codex_app::execute_turn(root, bin, &req, &mut TurnSteers::new(root, meta, recorder),
+        &mut ManagedCodexSink { choices: meta.is_chat().then(|| runtime::locale(root)), recorder }) {
         Ok(res) => {
             let _ = fs::write(stderr_log, "");
             let cancelled = res.cancelled || cancel();
@@ -548,6 +563,16 @@ mod model_tests {
     use super::*;
     use crate::testkit::{set_runner_models, write_exec_script};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn exec_output_keeps_a_question_asked_before_the_last_message() {
+        let msg = |t: &str| json!({"type": "item.completed", "item": {"id": "i", "type": "agent_message", "text": t}}).to_string();
+        let ask = json!({"type": "item.completed", "item": {"id": "i", "type": "tool_call", "tool": ASK_TOOL}}).to_string();
+        let text = |lines: &[&str]| parse_codex_jsonl(&lines.join("\n")).text;
+        assert_eq!(text(&[&msg("Looking."), &msg("Which?\n- a\n- b"), &ask, &msg("Done.")]).as_deref(), Some("Done.\n\nWhich?\n- a\n- b"));
+        assert_eq!(text(&[&msg("Which?\n- a\n- b"), &ask]).as_deref(), Some("Which?\n- a\n- b"));
+        assert_eq!((text(&[&msg("One."), &msg("Two.")]).as_deref(), text(&[])), (Some("Two."), None));
+    }
 
     /// Two pages, a hidden row and interleaved notifications. Exits when stdin closes before a page is answered, and
     /// never on its own afterwards, like the real app-server.
