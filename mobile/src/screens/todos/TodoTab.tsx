@@ -1,48 +1,40 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { ScrollView, StyleSheet, View } from "react-native";
 import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import native from "../../../modules/zeno-link/src/ZenoLink";
 import { Bones } from "../../Bones";
 import { useNow } from "../../hooks";
 import { t } from "../../i18n";
-import { Icon } from "../../Icons";
 import { Mark } from "../../Mark";
-import { groupsOf, inWorkspace, liveCount } from "../../logic/todos.ts";
+import { groupsOf, inWorkspace, liveCount, type TodoSegment } from "../../logic/todos.ts";
 import { routeKey, type Desk, type Route } from "../../nav";
 import { Screen } from "../../Screen";
 import { Sheet } from "../../Sheet";
 import { useTheme } from "../../theme";
-import { IconButton, Link, Note, Txt, styles } from "../../ui";
+import { IconButton, Link, Note, Txt } from "../../ui";
 import { useTodoState } from "../../useTodos";
 import { DOCK } from "../home/Dock";
 import { AddTodo } from "./AddTodo";
 import { useNoticeLine } from "./parts";
 import { TodoList } from "./TodoList";
+import { Chip } from "./WhenPicker";
 import { WorkspaceFilter, useOnly } from "./WorkspaceFilter";
 
 const HERE = "home";
 
-/** Leads to another list. The arrow tells it from the heading of a group. */
-function ListLink({ label, onPress }: { label: string; onPress: () => void }): ReactNode {
-  const c = useTheme();
-  return (
-    <Pressable accessibilityRole="button" onPress={onPress} hitSlop={10} style={[styles.link, local.link]}>
-      <Txt size="small" tone="brandInk" medium>
-        {label}
-      </Txt>
-      <Icon name="next" size={14} color={c.brandInk} />
-    </Pressable>
-  );
-}
-
 export function TodoTab({
   desk,
   computer,
+  segment,
+  onSegment,
   selected,
   onOpen,
 }: {
   desk: Desk;
   computer: ReactNode;
+  segment: TodoSegment;
+  onSegment: (segment: TodoSegment) => void;
   selected: string | null;
   onOpen: (r: Route) => void;
 }): ReactNode {
@@ -62,48 +54,71 @@ export function TodoTab({
   };
   const close = () => setAdding(false);
   const total = groups ? liveCount(groups) : 0;
-  const parts = useMemo(
-    () =>
-      groups
-        ? [
-            { id: "handoff", label: t.todos.handoff, dot: c.live, items: groups.handoff },
-            { id: "running", label: t.todos.running, dot: c.ai, items: groups.running },
-            { id: "open", label: total > groups.open.length ? t.todos.open : null, dot: c.inkMuted, items: groups.open },
-          ]
-        : [],
-    [groups, total, c],
-  );
+  const parts = useMemo(() => {
+    if (!groups) return [];
+    if (segment === "done") return [{ id: "done", label: null, dot: "", items: groups.done }];
+    if (segment === "snoozed") return [{ id: "snoozed", label: null, dot: "", items: groups.snoozed }];
+    return [
+      { id: "handoff", label: t.todos.handoff, dot: c.live, items: groups.handoff },
+      { id: "running", label: t.todos.running, dot: c.ai, items: groups.running },
+      { id: "open", label: total > groups.open.length ? t.todos.open : null, dot: c.inkMuted, items: groups.open },
+    ];
+  }, [groups, segment, total, c]);
+  const pickSegment = (next: TodoSegment) => {
+    if (next === segment) return;
+    native.haptic("step");
+    onSegment(next);
+  };
+  const segmentEmpty =
+    groups !== null &&
+    ((segment === "open" && total === 0) ||
+      (segment === "done" && groups.done.length === 0) ||
+      (segment === "snoozed" && groups.snoozed.length === 0));
+  const emptyText =
+    segment === "done" ? t.todos.noDone : segment === "snoozed" ? t.todos.noSnoozed : t.todos.empty;
   const head = (
     <>
+      {groups && (
+        <View style={local.segmentsWrap}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={local.segments}>
+            <Chip
+              label={t.todos.activeSegment}
+              count={total}
+              selected={segment === "open"}
+              onPress={() => pickSegment("open")}
+            />
+            <Chip
+              label={t.todos.done}
+              count={groups.done.length}
+              selected={segment === "done"}
+              onPress={() => pickSegment("done")}
+            />
+            {(groups.snoozed.length > 0 || segment === "snoozed") && (
+              <Chip
+                label={t.todos.snoozed}
+                count={groups.snoozed.length}
+                selected={segment === "snoozed"}
+                onPress={() => pickSegment("snoozed")}
+              />
+            )}
+          </ScrollView>
+        </View>
+      )}
       {failed && (
         <Note tone="amber" action={<Link label={t.common.retry} onPress={() => void todos.reload()} />}>
           {data ? t.common.stale : t.common.loadFailed}
         </Note>
       )}
       {!groups && !failed && <Bones rows={6} />}
-      {groups && total === 0 && (
+      {segmentEmpty && (
         <View style={local.empty}>
           <Mark size={104} happy />
           <Txt size="heading" medium tone="inkSoft">
-            {t.todos.empty}
+            {emptyText}
           </Txt>
         </View>
       )}
     </>
-  );
-  const rest = groups && (
-    <View style={[styles.line, local.rest]}>
-      {(["snoozed", "done"] as const).map(
-        (which) =>
-          groups[which].length > 0 && (
-            <ListLink
-              key={which}
-              label={`${t.todos[which]} ${groups[which].length}`}
-              onPress={() => onOpen({ kind: "todoList", which })}
-            />
-          ),
-      )}
-    </View>
   );
   return (
     <>
@@ -128,7 +143,6 @@ export function TodoTab({
           <TodoList
             bits={bits}
             top={head}
-            end={rest}
             parts={parts}
             data={data}
             todos={todos}
@@ -137,7 +151,7 @@ export function TodoTab({
             now={now}
             at={HERE}
             hideWorkspace={only !== null}
-            pushes
+            pushes={segment === "open"}
             isSelected={(todo) => selected === routeKey({ kind: "todo", id: todo.id, domain: todo.domain })}
             onOpen={(todo) => onOpen({ kind: "todo", id: todo.id, domain: todo.domain })}
           />
@@ -162,8 +176,8 @@ export function TodoTab({
 }
 
 const local = StyleSheet.create({
-  rest: { gap: 20, minHeight: 44, paddingHorizontal: 4 },
-  link: { flexDirection: "row", alignItems: "center", justifyContent: "flex-start", gap: 2 },
-  empty: { alignItems: "center", gap: 20, paddingTop: 120, paddingBottom: 40 },
+  segmentsWrap: { marginHorizontal: -16 },
+  segments: { gap: 6, paddingHorizontal: 16 },
+  empty: { alignItems: "center", gap: 20, paddingTop: 96, paddingBottom: 40 },
   notice: { position: "absolute", left: 16, right: 16, alignSelf: "center" },
 });

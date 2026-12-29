@@ -7,6 +7,7 @@ import { t } from "../i18n";
 import { Icon } from "../Icons";
 import { MAIN } from "../logic/chat.ts";
 import { waitingItems } from "../logic/model.ts";
+import type { TodoSegment } from "../logic/todos.ts";
 import { Resting, SETTLE } from "../motion";
 import type { Desk, Route } from "../nav";
 import { useTheme } from "../theme";
@@ -65,6 +66,8 @@ export function Home({
   link,
   tab,
   onTab,
+  todoSegment,
+  onTodoSegment,
   covered,
   selected,
   onOpen,
@@ -73,6 +76,8 @@ export function Home({
   link: LinkState;
   tab: HomeTab;
   onTab: (tab: HomeTab) => void;
+  todoSegment: TodoSegment;
+  onTodoSegment: (segment: TodoSegment) => void;
   covered: boolean;
   selected: string | null;
   onOpen: (r: Route) => void;
@@ -107,7 +112,7 @@ export function Home({
       >
         <Page index={1} at={at}>
           <Resting value={covered || index !== 1}>
-            <TodoTab {...common} desk={desk} />
+            <TodoTab {...common} desk={desk} segment={todoSegment} onSegment={onTodoSegment} />
           </Resting>
         </Page>
       </View>

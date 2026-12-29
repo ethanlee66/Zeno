@@ -3,12 +3,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { encodeLogo, LOGO_PRESETS } from "../logo/logoStyle.ts";
 import {
+  cardOutcome,
+  defaultWaitingTarget,
   findCard,
+  finishedCards,
+  finishedTime,
   hasTalk,
   isLong,
   isLongRich,
   isPlanReady,
   listKey,
+  listPaneWidth,
   parseCard,
   parseLocale,
   parseLogo,
@@ -197,5 +202,93 @@ test("the list counts as changed when something enters, leaves or starts, not wh
   assert.equal(listKey(snap({ cards: [{ ...plan("a"), title: "neu" }, plan("b")], startedAt: 9 }), 0), key);
   assert.notEqual(listKey(snap({ cards: [plan("a")] }), 0), key);
   assert.notEqual(listKey(snap({ cards: [plan("a", { status: "executing" }), plan("b")] }), 0), key);
+  assert.notEqual(
+    listKey(snap({ cards: [plan("a"), plan("b"), card("c", { status: "executed", receipt: { session_status: "completed" } })] }), 0),
+    key,
+  );
+});
+
+test("finished cards parse receipt details, exclude legacy drafts, classify outcome and sort newest finished first", () => {
+  const s = snap({
+    cards: [
+      card("pending", { status: "pending_approval" }),
+      card("rejected", { status: "rejected" }),
+      card("expired", { status: "expired" }),
+      card("running", { status: "executed", session_active: true }),
+      card("starting", { status: "executing" }),
+      plan("waiting_plan"),
+      card("done_old", {
+        status: "executed",
+        created_at: "2026-12-20T08:00:00Z",
+        updated_at: "2026-12-20T09:00:00Z",
+        receipt: {
+          session_id: "s1",
+          session_status: "Completed",
+          finished_at: "2026-12-20T10:00:00Z",
+          result_summary: "  Fixed the bug  ",
+        },
+      }),
+      card("done_new", {
+        status: "executed",
+        created_at: "2026-12-19T08:00:00Z",
+        receipt: {
+          session_id: "s2",
+          session_status: "completed",
+          finished_at: "2026-12-24T12:00:00Z",
+          result_summary: "Shipped report",
+        },
+      }),
+      card("failed_start", {
+        status: "failed",
+        created_at: "2026-12-22T08:00:00Z",
+        updated_at: "2026-12-23T12:00:00Z",
+        last_error: "runner offline",
+      }),
+      card("failed_run", {
+        status: "executed",
+        created_at: "2026-12-21T08:00:00Z",
+        receipt: { session_id: "s3", session_status: "failed", finished_at: "2026-12-24T09:00:00Z" },
+      }),
+      card("stopped", {
+        status: "executed",
+        created_at: "2026-12-21T08:00:00Z",
+        receipt: { session_id: "s4", session_status: "cancelled", finished_at: "2026-12-22T15:00:00Z" },
+      }),
+    ],
+  });
+  const list = finishedCards(s);
+  assert.deepEqual(
+    list.map((c) => [c.id, cardOutcome(c)]),
+    [
+      ["done_new", "completed"],
+      ["failed_run", "failed"],
+      ["failed_start", "failed"],
+      ["stopped", "cancelled"],
+      ["done_old", "completed"],
+    ],
+  );
+  assert.equal(list.find((c) => c.id === "done_old")?.resultSummary, "Fixed the bug");
+  assert.equal(finishedTime(list.find((c) => c.id === "failed_start")!), Date.parse("2026-12-23T12:00:00Z"));
+});
+
+test("default waiting target follows priority: permissions > plans > running > finished", () => {
+  const done = card("done", { status: "executed", receipt: { session_id: "s1", finished_at: "2026-12-24T10:00:00Z" } });
+  const run = card("run", { status: "executed", session_active: true });
+  const p = plan("plan");
+  const perm = parsePermissions([{ request_id: "perm", session_id: "s", expires_in_seconds: 60 }], 1000);
+  assert.equal(defaultWaitingTarget(snap({}), 1000), null);
+  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done] }), 1000), { kind: "card", id: "done" });
+  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run] }), 1000), { kind: "card", id: "run" });
+  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run, p] }), 1000), { kind: "card", id: "plan" });
+  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run, p], permissions: perm }), 1000), {
+    kind: "permission",
+    id: "perm",
+  });
+});
+
+test("split-pane list width adapts cleanly across narrow and wide foldables", () => {
+  assert.equal(listPaneWidth(640), 340);
+  assert.equal(listPaneWidth(840), 370);
+  assert.equal(listPaneWidth(1200), 420);
 });
 

@@ -33,12 +33,19 @@ export interface Card {
   status: string;
   createdAt: number;
   updatedAt: string;
+  updatedAtMs: number;
   inferred: boolean;
   domainReason: string;
   lastError: string;
   rejectReason: string;
   started: boolean;
   running: boolean;
+  /** Normalized session outcome from receipt: `completed`, `failed`, `cancelled`, `running`, or empty. */
+  sessionStatus: string;
+  /** When the session finished (ms since epoch), or 0 when not recorded. */
+  finishedAt: number;
+  /** Short conclusion extracted when the session finished. */
+  resultSummary: string;
   title: string;
   prompt: string;
   reason: string;
@@ -147,12 +154,16 @@ export function parseCard(raw: unknown): Card | null {
     status: str(c.status),
     createdAt: time(c.created_at),
     updatedAt: str(c.updated_at),
+    updatedAtMs: time(c.updated_at),
     inferred: c.inferred_domain === true,
     domainReason: str(c.domain_reason),
     lastError: str(c.last_error),
     rejectReason: str(c.reject_reason),
     started: Boolean(str(receipt.session_id)),
     running: c.session_active === true,
+    sessionStatus: str(receipt.session_status).trim().toLowerCase(),
+    finishedAt: time(receipt.finished_at),
+    resultSummary: str(receipt.result_summary).trim(),
     title: str(p.title),
     prompt: str(p.prompt),
     reason: str(p.reason),
@@ -240,6 +251,48 @@ export function waitingItems(s: Snapshot, now: number): Item[] {
 export const runningCards = (s: Snapshot): Card[] =>
   s.cards.filter((c) => c.status === "executing" || (c.status === "executed" && c.running));
 
+export type CardOutcome = "completed" | "failed" | "cancelled";
+export const RECENT_FINISHED_LIMIT = 8;
+
+/** How a finished task ended. */
+export function cardOutcome(c: Card): CardOutcome {
+  if (c.status === "failed" || c.sessionStatus === "failed") return "failed";
+  if (c.sessionStatus === "cancelled") return "cancelled";
+  return "completed";
+}
+
+/** Timestamp used to sort and display finished tasks, preferring the recorded completion time. */
+export const finishedTime = (c: Card): number => c.finishedAt || c.updatedAtMs || c.createdAt;
+
+/** Executed (and no longer running or waiting for plan approval) or failed tasks; excludes legacy unstarted drafts. */
+export const isFinishedCard = (c: Card): boolean =>
+  c.status === "failed" || (c.status === "executed" && !c.running && !isPlanReady(c));
+
+/** Completed, failed and cancelled dispatched tasks, newest finished first. */
+export const finishedCards = (s: Snapshot): Card[] =>
+  s.cards
+    .filter(isFinishedCard)
+    .sort((a, b) => finishedTime(b) - finishedTime(a) || b.createdAt - a.createdAt);
+
+export type WaitingTarget =
+  | { kind: "permission"; id: string }
+  | { kind: "card"; id: string };
+
+/** Highest-priority item for the wide split-view detail pane on the Waiting tab. */
+export function defaultWaitingTarget(s: Snapshot, now: number): WaitingTarget | null {
+  const firstWaiting = waitingItems(s, now)[0];
+  if (firstWaiting) return { kind: firstWaiting.kind, id: firstWaiting.id };
+  const firstRunning = runningCards(s)[0];
+  if (firstRunning) return { kind: "card", id: firstRunning.id };
+  const firstFinished = finishedCards(s)[0];
+  if (firstFinished) return { kind: "card", id: firstFinished.id };
+  return null;
+}
+
+/** Adaptive master-list width in split-pane layout (keeps titles legible on foldables without starving the detail pane). */
+export const listPaneWidth = (screenWidth: number): number =>
+  Math.max(340, Math.min(420, Math.round(screenWidth * 0.44)));
+
 export const findCard = (s: Snapshot, id: string): Card | null =>
   s.cards.find((c) => c.id === id) ?? null;
 
@@ -270,5 +323,8 @@ export function putCard(s: Snapshot, card: Card): Snapshot {
 export function listKey(s: Snapshot, now: number): string {
   const waiting = waitingItems(s, now).map((i) => `${i.kind}:${i.id}`);
   const running = runningCards(s).map((c) => c.id);
-  return [...waiting, "|", ...running].join(" ");
+  const finished = finishedCards(s)
+    .slice(0, RECENT_FINISHED_LIMIT)
+    .map((c) => `${c.id}:${cardOutcome(c)}`);
+  return [...waiting, "|", ...running, "|", ...finished].join(" ");
 }

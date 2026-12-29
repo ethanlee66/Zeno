@@ -13,6 +13,7 @@ export type Route =
   | { kind: "topics" }
   | { kind: "todo"; id: string; domain: string }
   | { kind: "todoList"; which: "snoozed" | "done" }
+  | { kind: "taskHistory" }
   | { kind: "status" }
   | { kind: "setup" };
 export const routeKey = (r: Route): string => ("id" in r ? `${r.kind}:${r.id}` : r.kind);

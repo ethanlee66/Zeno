@@ -5,6 +5,7 @@ import { byDay, details, pieces, plain } from "./todoText.ts";
 import { dayGrid, dueChoices, moment, onDay, snoozeChoices, whenOf } from "./todoTime.ts";
 import {
   changed,
+  defaultTodoTarget,
   dueState,
   groupsOf,
   handoffStamp,
@@ -319,4 +320,29 @@ test("a failure without an end time is told apart from the state before it", () 
   assert.equal(handoffStamp(link), "p1:100");
   assert.equal(handoffStamp({ ...link, session: "failed", finishedAt: 0 }), "p1:failed");
   assert.equal(handoffStamp({ ...link, status: "failed", session: "", finishedAt: 0 }), "p1:failed");
+});
+
+test("default todo target respects segment, group priority and workspace filter", () => {
+  const d = parseTodoData({
+    todos: {
+      work: [
+        todo("open_item"),
+        todo("handoff_item"),
+        todo("snoozed_item", { snooze: "2026-12-26T09:00" }),
+        todo("done_item", { done: true }),
+      ],
+      home: [todo("home_open")],
+    },
+    todo_workbenches: {
+      work: {
+        handoff_item: { proposal_id: "p1", session_status: "completed", finished_at: "2026-12-24T10:00:00Z" },
+      },
+    },
+  });
+  assert.ok(d);
+  assert.deepEqual(defaultTodoTarget(d, "open", null, NOW), { kind: "todo", id: "handoff_item", domain: "work" });
+  assert.deepEqual(defaultTodoTarget(d, "open", "home", NOW), { kind: "todo", id: "home_open", domain: "home" });
+  assert.deepEqual(defaultTodoTarget(d, "snoozed", null, NOW), { kind: "todo", id: "snoozed_item", domain: "work" });
+  assert.deepEqual(defaultTodoTarget(d, "done", null, NOW), { kind: "todo", id: "done_item", domain: "work" });
+  assert.equal(defaultTodoTarget(d, "done", "home", NOW), null);
 });
