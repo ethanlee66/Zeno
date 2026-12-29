@@ -216,8 +216,8 @@ async fn refusal(response: Response) -> (bool, Response) {
 }
 
 /// What a message to a task session may say from a device. The shared handlers also take files by path and a folder or
-/// repository to work in, which the console offers; a device sends text, picks a model and refers to its own uploads.
-const SEND_FIELDS: [&str; 14] = ["domain", "todo_id", "proposal_id", "message", "interrupt", "suggestion", "design_first", "follow_default", "runner_id", "provider", "model", "model_options", "inputs", "extra_inputs"];
+/// repository to work in, which the console offers; a device sends text or a card action id, picks a model and refers to its own uploads.
+const SEND_FIELDS: [&str; 15] = ["domain", "todo_id", "proposal_id", "message", "card_action", "interrupt", "suggestion", "design_first", "follow_default", "runner_id", "provider", "model", "model_options", "inputs", "extra_inputs"];
 fn is_upload(input: &Value) -> bool { only_keys(input, &["session", "id"]) && input["session"].is_string() && input["id"].is_string() }
 
 async fn plain_message(root: &std::path::Path, request: Request) -> Result<Request, Response> {
@@ -894,6 +894,64 @@ mod tests {
         assert_eq!(rig.call(Method::POST, path, &token, "[]").await.status(), 400);
         // The console may still name a file: here only the card is missing.
         assert_eq!(rig.console(Method::POST, path, &body(&session, &json!({"inputs": [{"path": file}]}))).await.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn a_device_may_send_card_action_only_without_forbidden_fields() {
+        let rig = Rig::new();
+        let r = rig.root();
+        let (_, token) = rig.pair(json!(["operate"])).await;
+        let id = json_of(rig.call(Method::POST, "/api/todos/add", &token, r#"{"domain":"personal","text":"Compare","priority":"P1"}"#).await, 200).await["todo"]["id"].as_str().unwrap().to_string();
+        zeno::todo_card::update(r, "personal", |doc| {
+            doc.cards.insert(id.clone(), zeno::todo_card::Entry {
+                card: Some(zeno::todo_card::Card {
+                    todo_id: id.clone(),
+                    actions: vec![zeno::todo_card::Action { id: "a1".into(), text: "可以交给我接着做".into(), prompt: "继续排查并修复".into(), ..Default::default() }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+        }).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("private.txt");
+        std::fs::write(&file, "MARKER").unwrap();
+        let path = "/api/sessions/send";
+        let upload = json!({"session": "s_phone01", "id": "0123456789abcdef.png"});
+        let with_extra = |action: &str, extra: &Value| {
+            let mut b = json!({"domain": "personal", "todo_id": id, "card_action": action});
+            for (k, v) in extra.as_object().unwrap() { b[k] = v.clone(); }
+            b.to_string()
+        };
+
+        // Mixing `card_action` with any forbidden field is still rejected at the remote gate without claiming the action.
+        for extra in [
+            json!({"repo": outside.path()}),
+            json!({"repo": "svc"}),
+            json!({"workspace_kind": "repo"}),
+            json!({"path": file}),
+            json!({"use_worktree": true}),
+            json!({"base_ref": "main"}),
+            json!({"branch": "x"}),
+            json!({"inputs": [{"path": file}]}),
+            json!({"extra_inputs": [{"path": file}]}),
+        ] {
+            let res = rig.send(with_send_id(req(Method::POST, path, &token, &with_extra("a1", &extra)), "send-card-1")).await;
+            assert_eq!(json_of(res, 400).await["code"], "remote_send_fields", "{extra}");
+        }
+        assert!(zeno::todo_card::load(r, "personal").unwrap().cards[&id].card.as_ref().unwrap().actions[0].used_at.is_none());
+
+        // Allowed fields with `card_action` pass the remote allowlist and reach `send_card_action`.
+        let missing = rig.call(Method::POST, path, &token, &with_extra("missing", &json!({"runner_id": "claude", "provider": "claude", "model": "sonnet", "model_options": {"effort": "high"}, "inputs": [upload]}))).await;
+        assert_eq!(json_of(missing, 404).await["code"], "card_action_not_found");
+
+        #[cfg(unix)]
+        {
+            fake_runner(r);
+            std::fs::write(r.join("gate"), "").unwrap();
+            let started = json_of(rig.send(with_send_id(req(Method::POST, path, &token, &with_extra("a1", &json!({}))), "send-card-2")).await, 200).await;
+            assert_eq!((&started["ok"], &started["mode"]), (&json!(true), &json!("started")));
+            assert!(zeno::todo_card::load(r, "personal").unwrap().cards[&id].card.as_ref().unwrap().actions[0].used_at.is_some());
+        }
     }
 
     #[cfg(unix)]
