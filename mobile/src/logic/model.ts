@@ -2,7 +2,7 @@
 
 import type { Choice } from "./engine.ts";
 import { parseRich, readingText } from "./rich.ts";
-import { isAccent, type Accent } from "./tokens.ts";
+import { decodeLogo } from "../logo/logoStyle.ts";
 
 export type Json = Record<string, unknown>;
 
@@ -78,7 +78,8 @@ export interface Snapshot {
   cards: Card[];
   permissions: Permission[];
   workspaces: Workspace[];
-  accent: Accent | null;
+  /** As the console writes it down. */
+  logo: string | null;
   locale?: string | null;
   startedAt: number;
 }
@@ -207,10 +208,10 @@ export const parseWorkspaces = (raw: unknown): Workspace[] =>
       color: /^#[0-9a-f]{6}$/i.test(str(d.color)) ? str(d.color) : null,
     }));
 
-/** The console's theme colour; null when it never saved one or does not say. */
-export const parseAccent = (raw: unknown): Accent | null => {
-  const a = obj(raw).accent;
-  return isAccent(a) ? a : null;
+/** The console's logo, whose background is the theme colour; null when it never saved one or this app cannot draw it. */
+export const parseLogo = (raw: unknown): string | null => {
+  const { logo } = obj(raw);
+  return typeof logo === "string" && decodeLogo(logo) ? logo : null;
 };
 
 /** The console's locale (`zh-CN` or `en`); null when not provided or unrecognised. */

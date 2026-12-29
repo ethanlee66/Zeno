@@ -1,56 +1,34 @@
-/** Where Zeno's eyes sit on the ball for a direction it looks in; the numbers are those of the console's logo. */
+import { eyePlace, type EyePlace, type Look } from "../logo/logoEyes.ts";
+import type { LogoStyle } from "../logo/logoStyle.ts";
 
-export const ORB = { x: 52.5, y: 47.5, r: 27.5 };
+/** Where Zeno looks; the numbers are those of the console's logo. */
 
-interface EyePlace {
-  x: number;
-  y: number;
-  tilt: number;
-  wide: number;
-  tall: number;
-}
 export interface Pose {
+  /** Places on a body of the radius `BODY` around 0 0. */
   eyes: readonly [EyePlace, EyePlace];
-  /** Degrees the crescent gives way to the look. */
-  lean: number;
 }
 
-const HALF_GAP = 0.34;
-const FRONT = { yaw: 0.44, pitch: -0.24 };
+export const pose = (yaw: number, pitch: number, roll: number): Pose => {
+  const look: Look = { yaw, pitch, roll };
+  return { eyes: [eyePlace(-1, look), eyePlace(1, look)] };
+};
 
-function eye(alpha: number, yaw: number, pitch: number, roll: number): EyePlace {
-  let x = Math.sin(alpha);
-  let y = 0;
-  let z = Math.cos(alpha);
-  [y, z] = [y * Math.cos(pitch) + z * Math.sin(pitch), -y * Math.sin(pitch) + z * Math.cos(pitch)];
-  [x, z] = [x * Math.cos(yaw) + z * Math.sin(yaw), -x * Math.sin(yaw) + z * Math.cos(yaw)];
-  [x, y] = [x * Math.cos(roll) - y * Math.sin(roll), x * Math.sin(roll) + y * Math.cos(roll)];
-  return {
-    x: ORB.x + x * ORB.r * 0.82,
-    y: ORB.y + y * ORB.r * 0.82,
-    tilt: (roll * 180) / Math.PI - x * y * 14,
-    wide: Math.min(1, Math.max(0.46, Math.max(0.22, z) ** 0.72)),
-    tall: Math.min(1, 0.84 + Math.max(0, z) * 0.16),
-  };
-}
-
-export function pose(yaw: number, pitch: number, roll: number): Pose {
-  const lean = (yaw - FRONT.yaw) * -10 + (pitch - FRONT.pitch) * 8;
-  return {
-    eyes: [eye(-HALF_GAP, yaw, pitch, roll), eye(HALF_GAP, yaw, pitch, roll)],
-    lean: Math.min(14, Math.max(-14, lean)),
-  };
-}
-
-export const REST = pose(FRONT.yaw, FRONT.pitch, -0.34);
+export const REST = pose(0.44, -0.24, -0.34);
 export const SMILE = pose(0.18, -0.12, -0.2);
 export const WINK = pose(0.24, -0.1, -0.18);
 export const CURIOUS = [pose(-0.45, -0.1, 0.2), pose(0.56, -0.18, -0.32)] as const;
-/** At work it looks from side to side. */
-export const BUSY = [pose(0.58, -0.04, -0.32), pose(-0.14, -0.16, -0.04)] as const;
 export const GLANCES = [
   pose(0.58, -0.02, -0.24),
   pose(0.14, 0.24, -0.1),
   pose(-0.24, -0.18, 0.16),
   pose(0.46, -0.26, -0.34),
 ] as const;
+
+const within = (v: number, most: number) => Math.min(most, Math.max(-most, v));
+/** At work it watches the line being written: a few places along it, in order, and back to the start. */
+export function watching({ line, bot }: Pick<LogoStyle, "line" | "bot">): Pose[] {
+  return [0.2, 0.55, 0.95, 0].map((share) => {
+    const [x, y] = line.points[Math.round(share * (line.points.length - 1))] ?? [50, 50];
+    return pose(within((x - bot.x) / 60, 0.62), within((y - bot.y) / 75, 0.44), within((bot.x - x) / 260, 0.2));
+  });
+}

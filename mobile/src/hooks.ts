@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AppState } from "react-native";
 import link from "../modules/zeno-link/src/ZenoLink";
-import { loadCard, loadSnapshot } from "./api";
+import { expireMeta, loadCard, loadSnapshot } from "./api";
 import { authenticate, type AuthResult } from "./auth";
 import { t } from "./i18n";
 import { withReply } from "./logic/htmlView.ts";
@@ -156,7 +156,7 @@ export function useInbox(online: boolean, poll: boolean): Inbox {
   }, []);
   useEffect(() => {
     const r = new Reloader(
-      () => loadSnapshot(latest.current ?? { workspaces: [], accent: null }),
+      () => loadSnapshot(latest.current ?? { workspaces: [], logo: null }),
       (s) => {
         setFailed(!s);
         if (s) show(s);
@@ -174,7 +174,10 @@ export function useInbox(online: boolean, poll: boolean): Inbox {
     };
   }, [show]);
   const reload = useCallback(() => reloader.current?.reload() ?? Promise.resolve(false), []);
-  useForeground(reload);
+  useForeground(() => {
+    expireMeta();
+    void reload();
+  });
   const wasOnline = useRef(online);
   useEffect(() => {
     if (online && !wasOnline.current) void reload();

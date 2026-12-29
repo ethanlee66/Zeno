@@ -1,5 +1,5 @@
-import { STANDARD_COLOR } from "../utils/themeColors";
-import { LINE_POINTS, lineOf, resample, type Line, type Point } from "./logoLine";
+import { LINE_POINTS, lineOf, resample, type Line, type Point } from "./logoLine.ts";
+import { STANDARD_COLOR } from "./themeColors.ts";
 
 /** What the owner chose for their Zeno. Kept and passed on as one short text, see `encodeLogo`. */
 export interface LogoStyle {

@@ -5,7 +5,7 @@ import { load } from "./load.mjs";
 const kept = new Map();
 globalThis.localStorage = { getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, String(value)), removeItem: (key) => kept.delete(key) };
 
-const { STANDARD_COLOR, contrast, themeColors } = await load("src/utils/themeColors.ts");
+const { STANDARD_COLOR, contrast, themeColors } = await load("src/logo/themeColors.ts");
 const { DEFAULT_LOGO, LOGO_PRESETS, TILE_COLORS, decodeLogo, encodeLogo } = await load("src/logo/logoStyle.ts");
 const { readAppearancePrefs, themeCss } = await load("src/utils/appearance.ts");
 

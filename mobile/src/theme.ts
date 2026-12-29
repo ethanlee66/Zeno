@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 import { useColorScheme } from "react-native";
-import { STANDARD_COLOR } from "./logic/themeColors.ts";
-import { accentTokens, NEUTRAL, type Accent } from "./logic/tokens.ts";
+import { brandTokens, NEUTRAL } from "./logic/tokens.ts";
+import { DEFAULT_LOGO, decodeLogo } from "./logo/logoStyle.ts";
 
 /** `float`: what floats over a page. Not blurred: the page behind it scrolls, so the blur would be redone every frame. `well`: a quiet surface inside a card or sheet. `done`: behind a finished to-do. `held`: a white surface under the finger. */
 const EXTRA = {
@@ -37,21 +37,22 @@ const EXTRA = {
   },
 } as const;
 
-export const AccentContext = createContext<Accent>(STANDARD_COLOR);
+/** The logo as the console writes it down; null: the standard one. */
+export const LogoContext = createContext<string | null>(null);
 export const LocaleContext = createContext<string>("");
-const build = (scheme: "light" | "dark", accent: Accent, locale: string) => {
-  const own = accentTokens(accent);
-  return { ...NEUTRAL[scheme], ...own[scheme], ...EXTRA[scheme], logo: own.logo, locale };
+const build = (scheme: "light" | "dark", text: string | null, locale: string) => {
+  const logo = decodeLogo(text) ?? DEFAULT_LOGO;
+  return { ...NEUTRAL[scheme], ...brandTokens(logo.tile)[scheme], ...EXTRA[scheme], logo, locale };
 };
 export type Theme = ReturnType<typeof build>;
 const built = new Map<string, Theme>();
-/** Light or dark follows the phone, the accent and language follow the console. */
+/** Light or dark follows the phone, the logo with its colour and the language follow the console. */
 export function useTheme(): Theme {
   const scheme = useColorScheme() === "dark" ? "dark" : "light";
-  const accent = useContext(AccentContext);
+  const logo = useContext(LogoContext);
   const locale = useContext(LocaleContext);
-  const key = `${scheme}/${accent}/${locale}`;
+  const key = `${scheme}/${logo}/${locale}`;
   let theme = built.get(key);
-  if (!theme) built.set(key, (theme = build(scheme, accent, locale)));
+  if (!theme) built.set(key, (theme = build(scheme, logo, locale)));
   return theme;
 }

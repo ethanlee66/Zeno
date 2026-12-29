@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { DEFAULT_LOGO, TILE_COLORS, decodeLogo, encodeLogo, type LogoStyle } from "../logo/logoStyle";
+import { STANDARD_COLOR, themeColors } from "../logo/themeColors";
 import { shareLogoImage } from "./logoImage";
-import { STANDARD_COLOR, themeColors } from "./themeColors";
 
 export type ThemeMode = "light" | "dark" | "system";
 export type ListDensity = "comfortable" | "compact";
@@ -127,16 +127,16 @@ export function applyAppearancePrefs(prefs: AppearancePrefs): void {
 }
 
 const ENDPOINT = "/api/settings/appearance";
-/** Paired phones follow the theme colour; each browser keeps its own copy, so a failure here changes nothing on screen. */
-function shareAccent(accent: string): void {
-  void fetch(ENDPOINT, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accent }) }).catch(() => {});
+/** Paired phones follow the logo and its theme colour; each browser keeps its own copy, so a failure here changes nothing on screen. */
+function shareLogo(logo: string): void {
+  void fetch(ENDPOINT, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ logo }) }).catch(() => {});
 }
-/** Tells the backend about a theme colour picked before it kept one. */
-export async function shareFirstAccent(): Promise<void> {
+/** Tells the backend about a logo picked before it kept one. */
+export async function shareFirstLogo(): Promise<void> {
   try {
     const res = await fetch(ENDPOINT);
-    const saved = res.ok ? ((await res.json()) as { accent?: unknown }) : null;
-    if (saved?.accent === null) shareAccent(currentPrefs.logo.tile);
+    const saved = res.ok ? ((await res.json()) as { logo?: unknown }) : null;
+    if (saved?.logo === null) shareLogo(logoText ?? encodeLogo(currentPrefs.logo));
   } catch { /* backend not reachable: asked again at the next start */ }
 }
 
@@ -196,9 +196,8 @@ export function useAppearance() {
   const setDensity = useCallback((density: ListDensity) => broadcast({ ...currentPrefs, density }), []);
 
   const setLogo = useCallback((logo: LogoStyle) => {
-    const newColor = logo.tile !== currentPrefs.logo.tile;
     broadcast({ ...currentPrefs, logo });
-    if (newColor) shareAccent(logo.tile);
+    shareLogo(encodeLogo(logo));
   }, []);
 
   return { ...prefs, setTheme, setDensity, setLogo };

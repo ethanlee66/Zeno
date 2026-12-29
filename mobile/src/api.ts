@@ -8,9 +8,9 @@ import { parseHtmlPage, type HtmlPage, type HtmlQuery } from "./logic/htmlView.t
 import { parseSpawnStatuses, type SpawnStatus } from "./logic/spawns.ts";
 import {
   obj,
-  parseAccent,
   parseCards,
   parseLocale,
+  parseLogo,
   parsePermissions,
   parseWorkspaces,
   type Card,
@@ -27,7 +27,6 @@ import { parseTodoCard, type TodoCard } from "./logic/todoCard.ts";
 import { parseSource, parseTodoData, type Source } from "./logic/todos.ts";
 import { approvalOf, planPath, type Plan, type PlanAt } from "./logic/session.ts";
 import type { TalkWire } from "./logic/talk.ts";
-import type { Accent } from "./logic/tokens.ts";
 
 const READ_MS = 30_000;
 const WRITE_MS = 30_000;
@@ -76,16 +75,17 @@ function parsed(text: string | null): unknown {
 const get = (path: string) => call("GET", path, null, READ_MS);
 const post = (path: string, body: Json, timeoutMs = WRITE_MS) => call("POST", path, body, timeoutMs);
 
+/** The next snapshot asks again for the workspaces, the logo and the language. */
+export function expireMeta(): void {
+  metaLoadedAt = 0;
+}
+
 /** Everything the lists show, or `null` when a part is missing: a partial answer must not read as "nothing waiting". */
 export async function loadSnapshot(
-  before: { workspaces: Workspace[]; accent: Accent | null; locale?: string | null },
-  refreshMeta = false,
+  before: { workspaces: Workspace[]; logo: string | null; locale?: string | null },
 ): Promise<Snapshot | null> {
   const startedAt = Date.now();
-  const needMeta =
-    refreshMeta ||
-    before.workspaces.length === 0 ||
-    startedAt - metaLoadedAt > META_TTL_MS;
+  const needMeta = before.workspaces.length === 0 || startedAt - metaLoadedAt > META_TTL_MS;
   const [cardsReply, permissionsReply, workspacesReply, looksReply, localeReply] = await Promise.all([
     // `session_live` marks the cards whose session is running now (`session_active`).
     get("/api/proposals?session_live=1"),
@@ -104,7 +104,7 @@ export async function loadSnapshot(
     permissions: parsePermissions(permissionsReply.body.permissions, startedAt),
     workspaces:
       workspacesReply?.status === 200 ? parseWorkspaces(workspacesReply.body.domains) : before.workspaces,
-    accent: looksReply?.status === 200 ? parseAccent(looksReply.body) : before.accent,
+    logo: looksReply?.status === 200 ? parseLogo(looksReply.body) : before.logo,
     locale: localeReply?.status === 200 ? parseLocale(localeReply.body) : (before.locale ?? null),
     startedAt,
   };

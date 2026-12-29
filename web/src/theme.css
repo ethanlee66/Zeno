@@ -1,6 +1,6 @@
 /* Zeno Theme Tokens — Light & Dark surfaces, the standard theme color, and list density variables.
  * Single source of truth for surfaces, borders, ink hierarchy, and elevation. For any other theme color
- * `utils/appearance.ts` overrides the --brand-* and --logo-* values with those of `utils/themeColors.ts`. */
+ * `utils/appearance.ts` overrides the --brand-* and --logo-* values with those of `logo/themeColors.ts`. */
 
 :root {
   /* Surfaces (Light) */
@@ -96,16 +96,11 @@
   --logo-bg-mid: #ef4023;
   --logo-bg-end: #d52b12;
   --logo-glow-start: #ffd9cb;
-  --logo-glow-mid: #ff8c69;
-  --logo-crescent-start: #ffe6dc;
-  --logo-crescent-mid: #ffffff;
-  --logo-crescent-end: #ffd5c5;
   --logo-orb-0: #ffffff;
   --logo-orb-1: #fffdfa;
   --logo-orb-2: #f3ece9;
   --logo-orb-3: #e8ddd8;
   --logo-orb-4: #f7dfd5;
-  --logo-shadow: #6e1508;
   --logo-eye-0: #272226;
   --logo-eye-1: #161519;
   --logo-eye-2: #0d0c10;

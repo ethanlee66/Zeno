@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { encodeLogo, LOGO_PRESETS } from "../logo/logoStyle.ts";
 import {
   findCard,
   hasTalk,
@@ -8,9 +9,9 @@ import {
   isLongRich,
   isPlanReady,
   listKey,
-  parseAccent,
   parseCard,
   parseLocale,
+  parseLogo,
   parsePermissions,
   parseWorkspaces,
   putCard,
@@ -34,7 +35,7 @@ const snap = (over: Partial<Snapshot>): Snapshot => ({
   cards: [],
   permissions: [],
   workspaces: [],
-  accent: null,
+  logo: null,
   startedAt: 0,
   ...over,
 });
@@ -182,10 +183,11 @@ test("workspace colours must be plain hex", () => {
   );
 });
 
-test("only a real colour is taken from the computer", () => {
-  assert.equal(parseAccent({ ok: true, accent: "#2563eb" }), "#2563eb");
-  for (const bad of [null, {}, { accent: null }, { accent: "cobalt" }, { accent: "#EF4023" }, { accent: 3 }, "#2563eb"]) {
-    assert.equal(parseAccent(bad), null);
+test("only a logo this app can draw is taken from the computer", () => {
+  const logo = encodeLogo(LOGO_PRESETS.heart);
+  assert.equal(parseLogo({ ok: true, logo }), logo);
+  for (const bad of [null, {}, { logo: null }, { logo: "cobalt" }, { logo: logo.slice(1) }, { logo: 3 }, logo]) {
+    assert.equal(parseLogo(bad), null);
   }
 });
 

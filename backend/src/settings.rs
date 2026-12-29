@@ -6,20 +6,20 @@ use crate::{
 use serde_json::{Value, json};
 use std::{env, path::Path};
 
-/// `#rrggbb` in lower case, as the console writes it.
-fn is_accent(v: &str) -> bool {
-    v.strip_prefix('#').is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+/// A logo as the console writes it down (`encodeLogo` in `web/src/logo/logoStyle.ts`); the phone reads it again itself.
+fn is_logo(text: &str) -> bool {
+    text.len() <= 400 && text.starts_with("z2-") && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z' | b'-'))
 }
 
-/// The console's theme colour (the background of the owner's Zeno), for paired phones; `null` until one was saved.
+/// The owner's Zeno, for paired phones; its background is their theme colour too. `null` until one was saved.
 pub fn appearance_json(root: &Path) -> Value {
-    let accent = s(&config(root)["accent"]);
-    json!({"ok": true, "accent": is_accent(&accent).then_some(accent)})
+    let logo = s(&config(root)["logo"]);
+    json!({"ok": true, "logo": is_logo(&logo).then_some(logo)})
 }
 pub fn save_appearance(root: &Path, body: &Value) -> Result<crate::http::Http> {
-    let raw = s(&body["accent"]);
-    if !is_accent(&raw) { return Ok(crate::http::error_tr(root, 400, "invalid_accent", &[("value", &raw)])); }
-    set_key(root, "accent", &raw)?;
+    let logo = s(&body["logo"]);
+    if !is_logo(&logo) { return Ok(crate::http::error_tr(root, 400, "invalid_logo", &[])); }
+    set_key(root, "logo", &logo)?;
     Ok((200, appearance_json(root)))
 }
 

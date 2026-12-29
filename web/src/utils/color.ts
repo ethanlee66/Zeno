@@ -1,4 +1,4 @@
-import { hexToRgb, luminance, rgbToHex, type Rgb } from "./themeColors";
+import { hexToRgb, luminance, rgbToHex, type Rgb } from "../logo/themeColors";
 
 /** Colours as `#rrggbb`, and the numbers a palette needs. */
 export { hexToRgb, luminance, rgbToHex, type Rgb };

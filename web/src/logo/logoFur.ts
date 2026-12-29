@@ -1,4 +1,4 @@
-import { fixed } from "./logoLine";
+import { fixed } from "./logoLine.ts";
 
 /** Fur as filled, curved hairs. The same hairs every time: a logo must not flicker when it is drawn again. */
 

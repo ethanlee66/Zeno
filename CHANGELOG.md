@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Your Zeno is on the phone too**: the phone app now draws the Zeno from **Settings → General → Appearance** with your line, your colors and its fur, instead of the standard one. While Zeno works it writes your line, as in the console. The phone takes over a change when you open the app. It needs the new app and the new Zeno on the computer; the icon on the home screen stays as it is.
+
 ### Changed
 
 - **The theme color and your Zeno are one choice**: the separate accent color in **Settings → General → Appearance** is gone. The background color of your Zeno is now the theme color of the whole console, so any color from the RGB palette works. Buttons, selections, the menu bar panel and the phone app follow it; pale colors are darkened where white text or thin lines need it, and dark ones are lightened in dark mode. An accent you had picked moves into the logo; if the logo already had a color of its own, that color now applies.
@@ -14,6 +18,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- **No empty "Done" on the phone**: below the to-dos, the phone app shows **Done** only when there are finished to-dos, with their number and an arrow, so it no longer looks like the heading of an empty group.
 - **Errors stay red**: error messages in agent steps took on the theme color, so they were blue or green with such a theme.
 - **Questions from Antigravity and Codex can be clicked**: when Antigravity asked with its own question tool, Ask Zeno showed the options as plain text; with Codex the question was missing from the reply, in to-do sessions too. In Ask Zeno they now appear as buttons above the message box like every other question, in the console and on the phone, and the conversation counts as waiting for you. To-do sessions show them as text.
 

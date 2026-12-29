@@ -1,129 +1,143 @@
 import { useMemo, type ReactNode } from "react";
-import { Animated, Pressable, StyleSheet } from "react-native";
-import Svg, {
-  Circle,
-  ClipPath,
-  Defs,
-  G,
-  LinearGradient,
-  Mask,
-  Path,
-  RadialGradient,
-  Rect,
-  Stop,
-} from "react-native-svg";
+import { Animated, Pressable, StyleSheet, View } from "react-native";
+import Svg, { Circle, ClipPath, Defs, G, LinearGradient, Path, RadialGradient, Rect, Stop } from "react-native-svg";
 import native from "../modules/zeno-link/src/ZenoLink";
-import { ORB } from "./logic/gaze";
-import { useTheme, type Theme } from "./theme";
+import { eyeGrowth } from "./logo/logoEyes.ts";
+import { BODY, furOf, lineFur } from "./logo/logoFur.ts";
+import { outlineOf } from "./logo/logoLine.ts";
+import { logoShades } from "./logo/logoShades.ts";
+import type { LogoStyle } from "./logo/logoStyle.ts";
+import { useTheme } from "./theme";
 import { useMarkMotion, type EyeValues } from "./useMarkMotion";
 
-/** Zeno's mark as the console draws it (`web/src/components/ZenoLogo.tsx`), in layers that move without JS. */
+/** The owner's Zeno as the console draws it (`web/src/logo/logoDrawing.ts`), in layers that move without JS. */
 
-const SQUIRCLE =
+const TILE =
   "M50 0 C76 0,86 0,93 7 C100 14,100 24,100 50 C100 76,100 86,93 93 C86 100,76 100,50 100 C24 100,14 100,7 93 C0 86,0 76,0 50 C0 24,0 14,7 7 C14 0,24 0,50 0 Z";
-const EDGE =
-  "M50 0.75 C75.7 0.75,85.6 0.75,92.47 7.53 C99.25 14.4,99.25 24.3,99.25 50 C99.25 75.7,99.25 85.6,92.47 92.47 C85.6 99.25,75.7 99.25,50 99.25 C24.3 99.25,14.4 99.25,7.53 92.47 C0.75 85.6,0.75 75.7,0.75 50 C0.75 24.3,0.75 14.4,7.53 7.53 C14.4 0.75,24.3 0.75,50 0.75 Z";
-const EYE = "#161519";
-/** The square an eye is drawn in, as a share of the mark. */
-const EYE_BOX = 0.24;
+/** The square an eye is drawn in, in the units of the body. */
+const EYE_BOX = 24;
+/** From this size on single hairs show; below they would only blur. */
+const FINE = 80;
 /** From this size on it floats and answers a tap; smaller ones sit in bars and stay calm. */
 const LARGE = 56;
+/** The line is written in this many pieces. */
+const PIECES = 14;
+
+const stops = (list: readonly (readonly [at: number, color: string, opacity?: number])[]) =>
+  list.map(([at, color, opacity]) => <Stop key={at} offset={at} stopColor={color} stopOpacity={opacity ?? 1} />);
 
 /** The still drawings, back to front; only the views around them move. */
-function drawLayers(size: number, l: Theme["logo"]) {
-  const eye = size * EYE_BOX;
+function drawLayers(size: number, style: LogoStyle) {
+  const { tile, pale, ...c } = logoShades(style);
+  const { line, bot } = style;
+  const fine = size >= FINE;
+  const detail = fine ? "fine" : "coarse";
+  const fur = style.furry ? furOf(detail) : null;
+  const radius = fur?.radius ?? BODY;
+  const reach = radius + (fur ? 6 : 2.5) + 2;
+  const k = bot.r / BODY;
+  const x = line.points.map((p) => p[0]);
+  const y = line.points.map((p) => p[1]);
+
+  const inked = (children: ReactNode) => (
+    <Svg width={size} height={size} viewBox="0 0 100 100">
+      <Defs>
+        <LinearGradient id="ink" x1="20" y1="14" x2="80" y2="88" gradientUnits="userSpaceOnUse">
+          {stops([[0, c.ink[0]], [1, c.ink[1]]])}
+        </LinearGradient>
+      </Defs>
+      {children}
+    </Svg>
+  );
+  /** The line from one point to another. */
+  const part = (from: number, to: number): ReactNode => {
+    const [px, py, w] = [x.slice(from, to), y.slice(from, to), line.widths.slice(from, to)];
+    return (
+      <>
+        <Path d={outlineOf(px, py, w)} fill="url(#ink)" />
+        {fine && fur && <Path d={lineFur(px, py, w)} fill="url(#ink)" />}
+      </>
+    );
+  };
+  const outline = outlineOf(x, y, line.widths);
+  const last = line.points.length - 1;
+
+  const eyeSize = (EYE_BOX * k * eyeGrowth(bot.r, detail) * size) / 100;
+  const eye = (children: ReactNode) => (
+    <Svg width={eyeSize} height={eyeSize} viewBox="-12 -12 24 24">
+      {children}
+    </Svg>
+  );
   return {
+    eyeSize,
     back: (
       <Svg width={size} height={size} viewBox="0 0 100 100">
         <Defs>
-          <ClipPath id="shape">
-            <Path d={SQUIRCLE} />
+          <ClipPath id="tile">
+            <Path d={TILE} />
           </ClipPath>
           <LinearGradient id="bg" x1="20" y1="0" x2="80" y2="100" gradientUnits="userSpaceOnUse">
-            <Stop offset="0" stopColor={l.bg0} />
-            <Stop offset="0.52" stopColor={l.bg1} />
-            <Stop offset="1" stopColor={l.bg2} />
+            {stops([[0, tile.start], [0.52, tile.mid], [1, tile.end]])}
           </LinearGradient>
           <RadialGradient id="glow" cx="34" cy="66" r="46" fx="34" fy="66" gradientUnits="userSpaceOnUse">
-            <Stop offset="0" stopColor={l.glow0} stopOpacity="0.4" />
-            <Stop offset="0.52" stopColor={l.glow1} stopOpacity="0.15" />
-            <Stop offset="1" stopColor={l.bg2} stopOpacity="0" />
+            {stops([[0, tile.glow, 0.42], [1, tile.glow, 0]])}
           </RadialGradient>
         </Defs>
-        <G clipPath="url(#shape)">
+        <G clipPath="url(#tile)">
           <Rect width="100" height="100" fill="url(#bg)" />
           <Circle cx="34" cy="66" r="46" fill="url(#glow)" />
+          <Path d={TILE} fill="none" stroke="#ffffff" strokeOpacity="0.22" strokeWidth="1.6" />
         </G>
-        <Path d={EDGE} fill="none" stroke="#ffffff" strokeOpacity="0.24" strokeWidth="1.2" />
       </Svg>
     ),
-    moon: (
-      <Svg width={size} height={size} viewBox="0 0 100 100">
-        <Defs>
-          <LinearGradient id="moon" x1="16" y1="24" x2="76" y2="86" gradientUnits="userSpaceOnUse">
-            <Stop offset="0" stopColor={l.moon0} />
-            <Stop offset="0.48" stopColor={l.moon1} />
-            <Stop offset="0.82" stopColor={l.moon2} />
-            <Stop offset="1" stopColor={l.moon0} />
-          </LinearGradient>
-          <Mask id="cut">
-            <Rect width="100" height="100" fill="#ffffff" />
-            <Circle cx="53.5" cy="46.5" r="39" fill="#000000" />
-          </Mask>
-        </Defs>
-        <Circle cx="49" cy="51" r="38" fill="url(#moon)" mask="url(#cut)" />
-      </Svg>
+    line: inked(
+      <>
+        {fine && (
+          <G y={2}>
+            {[7, 4.5, 2].map((wide) => (
+              <Path
+                key={wide}
+                d={outline}
+                fill="none"
+                stroke={tile.shadow}
+                strokeOpacity={pale ? 0.05 : 0.09}
+                strokeWidth={wide}
+                strokeLinejoin="round"
+              />
+            ))}
+          </G>
+        )}
+        {part(0, last + 1)}
+      </>,
     ),
-    ball: (
-      <Svg width={size} height={size} viewBox="0 0 100 100">
+    /** What stands there before the line is written over it. */
+    faint: () => inked(<Path d={outlineOf(x, y, line.widths.map((w) => w * 0.22))} fill="url(#ink)" />),
+    pieces: () =>
+      Array.from({ length: PIECES }, (_, i) =>
+        inked(part(Math.floor((i / PIECES) * last), Math.floor(((i + 1) / PIECES) * last) + 1)),
+      ),
+    // Around the body's own middle, so the fur fits a body of any size and place.
+    body: (
+      <Svg width={size} height={size} viewBox={`${-bot.x / k} ${-bot.y / k} ${100 / k} ${100 / k}`}>
         <Defs>
-          <RadialGradient
-            id="ball"
-            cx="52.5"
-            cy="47.5"
-            r="30"
-            fx="40.7"
-            fy="39.9"
-            gradientUnits="userSpaceOnUse"
-          >
-            <Stop offset="0" stopColor="#ffffff" />
-            <Stop offset="0.52" stopColor="#fffdfa" />
-            <Stop offset="0.8" stopColor="#f3ece9" />
-            <Stop offset="0.93" stopColor="#e8ddd8" />
-            <Stop offset="1" stopColor="#f7dfd5" />
+          <RadialGradient id="shadow" cx="0" cy="3.5" r={reach} fx="0" fy="3.5" gradientUnits="userSpaceOnUse">
+            {stops([[0.68, tile.shadow, pale ? 0.24 : 0.36], [1, tile.shadow, 0]])}
           </RadialGradient>
-          <RadialGradient
-            id="shade"
-            cx="52.5"
-            cy="51"
-            r="30"
-            fx="52.5"
-            fy="51"
-            gradientUnits="userSpaceOnUse"
-          >
-            <Stop offset="0.65" stopColor={l.shadow} stopOpacity="0.34" />
-            <Stop offset="1" stopColor={l.shadow} stopOpacity="0" />
+          <RadialGradient id="skin" cx="0" cy="0" r={radius + 5} fx="-11" fy="-13" gradientUnits="userSpaceOnUse">
+            {stops([[0, c.skin[0]], [0.5, c.skin[1]], [0.8, c.skin[2]], [1, c.skin[3]]])}
           </RadialGradient>
         </Defs>
-        <Circle cx="52.5" cy="50.5" r="29.5" fill="url(#shade)" />
-        <Circle cx={ORB.x} cy={ORB.y} r={ORB.r} fill="url(#ball)" />
+        <Circle cy="3.5" r={reach} fill="url(#shadow)" />
+        {!!fur?.under && <Path d={fur.under} fill={c.under} />}
+        {fur && <Path d={fur.edge} fill="url(#skin)" />}
+        <Circle r={radius} fill="url(#skin)" />
+        {!!fur?.shade && <Path d={fur.shade} fill={c.shade} fillOpacity="0.5" />}
+        {!!fur?.light && <Path d={fur.light} fill={c.light} fillOpacity="0.75" />}
       </Svg>
     ),
-    open: (
-      <Svg width={eye} height={eye} viewBox="-12 -12 24 24">
-        <Rect x="-4.4" y="-9.5" width="8.8" height="19" rx="4.4" fill={EYE} />
-      </Svg>
-    ),
-    smile: (
-      <Svg width={eye} height={eye} viewBox="-12 -12 24 24">
-        <Path
-          d="M -5.4 1.8 Q 0 -5.6 5.4 1.8"
-          stroke={EYE}
-          strokeWidth="3.6"
-          strokeLinecap="round"
-          fill="none"
-        />
-      </Svg>
+    open: eye(<Rect x="-4.4" y="-9.5" width="8.8" height="19" rx="4.4" fill={c.eye} />),
+    smile: eye(
+      <Path d="M -5.4 1.8 Q 0 -5.6 5.4 1.8" stroke={c.eye} strokeWidth="3.6" strokeLinecap="round" fill="none" />,
     ),
   };
 }
@@ -133,22 +147,52 @@ const times = (value: Animated.Value, by: number) =>
 const degrees = (value: Animated.Value, by = 1) =>
   value.interpolate({ inputRange: [-360, 360], outputRange: [`${-360 * by}deg`, `${360 * by}deg`] });
 
+/** One round of writing: the old line fades, the new one appears piece by piece and stands for a moment. */
+const written = (write: Animated.Value, piece: number) => {
+  const at = 0.07 + (piece / PIECES) * 0.68;
+  return write.interpolate({ inputRange: [0, 0.06, at, at + 0.05, 1], outputRange: [1, 0, 0, 1, 1] });
+};
+const standing = (write: Animated.Value) =>
+  write.interpolate({ inputRange: [0, 0.06, 0.9, 1], outputRange: [1, 0, 0, 1] });
+
+interface WritingProps {
+  write: Animated.Value;
+  faint: () => ReactNode;
+  pieces: () => ReactNode[];
+}
+/** Only there while Zeno works. */
+function Writing({ write, faint, pieces }: WritingProps): ReactNode {
+  const drawn = useMemo(() => ({ faint: faint(), pieces: pieces() }), [faint, pieces]);
+  return (
+    <>
+      <View style={StyleSheet.absoluteFill}>{drawn.faint}</View>
+      {drawn.pieces.map((piece, i) => (
+        <Animated.View key={i} style={[StyleSheet.absoluteFill, { opacity: written(write, i) }]}>
+          {piece}
+        </Animated.View>
+      ))}
+    </>
+  );
+}
+
 interface EyeProps {
   at: EyeValues;
   smile: Animated.Value;
+  /** The middle of the body and one of its units, in pixels. */
+  middle: { x: number; y: number };
   unit: number;
+  side: number;
   open: ReactNode;
   smiling: ReactNode;
 }
 
-function Eye({ at, smile, unit, open, smiling }: EyeProps): ReactNode {
-  const side = 100 * EYE_BOX * unit;
+function Eye({ at, smile, middle, unit, side, open, smiling }: EyeProps): ReactNode {
   return (
     <Animated.View
       style={{
         position: "absolute",
-        left: -side / 2,
-        top: -side / 2,
+        left: middle.x - side / 2,
+        top: middle.y - side / 2,
         width: side,
         height: side,
         transform: [
@@ -156,7 +200,6 @@ function Eye({ at, smile, unit, open, smiling }: EyeProps): ReactNode {
           { translateY: times(at.y, unit) },
           { rotate: degrees(at.tilt) },
           { scaleX: at.wide },
-          { scaleY: at.tall },
           { scaleY: at.lid },
         ],
       }}
@@ -182,8 +225,8 @@ function Eye({ at, smile, unit, open, smiling }: EyeProps): ReactNode {
 }
 
 /**
- * Looks around and blinks by itself. `busy`: the crescent travels around the ball. `off`: no connection, drained of
- * colour. `happy`: smiles once when it comes into view.
+ * Looks around and blinks by itself. `busy`: writes its line again and again. `off`: no connection, drained of colour.
+ * `happy`: smiles once when it comes into view.
  */
 export function Mark({
   size,
@@ -197,11 +240,12 @@ export function Mark({
   happy?: boolean;
 }): ReactNode {
   const c = useTheme();
-  const l = c.logo;
+  const { logo } = c;
   const large = size >= LARGE;
-  const { values: v, poke } = useMarkMotion({ busy, off, happy, floats: large });
+  const { values: v, writing, poke } = useMarkMotion({ busy, off, happy, floats: large, logo });
   const unit = size / 100;
-  const layers = useMemo(() => drawLayers(size, l), [size, l]);
+  const middle = { x: logo.bot.x * unit, y: logo.bot.y * unit };
+  const layers = useMemo(() => drawLayers(size, logo), [size, logo]);
   const canPoke = large && !busy && !off;
   return (
     <Pressable
@@ -222,41 +266,46 @@ export function Mark({
         off && local.off,
       ]}
     >
-      {layers.back}
-      <Animated.View
-        style={[
-          StyleSheet.absoluteFill,
-          {
-            transform: [
-              { rotate: degrees(v.turn, 360) },
-              { rotate: degrees(v.sway) },
-              { rotate: degrees(v.lean) },
-            ],
-          },
-        ]}
-      >
-        {layers.moon}
-      </Animated.View>
-      <Animated.View
-        style={[
-          StyleSheet.absoluteFill,
-          {
-            transform: [
-              { translateY: times(v.float, unit) },
-              { translateY: times(v.hop, unit) },
-              { scaleX: v.wide },
-              { scaleY: v.tall },
-            ],
-          },
-        ]}
-      >
-        {layers.ball}
-        {v.eyes.map((at, i) => (
-          <Eye key={i} at={at} smile={v.smile} unit={unit} open={layers.open} smiling={layers.smile} />
-        ))}
-      </Animated.View>
+      <View style={[StyleSheet.absoluteFill, local.clip, { borderRadius: size * 0.24 }]}>
+        {layers.back}
+        <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ rotate: degrees(v.turn, 360) }] }]}>
+          {writing && <Writing write={v.write} faint={layers.faint} pieces={layers.pieces} />}
+          <Animated.View style={[StyleSheet.absoluteFill, { opacity: standing(v.write) }]}>{layers.line}</Animated.View>
+        </Animated.View>
+        <Animated.View
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              transformOrigin: [middle.x, middle.y, 0],
+              transform: [
+                { translateY: times(v.float, unit) },
+                { translateY: times(v.hop, unit) },
+                { scaleX: v.wide },
+                { scaleY: v.tall },
+              ],
+            },
+          ]}
+        >
+          {layers.body}
+          {v.eyes.map((at, i) => (
+            <Eye
+              key={i}
+              at={at}
+              smile={v.smile}
+              middle={middle}
+              unit={(unit * logo.bot.r) / BODY}
+              side={layers.eyeSize}
+              open={layers.open}
+              smiling={layers.smile}
+            />
+          ))}
+        </Animated.View>
+      </View>
     </Pressable>
   );
 }
 
-const local = StyleSheet.create({ off: { opacity: 0.5, filter: [{ grayscale: 1 }] } });
+const local = StyleSheet.create({
+  clip: { overflow: "hidden" },
+  off: { opacity: 0.5, filter: [{ grayscale: 1 }] },
+});

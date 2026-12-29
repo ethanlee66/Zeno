@@ -79,7 +79,7 @@ v1 不做：iOS、网页远程访问、局域网明文直连、SSH、多台电�
 
 | 权限 | 开放的接口 |
 |---|---|
-| `read` | `GET` overview、domains、settings/locale、settings/appearance（控制台的主题色，手机跟随）、proposals、session/events、session/stream、todos/artifacts、todos/attachments、deliverables 下载、message/context、outbox、html_view、chat/sessions、chat/session、chat/main、chat/main/history、chat/active、chat/engines、chat/queue、chat/spawns、chat/child（子话题与派发记录）、chat/permission/pending（等待授权的工具调用与剩余时间）、chat/attachments/<会话>/<编号>（下载附件）、sessions/queue（待办会话或子话题的排队消息）、proposals/<域>/<编号>/design（方案全文）；`POST` chat/attach；`GET` remote/events、remote/me |
+| `read` | `GET` overview、domains、settings/locale、settings/appearance（控制台的 Zeno 标志，底色即主题色，手机跟随）、proposals、session/events、session/stream、todos/artifacts、todos/attachments、deliverables 下载、message/context、outbox、html_view、chat/sessions、chat/session、chat/main、chat/main/history、chat/active、chat/engines、chat/queue、chat/spawns、chat/child（子话题与派发记录）、chat/permission/pending（等待授权的工具调用与剩余时间）、chat/attachments/<会话>/<编号>（下载附件）、sessions/queue（待办会话或子话题的排队消息）、proposals/<域>/<编号>/design（方案全文）；`POST` chat/attach；`GET` remote/events、remote/me |
 | `operate` | todos/add、todos/update、todos/toggle、outbox/update；chat/ask、chat/steer、chat/cancel、chat/queue 系列、chat/attachments/<会话>（上传附件）；chat/dispatch/stop、chat/dispatch/retry、chat/children/seen、chat/children/hide、chat/children/rename；session/stop、sessions/send、sessions/queue/remove、sessions/queue/resume |
 | `approve` | chat/permission/decide、proposals/<域>/<编号>/design/approve、design/revise |
 

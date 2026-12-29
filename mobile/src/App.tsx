@@ -13,8 +13,6 @@ import type { TodoStore } from "./logic/todoStore.ts";
 import { getLocale, setLocale, t } from "./i18n";
 import { SETTLE } from "./motion";
 import { Spread, spreadPage } from "./Spread";
-import { STANDARD_COLOR } from "./logic/themeColors.ts";
-import { isAccent, type Accent } from "./logic/tokens.ts";
 import { routeKey, type Desk, type Nav, type Route } from "./nav";
 import { Pane, Under, usePanes } from "./Panes";
 import { CardScreen } from "./screens/CardScreen";
@@ -31,7 +29,7 @@ import { TodoListScreen } from "./screens/todos/TodoListScreen";
 import { TodoScreen } from "./screens/todos/TodoScreen";
 import { StatusScreen } from "./screens/Status";
 import { SheetHost } from "./Sheet";
-import { AccentContext, LocaleContext, useTheme } from "./theme";
+import { LocaleContext, LogoContext, useTheme } from "./theme";
 import { forgetTopics } from "./topics";
 import { forgetChats, warmChat } from "./useChat";
 import { forgetChildren } from "./useChild";
@@ -96,10 +94,10 @@ interface MainProps {
 /** What a paired phone shows. The data is read while the owner is still unlocking and stays through the next lock. */
 function Paired({
   lock,
-  onAccent,
+  onLogo,
   onLocale,
   ...main
-}: MainProps & { lock: Lock; onAccent: (accent: Accent) => void; onLocale: (locale: string | null) => void }) {
+}: MainProps & { lock: Lock; onLogo: (logo: string) => void; onLocale: (locale: string | null) => void }) {
   const { link, todos, tab, stack } = main;
   const { width } = useWindowDimensions();
   const top = stack.at(-1);
@@ -108,11 +106,11 @@ function Paired({
   const inbox = useInbox(online, lock.open && listShown);
   const showsTodos = (listShown && tab === "todos") || top?.kind === "todo" || top?.kind === "todoList";
   useTodoLoads(todos, online, !lock.open || showsTodos);
-  const accent = inbox.data?.accent ?? null;
+  const logo = inbox.data?.logo ?? null;
   const locale = inbox.data?.locale ?? null;
   useEffect(() => {
-    if (accent) onAccent(accent);
-  }, [accent, onAccent]);
+    if (logo) onLogo(logo);
+  }, [logo, onLogo]);
   useEffect(() => {
     if (locale) onLocale(locale);
   }, [locale, onLocale]);
@@ -236,7 +234,7 @@ function Main({ link, todos, tab, onTab, stack, setStack, opened, markOpened, in
   );
 }
 
-function Root({ onAccent, onLocale }: { onAccent: (accent: Accent) => void; onLocale: (locale: string | null) => void }) {
+function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: (locale: string | null) => void }) {
   const c = useTheme();
   const lock = useLock();
   const [link, setLink] = useState<LinkState>(() => native.getState());
@@ -298,7 +296,7 @@ function Root({ onAccent, onLocale }: { onAccent: (accent: Accent) => void; onLo
     screen = (
       <Paired
         lock={lock}
-        onAccent={onAccent}
+        onLogo={onLogo}
         onLocale={onLocale}
         link={link}
         todos={todos}
@@ -328,14 +326,11 @@ function Root({ onAccent, onLocale }: { onAccent: (accent: Accent) => void; onLo
 }
 
 export function App(): ReactNode {
-  const [accent, setAccent] = useState<Accent>(() => {
-    const last = native.getAccent();
-    return isAccent(last) ? last : STANDARD_COLOR;
-  });
+  const [logo, setLogo] = useState<string | null>(() => native.getLogo());
   const [locale, setLocaleState] = useState<string>(() => getLocale());
-  const follow = useCallback((next: Accent) => {
-    native.rememberAccent(next);
-    setAccent(next);
+  const follow = useCallback((next: string) => {
+    native.rememberLogo(next);
+    setLogo(next);
   }, []);
   const followLocale = useCallback((next: string | null) => {
     setLocale(next);
@@ -346,9 +341,9 @@ export function App(): ReactNode {
       <SafeAreaProvider>
         <KeyboardProvider>
           <LocaleContext value={locale}>
-            <AccentContext value={accent}>
-              <Root onAccent={follow} onLocale={followLocale} />
-            </AccentContext>
+            <LogoContext value={logo}>
+              <Root onLogo={follow} onLocale={followLocale} />
+            </LogoContext>
           </LocaleContext>
         </KeyboardProvider>
       </SafeAreaProvider>

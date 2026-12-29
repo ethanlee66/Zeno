@@ -1,8 +1,4 @@
-import { STANDARD_COLOR, themeColors, type LogoColors, type ThemeColors } from "./themeColors.ts";
-
-/** The background colour of the owner's Zeno, `#rrggbb` in lower case; every theme colour follows from it. */
-export type Accent = string;
-export const isAccent = (v: unknown): v is Accent => typeof v === "string" && /^#[0-9a-f]{6}$/.test(v);
+import { STANDARD_COLOR, themeColors, type ThemeColors } from "../logo/themeColors.ts";
 
 /** The console's colours, value for value from `web/src/theme.css`; `tokens.test.ts` fails when the two drift apart. */
 export const NEUTRAL = {
@@ -35,7 +31,7 @@ export const NEUTRAL = {
     ai: "#b9aaff",
   },
 } as const;
-/** Drawn by hand for `STANDARD_COLOR`; `accentTokens` works out those of every other colour. */
+/** Drawn by hand for `STANDARD_COLOR`; `brandTokens` works out those of every other colour. */
 export const BRAND = {
   light: {
     brand: "#ef4023",
@@ -56,21 +52,7 @@ export const BRAND = {
     brandRing: "rgba(242, 81, 52, 0.32)",
   },
 } as const;
-/** The mark looks the same in both schemes. */
-export const LOGO = {
-  bg0: "#f95c37",
-  bg1: "#ef4023",
-  bg2: "#d52b12",
-  glow0: "#ffd9cb",
-  glow1: "#ff8c69",
-  moon0: "#ffe6dc",
-  moon1: "#ffffff",
-  moon2: "#ffd5c5",
-  shadow: "#6e1508",
-} as const;
-
 type Brand = Record<keyof typeof BRAND.light, string>;
-type Logo = Record<keyof typeof LOGO, string>;
 
 /** React Native does not read `rgb(1 2 3 / 0.4)`. */
 const native = (v: string) => v.replace(/^rgb\((\d+) (\d+) (\d+) \/ ([\d.]+)\)$/, "rgba($1, $2, $3, $4)");
@@ -83,20 +65,10 @@ const brandOf = (t: ThemeColors): Brand => ({
   brandBorder: native(t["brand-border"]),
   brandRing: native(t["brand-ring"]),
 });
-const logoOf = (t: LogoColors): Logo => ({
-  bg0: t["logo-bg-start"],
-  bg1: t["logo-bg-mid"],
-  bg2: t["logo-bg-end"],
-  glow0: t["logo-glow-start"],
-  glow1: t["logo-glow-mid"],
-  moon0: t["logo-crescent-start"],
-  moon1: t["logo-crescent-mid"],
-  moon2: t["logo-crescent-end"],
-  shadow: t["logo-shadow"],
-});
 
-export function accentTokens(accent: Accent): { light: Brand; dark: Brand; logo: Logo } {
-  if (accent === STANDARD_COLOR) return { ...BRAND, logo: LOGO };
-  const { light, dark, logo } = themeColors(accent);
-  return { light: brandOf(light), dark: brandOf(dark), logo: logoOf(logo) };
+/** What follows from the theme colour, the background of the owner's Zeno. */
+export function brandTokens(color: string): { light: Brand; dark: Brand } {
+  if (color === STANDARD_COLOR) return BRAND;
+  const { light, dark } = themeColors(color);
+  return { light: brandOf(light), dark: brandOf(dark) };
 }

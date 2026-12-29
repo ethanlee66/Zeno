@@ -164,9 +164,9 @@ interface NativeLink {
   openBatterySettings(): void;
   openAutostartSettings(): void;
   takeOpenedAttention(): Attention | null;
-  /** The computer's accent colour as last seen, null before the first connection. */
-  getAccent(): string | null;
-  rememberAccent(accent: string): void;
+  /** The computer's logo as last seen, null before the first connection. */
+  getLogo(): string | null;
+  rememberLogo(logo: string): void;
   /** Whether these pages take the whole unfolded screen. */
   getSpread(page: SpreadPage): boolean;
   rememberSpread(page: SpreadPage, spread: boolean): void;

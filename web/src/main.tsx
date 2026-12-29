@@ -6,12 +6,12 @@ import App from "./App";
 import { DomainsProvider } from "./domains";
 import { I18nProvider } from "./i18n";
 import { migrateLegacyStorage } from "./legacy";
-import { initAppearance, shareFirstAccent } from "./utils/appearance";
+import { initAppearance, shareFirstLogo } from "./utils/appearance";
 import { guardStrayDrops } from "./utils/strayDrops";
 
 migrateLegacyStorage();
 initAppearance();
-void shareFirstAccent();
+void shareFirstLogo();
 guardStrayDrops();
 // Sent before React mounts; App joins these requests.
 for (const load of [fetchOverview, fetchOverviewStatus]) load().catch(() => { /* App loads again and reports it */ });

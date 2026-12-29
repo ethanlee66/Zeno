@@ -1,10 +1,11 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Bones } from "../../Bones";
 import { useNow } from "../../hooks";
 import { t } from "../../i18n";
+import { Icon } from "../../Icons";
 import { Mark } from "../../Mark";
 import { groupsOf, inWorkspace, liveCount } from "../../logic/todos.ts";
 import { routeKey, type Desk, type Route } from "../../nav";
@@ -20,6 +21,19 @@ import { TodoList } from "./TodoList";
 import { WorkspaceFilter, useOnly } from "./WorkspaceFilter";
 
 const HERE = "home";
+
+/** Leads to another list. The arrow tells it from the heading of a group. */
+function ListLink({ label, onPress }: { label: string; onPress: () => void }): ReactNode {
+  const c = useTheme();
+  return (
+    <Pressable accessibilityRole="button" onPress={onPress} hitSlop={10} style={[styles.link, local.link]}>
+      <Txt size="small" tone="brandInk" medium>
+        {label}
+      </Txt>
+      <Icon name="next" size={14} color={c.brandInk} />
+    </Pressable>
+  );
+}
 
 export function TodoTab({
   desk,
@@ -79,13 +93,16 @@ export function TodoTab({
   );
   const rest = groups && (
     <View style={[styles.line, local.rest]}>
-      {groups.snoozed.length > 0 && (
-        <Link
-          label={`${t.todos.snoozed} ${groups.snoozed.length}`}
-          onPress={() => onOpen({ kind: "todoList", which: "snoozed" })}
-        />
+      {(["snoozed", "done"] as const).map(
+        (which) =>
+          groups[which].length > 0 && (
+            <ListLink
+              key={which}
+              label={`${t.todos[which]} ${groups[which].length}`}
+              onPress={() => onOpen({ kind: "todoList", which })}
+            />
+          ),
       )}
-      <Link label={t.todos.done} onPress={() => onOpen({ kind: "todoList", which: "done" })} />
     </View>
   );
   return (
@@ -146,6 +163,7 @@ export function TodoTab({
 
 const local = StyleSheet.create({
   rest: { gap: 20, minHeight: 44, paddingHorizontal: 4 },
+  link: { flexDirection: "row", alignItems: "center", justifyContent: "flex-start", gap: 2 },
   empty: { alignItems: "center", gap: 20, paddingTop: 120, paddingBottom: 40 },
   notice: { position: "absolute", left: 16, right: 16, alignSelf: "center" },
 });

@@ -1,5 +1,5 @@
 /** The theme colours that follow from one colour, the background of the owner's Zeno.
- * The phone keeps the same file (`mobile/src/logic/themeColors.ts`); its test fails when the two differ. */
+ * The phone keeps copies of this file and its neighbours in `mobile/src/logo/`; its tests fail when one differs. */
 
 /** The standard colour. Its shades are drawn by hand in `theme.css`; those of every other colour are worked out here. */
 export const STANDARD_COLOR = "#ef4023";
@@ -48,7 +48,8 @@ function lchToHex([lightness, chroma, hue]: Lch): string {
   }
 }
 
-const mix = (a: string, b: string, share: number): string => {
+/** `a` with a `share` (0..1) of `b` in it. */
+export const mix = (a: string, b: string, share: number): string => {
   const other = hexToRgb(b);
   return rgbToHex(hexToRgb(a).map((v, i) => v + (other[i as 0 | 1 | 2] - v) * share) as Rgb);
 };
@@ -101,12 +102,10 @@ function darkTheme([l, c, h]: Lch): ThemeColors {
 }
 
 /** Coloured surfaces with white on them, the same in both themes. */
-export type LogoColors = Record<"logo-bg-start" | "logo-bg-mid" | "logo-bg-end" | "logo-glow-start" | "logo-glow-mid" | "logo-crescent-start" | "logo-crescent-mid" | "logo-crescent-end" | "logo-shadow", string>;
+export type LogoColors = Record<"logo-bg-start" | "logo-bg-mid" | "logo-bg-end" | "logo-glow-start", string>;
 const logoColors = (mid: string): LogoColors => ({
   "logo-bg-start": mix(mid, WHITE, 0.14), "logo-bg-mid": mid, "logo-bg-end": mix(mid, BLACK, 0.17),
-  "logo-glow-start": mix(mid, WHITE, 0.76), "logo-glow-mid": mix(mid, WHITE, 0.42),
-  "logo-crescent-start": mix(mid, WHITE, 0.87), "logo-crescent-mid": WHITE, "logo-crescent-end": mix(mid, WHITE, 0.8),
-  "logo-shadow": mix(mid, BLACK, 0.62),
+  "logo-glow-start": mix(mid, WHITE, 0.76),
 });
 
 export function themeColors(hex: string): { light: ThemeColors; dark: ThemeColors; logo: LogoColors } {

@@ -345,24 +345,20 @@ mod locale_tests {
     use super::*;
 
     #[test]
-    fn the_accent_is_saved_next_to_the_other_settings() {
+    fn the_logo_is_saved_next_to_the_other_settings() {
         let root = util::test_root();
         let mut api = Api::new(root.path());
+        let logo = format!("z2-2059dd-ffffff-fffdfa-1-e8dt8k-{}-{}", "a0".repeat(96), "1z".repeat(16));
         api.put("/api/settings/locale", &json!({"locale": "en"})).unwrap();
-        assert_eq!(api.get("/api/settings/appearance", &[]).unwrap(), (200, json!({"ok": true, "accent": null})));
-        assert_eq!(api.put("/api/settings/appearance", &json!({"accent": "#2563eb"})).unwrap(), (200, json!({"ok": true, "accent": "#2563eb"})));
-        assert_eq!(api.get("/api/settings/appearance", &[]).unwrap().1["accent"], "#2563eb");
-        for bad in [json!({"accent": "cobalt"}), json!({"accent": "#FFF"}), json!({"accent": "#12345g"}), json!({"accent": "#EF4023"}), json!({"accent": 1}), json!({})] {
+        assert_eq!(api.get("/api/settings/appearance", &[]).unwrap(), (200, json!({"ok": true, "logo": null})));
+        assert_eq!(api.put("/api/settings/appearance", &json!({"logo": logo})).unwrap(), (200, json!({"ok": true, "logo": logo})));
+        assert_eq!(api.get("/api/settings/appearance", &[]).unwrap().1["logo"], json!(logo));
+        for bad in [json!({"logo": "cobalt"}), json!({"logo": format!("{logo}\"><svg>")}), json!({"logo": logo.repeat(2)}), json!({"logo": 1}), json!({})] {
             let (st, v) = api.put("/api/settings/appearance", &bad).unwrap();
-            assert_eq!((st, s(&v["code"]).as_str()), (400, "invalid_accent"), "{bad}");
+            assert_eq!((st, s(&v["code"]).as_str()), (400, "invalid_logo"), "{bad}");
         }
-        let file = root.path().join("config/runtime.json");
-        let mut doc = util::read_json(&file);
-        assert_eq!((&doc["accent"], &doc["locale"]), (&json!("#2563eb"), &json!("en")));
-        // Older versions saved a name.
-        doc["accent"] = json!("cobalt");
-        util::write_json(&file, &doc).unwrap();
-        assert_eq!(api.get("/api/settings/appearance", &[]).unwrap().1["accent"], json!(null));
+        let doc = util::read_json(&root.path().join("config/runtime.json"));
+        assert_eq!((&doc["logo"], &doc["locale"]), (&json!(logo), &json!("en")));
     }
 
     #[test]

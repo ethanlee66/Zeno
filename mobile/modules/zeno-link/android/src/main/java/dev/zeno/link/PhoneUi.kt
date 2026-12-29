@@ -11,7 +11,7 @@ import org.json.JSONObject
 
 /** Small things of the screen that JS cannot do itself. Kept apart from [LinkStore]: they outlive a pairing. */
 internal object PhoneUi {
-  private const val ACCENT = "accent"
+  private const val LOGO = "logo"
   private const val SPREAD = "spread"
   private const val SPREAD_TODO = "spread_todo"
   private const val LOCK_AFTER = "lock_after"
@@ -20,9 +20,9 @@ internal object PhoneUi {
   private const val MAX_DISMISSED = 200
   private fun prefs(context: Context) = context.getSharedPreferences("zeno_ui", Context.MODE_PRIVATE)
 
-  /** The accent last seen on the computer, so the app opens in it before there is a connection. */
-  fun accent(context: Context): String? = prefs(context).getString(ACCENT, null)
-  fun rememberAccent(context: Context, accent: String) = prefs(context).edit { putString(ACCENT, accent) }
+  /** The logo last seen on the computer, so the app opens with it and its colour before there is a connection. */
+  fun logo(context: Context): String? = prefs(context).getString(LOGO, null)
+  fun rememberLogo(context: Context, logo: String) = prefs(context).edit { putString(LOGO, logo) }
 
   /** Whether conversations, or to-dos, take the whole unfolded screen, as the owner last left them. */
   fun spread(context: Context, page: String): Boolean = prefs(context).getBoolean(spreadKey(page), false)

@@ -85,8 +85,8 @@ class ZenoLinkModule : Module() {
     Function("openBatterySettings") { PhoneSettings.openBattery(screen) }
     Function("openAutostartSettings") { PhoneSettings.openAutostart(screen) }
     Function("takeOpenedAttention") { link.takeOpened()?.toJs() }
-    Function("getAccent") { PhoneUi.accent(context) }
-    Function("rememberAccent") { accent: String -> PhoneUi.rememberAccent(context, accent) }
+    Function("getLogo") { PhoneUi.logo(context) }
+    Function("rememberLogo") { logo: String -> PhoneUi.rememberLogo(context, logo) }
     Function("getSpread") { page: String -> PhoneUi.spread(context, page) }
     Function("rememberSpread") { page: String, spread: Boolean -> PhoneUi.rememberSpread(context, page, spread) }
     Function("getLockAfter") { PhoneUi.lockAfter(context) }

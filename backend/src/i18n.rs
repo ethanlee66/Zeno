@@ -29,7 +29,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("err.card_action_used", "这个动作已经发出过了", "This action was already sent"),
     ("err.missing_id", "id 必填", "id is required"),
     ("err.invalid_session_id", "session_id 格式无效", "Invalid session_id"),
-    ("err.invalid_accent", "主题色无效：{value}", "Invalid accent: {value}"),
+    ("err.invalid_logo", "Zeno 的样子无法识别", "This logo cannot be read"),
     ("err.invalid_locale", "locale 无效：{value}（可选 zh-CN / en）", "Invalid locale: {value} (expected zh-CN or en)"),
     ("err.runtime_object", "运行时配置必须为 JSON 对象", "Runtime settings must be a JSON object"),
     ("err.runtime_config_malformed", "config/runtime.json 不是有效的 JSON 对象，已拒绝覆盖（{error}）", "config/runtime.json is not a valid JSON object; refusing to overwrite ({error})"),

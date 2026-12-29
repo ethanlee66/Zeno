@@ -1,11 +1,14 @@
-import { useCallback, useContext, useEffect, useRef } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Animated, Easing } from "react-native";
-import { BUSY, CURIOUS, GLANCES, REST, SMILE, WINK, type Pose } from "./logic/gaze";
-import { EASE, Resting, useReducedMotion } from "./motion";
+import { CURIOUS, GLANCES, REST, SMILE, WINK, watching, type Pose } from "./logic/gaze";
+import type { LogoStyle } from "./logo/logoStyle.ts";
+import { Resting, useReducedMotion } from "./motion";
 
 /** How the mark lives, after the console's `ZenoLogo.tsx`. JS only picks the next move; the native side plays it. */
 
 const SHUT = 0.08;
+/** One round of writing the line, as long as in the console. */
+const WRITE_MS = 2200;
 const REACTIONS = ["orbit", "wink", "curious"] as const;
 type Reaction = (typeof REACTIONS)[number];
 /** Stiffness and damping of each part. */
@@ -24,16 +27,15 @@ function createValues() {
       y: new Animated.Value(at.y),
       tilt: new Animated.Value(at.tilt),
       wide: new Animated.Value(at.wide),
-      tall: new Animated.Value(at.tall),
       lid: new Animated.Value(1),
     };
   };
   return {
     eyes: [eye(0), eye(1)] as const,
-    /** Rounds of the crescent. */
+    /** Rounds of the line. */
     turn: new Animated.Value(0),
-    sway: new Animated.Value(0),
-    lean: new Animated.Value(0),
+    /** 0 to 1: one round of writing the line; it stands complete at both ends. */
+    write: new Animated.Value(0),
     float: new Animated.Value(0),
     hop: new Animated.Value(0),
     wide: new Animated.Value(1),
@@ -52,10 +54,10 @@ const spring = (
 ) => Animated.spring(value, { toValue, stiffness, damping, mass: 1, velocity, useNativeDriver: true });
 
 function look(v: Values, to: Pose): void {
-  const moves = [spring(v.lean, to.lean, LOOK)];
+  const moves: Animated.CompositeAnimation[] = [];
   v.eyes.forEach((eye, i) => {
     const at = to.eyes[i === 0 ? 0 : 1];
-    for (const key of ["x", "y", "tilt", "wide", "tall"] as const) moves.push(spring(eye[key], at[key], LOOK));
+    for (const key of ["x", "y", "tilt", "wide"] as const) moves.push(spring(eye[key], at[key], LOOK));
   });
   Animated.parallel(moves).start();
 }
@@ -114,9 +116,15 @@ interface MarkState {
   off: boolean;
   happy: boolean;
   floats: boolean;
+  logo: LogoStyle;
 }
 
-export function useMarkMotion({ busy, off, happy, floats }: MarkState): { values: Values; poke: () => void } {
+export function useMarkMotion({ busy, off, happy, floats, logo }: MarkState): {
+  values: Values;
+  /** The line is being written, or is just being finished. */
+  writing: boolean;
+  poke: () => void;
+} {
   const still = useReducedMotion();
   const resting = useContext(Resting);
   const kept = useRef<Values | null>(null);
@@ -125,6 +133,7 @@ export function useMarkMotion({ busy, off, happy, floats }: MarkState): { values
   const reacting = useRef(false);
   const pokes = useRef(0);
   const awake = !still && !off && !resting;
+  const [writing, setWriting] = useState(false);
 
   const react = useCallback(
     (kind: Reaction) => {
@@ -170,21 +179,23 @@ export function useMarkMotion({ busy, off, happy, floats }: MarkState): { values
 
   useEffect(() => {
     if (!awake || !busy) return;
+    setWriting(true);
+    v.write.setValue(0);
     const round = Animated.loop(
-      Animated.timing(v.turn, { toValue: 1, duration: 1500, easing: Easing.linear, useNativeDriver: true }),
+      Animated.timing(v.write, { toValue: 1, duration: WRITE_MS, easing: Easing.linear, useNativeDriver: true }),
     );
     round.start();
     return () => {
       round.stop();
-      // Finishes the round instead of snapping back.
-      v.turn.stopAnimation((at) =>
-        Animated.timing(v.turn, {
-          toValue: at > 0.6 ? 2 : 1,
-          duration: 520,
-          easing: EASE,
+      // Finishes the line instead of dropping it.
+      v.write.stopAnimation((at) =>
+        Animated.timing(v.write, {
+          toValue: 1,
+          duration: 520 * (1 - at),
+          easing: Easing.linear,
           useNativeDriver: true,
         }).start(({ finished }) => {
-          if (finished) v.turn.setValue(0);
+          if (finished) setWriting(false);
         }),
       );
     };
@@ -192,11 +203,11 @@ export function useMarkMotion({ busy, off, happy, floats }: MarkState): { values
 
   useEffect(() => {
     if (!awake || !floats) return;
-    const waves = [wave(v.float, 1.6, 3800), wave(v.sway, 4.5, 8700)];
-    waves.forEach((w) => w.start());
+    const floating = wave(v.float, 1.6, 3800);
+    floating.start();
     return () => {
-      waves.forEach((w) => w.stop());
-      for (const value of [v.float, v.sway]) spring(value, 0, LOOK).start();
+      floating.stop();
+      spring(v.float, 0, LOOK).start();
     };
   }, [awake, floats, v]);
 
@@ -212,10 +223,11 @@ export function useMarkMotion({ busy, off, happy, floats }: MarkState): { values
       timers.after(2900 + Math.random() * 3400, blinkNow);
     };
     timers.after(2800 + Math.random() * 2500, blinkNow);
-    let side = 0;
-    const sweep = () => {
-      look(v, BUSY[side++ % 2 === 0 ? 0 : 1]);
-      timers.after(1200, sweep);
+    const places = watching(logo);
+    let place = 0;
+    const watch = () => {
+      look(v, places[place++ % places.length] ?? REST);
+      timers.after(WRITE_MS / places.length, watch);
     };
     const glance = () => {
       if (!reacting.current) look(v, GLANCES[Math.floor(Math.random() * GLANCES.length)] ?? REST);
@@ -224,7 +236,7 @@ export function useMarkMotion({ busy, off, happy, floats }: MarkState): { values
       });
       timers.after(5500 + Math.random() * 4500, glance);
     };
-    if (busy) sweep();
+    if (busy) watch();
     else timers.after(3000 + Math.random() * 2500, glance);
     return () => {
       timers.clear();
@@ -234,7 +246,7 @@ export function useMarkMotion({ busy, off, happy, floats }: MarkState): { values
       spring(v.smile, 0, FACE).start();
       look(v, REST);
     };
-  }, [awake, busy, v, reaction]);
+  }, [awake, busy, logo, v, reaction]);
 
   useEffect(() => {
     if (!happy || off || resting) return;
@@ -246,5 +258,5 @@ export function useMarkMotion({ busy, off, happy, floats }: MarkState): { values
     return () => v.smile.setValue(0);
   }, [happy, off, resting, still, react, v]);
 
-  return { values: v, poke };
+  return { values: v, writing, poke };
 }
