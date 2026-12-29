@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
-import { Check, FileText, KeyRound, Pencil, Shield, type LucideIcon } from "lucide-react";
+import { Check, FileText, KeyRound, Pencil, Tag, type LucideIcon } from "lucide-react";
 import { ChannelIcon } from "../BrandIcons";
 import { useInViewOnce } from "../../hooks/useInViewOnce";
 import type { SiteCopy } from "../../i18n/copy";
 import { cn } from "../../utils/cn";
 
-const PILLAR_ICONS = [FileText, Shield, KeyRound];
+const PILLAR_ICONS = [FileText, Tag, KeyRound];
 
 function PillarRow({
   pillar,
@@ -140,7 +140,7 @@ export function ControlSection({ copy }: { copy: SiteCopy["control"] }) {
 
         <div className="mt-12 divide-y divide-line border-y border-line">
           {copy.pillars.map((pillar, idx) => (
-            <PillarRow key={pillar.title} pillar={pillar} icon={PILLAR_ICONS[idx] ?? Shield} />
+            <PillarRow key={pillar.title} pillar={pillar} icon={PILLAR_ICONS[idx] ?? Tag} />
           ))}
         </div>
       </div>

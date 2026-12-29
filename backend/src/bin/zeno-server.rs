@@ -737,7 +737,7 @@ mod tests {
     async fn deliverables_are_downloads_by_index_within_their_domain_only() {
         let root = tempfile::tempdir().unwrap();
         let r = root.path();
-        zeno::util::write_json(&r.join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]})).unwrap();
+        zeno::util::write_json(&r.join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]})).unwrap();
         let (pid, body) = ("p_dl00000001", "<h1>report</h1>".as_bytes());
         let sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(body));
         zeno::util::write_json(&r.join(format!("state/proposals/work/{pid}.json")), &json!({"id": pid, "kind": "task_session", "domain": "work", "status": "executed",

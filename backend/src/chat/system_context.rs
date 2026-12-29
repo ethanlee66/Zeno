@@ -10,6 +10,15 @@ use std::path::Path;
 const TODOS_MAX_LINES: usize = 20;
 const WECHAT_MAX_LINES: usize = 12;
 
+/// The permission line for a turn a plugin answers (`runners::is_external`).
+pub(super) fn external_permission_rules(loc: Locale, mode: brain::ChatPermissionMode) -> &'static str {
+    prompts::text(loc, match mode {
+        brain::ChatPermissionMode::FullAccess => "chat.perm.external.full",
+        brain::ChatPermissionMode::Sandbox => "chat.perm.external.sandbox",
+        brain::ChatPermissionMode::Review => "chat.perm.external.read_only",
+    })
+}
+
 pub(super) fn cli_permission_rules(loc: Locale, cfg: &brain::BrainConfig, interactive: bool) -> &'static str {
     prompts::text(loc, match cfg.chat_permission_mode {
         brain::ChatPermissionMode::FullAccess => "chat.perm.full",
@@ -78,6 +87,23 @@ fn repo_section(root: &Path, reg: &Domains, focus: Option<&Domain>) -> String {
     prompts::tr(loc, "chat.repos.head", &[("body", &out.join("\n"))])
 }
 
+/// For an agent without Zeno's tools: it needs paths, and the registered ones are all in one file it can read.
+/// Listed here are only the focused domain's repositories and those the file does not have.
+fn external_repo_section(root: &Path, focus: Option<&Domain>) -> String {
+    let loc = crate::runtime::locale(root);
+    let by_domain = projects::list_by_domain(root).unwrap_or_default();
+    let repos: Vec<(bool, &projects::ProjectRepo)> = by_domain.iter()
+        .flat_map(|(d, rs)| rs.iter().filter(|r| r.exists).map(move |r| (focus.is_some_and(|f| f.id == *d), r))).collect();
+    let in_file = |r: &projects::ProjectRepo| r.source != "sources_scan";
+    let mut out: Vec<String> = repos.iter().filter(|(focused, r)| *focused || !in_file(r)).map(|(_, r)| format!("- {}: `{}`", r.name, r.path)).collect();
+    if !out.is_empty() { out = vec![cap_lines(loc, out, 30, 2000, "")]; }
+    if repos.iter().any(|(_, r)| in_file(r)) {
+        out.push(prompts::tr(loc, "chat.repos.file", &[("path", &root.join(projects::REPOS_FILE).to_string_lossy())]));
+    }
+    if out.is_empty() { return String::new(); }
+    prompts::tr(loc, "chat.repos.head", &[("body", &out.join("\n"))])
+}
+
 pub(super) fn bound_todo_block(root: &Path, store: &Todos, dom: &Domain, todo_id: &str) -> Result<String> {
     let Some(t) = store.get(&dom.id, todo_id)? else { return Ok(String::new()) };
     let loc = crate::runtime::locale(root);
@@ -100,7 +126,8 @@ pub(super) fn bound_todo_block(root: &Path, store: &Todos, dom: &Domain, todo_id
     Ok(parts.join("\n\n"))
 }
 
-pub(super) fn build_system_context(root: &Path, domain: &str, todo_id: Option<&str>, mem: &crate::memory::ChatMemory) -> Result<SystemContext> {
+/// `external`: a plugin answers (`runners::is_external`). It has no Zeno tools, so nothing here may tell it to use one.
+pub(super) fn build_system_context(root: &Path, domain: &str, todo_id: Option<&str>, mem: &crate::memory::ChatMemory, external: bool) -> Result<SystemContext> {
     let (store, loc) = (Todos::new(root), crate::runtime::locale(root));
     let (t, tr) = (|key: &str| prompts::text(loc, key), |key: &str, args: &[(&str, &str)]| prompts::tr(loc, key, args));
     let reg = store.registry()?;
@@ -116,12 +143,16 @@ pub(super) fn build_system_context(root: &Path, domain: &str, todo_id: Option<&s
             (tr("chat.intro.focus", &[("id", &dom.id), ("label", &dom.label)]), mem_sec)
         }
     };
-    let repos_text = repo_section(root, &reg, focus);
-    let stable = format!(
+    let stable = if external {
+        [&intro, prompts::get("chat_rules_external", loc).trim_end(), prompts::get("chat_answer_style", loc).trim_end(),
+            &format!("{}\n{}", t("chat.h.pinned"), mem.pinned), domain_mem_section.trim(), &external_repo_section(root, focus)]
+            .into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
+    } else { format!(
         "{intro}\n\n{}\n{}\n{}\n{}\n{}\n{domain_mem_section}\n{}\n\n{}\n{}\n",
         prompts::get("chat_rules", loc), prompts::get("chat_answer_style", loc), prompts::get("chat_choice", loc), t("chat.h.pinned"),
-        mem.pinned, repos_text, prompts::get("chat_capabilities", loc), crate::memory::prompt_fragments(loc, crate::memory::Scenario::Chat),
-    );
+        mem.pinned, repo_section(root, &reg, focus), prompts::get("chat_capabilities", loc), crate::memory::prompt_fragments(loc, crate::memory::Scenario::Chat),
+    ) };
+    let hint = |key: &str| if external { "" } else { t(key) };
     let colon = t("chat.colon");
     let dynamic = match focus {
         Some(dom) => {
@@ -137,10 +168,10 @@ pub(super) fn build_system_context(root: &Path, domain: &str, todo_id: Option<&s
                 .collect();
             tr("chat.dynamic.focus", &[
                 ("overview", &overview_lines.join("\n")), ("bound", &if bound.is_empty() { String::new() } else { format!("{bound}\n\n") }),
-                ("n", &open_todos.len().to_string()), ("todos", &cap_lines(loc, open_todos, TODOS_MAX_LINES, 3000, t("chat.hint.todos"))),
-                ("wechat", &cap_lines(loc, wechat, WECHAT_MAX_LINES, 2000, t("chat.hint.messages"))),
-                ("feishu", &cap_lines(loc, feishu, 10, 2000, t("chat.hint.messages"))),
-            ]) + &row_sections::focus(root, loc, &dom.inbox)
+                ("n", &open_todos.len().to_string()), ("todos", &cap_lines(loc, open_todos, TODOS_MAX_LINES, 3000, hint("chat.hint.todos"))),
+                ("wechat", &cap_lines(loc, wechat, WECHAT_MAX_LINES, 2000, hint("chat.hint.messages"))),
+                ("feishu", &cap_lines(loc, feishu, 10, 2000, hint("chat.hint.messages"))),
+            ]) + &row_sections::focus(root, loc, &dom.inbox, hint("chat.hint.messages"))
         }
         _ => tr("chat.dynamic.all", &[("overview", &overview_lines.join("\n"))]),
     };

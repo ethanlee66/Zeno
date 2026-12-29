@@ -14,7 +14,7 @@ Set it up once — the desktop app does this on first launch (asking for the fol
 backend/target/release/zeno-runtime init-root --root ~/ZenoData [--locale en|zh-CN]
 ```
 
-`init-root` is idempotent: it creates `config/ state/ inbox/wechat/queue/ todos/ memory/`, seeds starter files only when absent (`CLAUDE.local.md`, `todos/README.md`, memory starters) and writes the managed agent manuals. It does **not** create `config/domains.json`, and none is needed: without it Zeno runs as one built-in default space `personal` (isolation `normal`). The file is written only when you change that space or add a second (isolated) workspace in **Settings → Sources** or by asking Zeno. Optional files can be started from the templates in the checkout:
+`init-root` is idempotent: it creates `config/ state/ inbox/wechat/queue/ todos/ memory/`, seeds starter files only when absent (`CLAUDE.local.md`, `todos/README.md`, memory starters) and writes the managed agent manuals. It does **not** create `config/domains.json`, and none is needed: without it Zeno runs as one built-in default space `personal`. The file is written only when you change that space or add a second workspace in **Settings → Sources** or by asking Zeno. Optional files can be started from the templates in the checkout:
 
 ```bash
 cp config/sources.example.json  ~/ZenoData/config/sources.json    # all collectors ship enabled=false
@@ -34,10 +34,12 @@ Services started by the desktop app or the backend get `ZENO_ROOT` and the backe
 
 ## Domains (`config/domains.json`)
 
+A domain (the console says *workspace*) only says what something belongs to: every to-do, message, repository and memory is recorded under one. Ask Zeno and to-do sessions look there first and may read and work in the others; background triage and conversations started by an inbound webhook handle one domain at a time.
+
 One object per domain; exactly one has `is_default: true` (messages that match no rule land there).
 
 - `id` is the todo file stem (`todos/<id>.md`) and part of every todo's stable ID: **never rename it once in use**. Put old spellings and short names in `aliases`; every entry point (API, MCP, domain tags, WeChat routing rules) resolves aliases.
-- `isolation: "strict"` domains never share content with each other; `work: true` domains are triaged as work messages.
+- `work: true` domains are triaged as work messages.
 - `calendar: true` lets AI runs bound to that domain read the system calendar (`zeno_calendar_events`, macOS). When no domain sets it, only the default domain may.
 - `inbox_dir` is the domain's snapshot directory (`inbox/<name>`, never `inbox/wechat`); `short_label` is used in the console; `brief_tag` (kept under its historical name) is the domain's tag in the agent domain map (`[<brief_tag> · P0-P3]`).
 - `reply_style` (optional, up to 300 characters, line breaks allowed) is your requirement for reply drafts in this domain, e.g. "a bit more formal with managers". Leave it out and drafts follow the tone of messages you sent. In the console: **Reply requirement** in the workspace's settings dialog.
@@ -51,21 +53,20 @@ more: while todos, routing rules, connections, recent messages, or any store the
 notes, memory, `events.json`, cards and other per-workspace state, …) still name it, the delete is refused with the list
 and a pointer to merging instead.
 
-A workspace you no longer need to keep apart (say an old `family` domain) can be folded into the default space, or into
-another `normal` space with `--into`:
+A workspace you no longer need (say an old `family` domain) can be folded into the default space, or into any other one
+with `--into`. The default space itself cannot be merged away; make another one the default first.
 
 ```bash
-zeno-domains merge --from family                # dry run: what moves, what becomes visible, notices
+zeno-domains merge --from family                # dry run: what moves, notices
 zeno-domains merge --from family --apply        # back up, then merge
 ```
 
 Its todos join the same sections of the target's todo file with **unchanged ids** (open ones get `#<label>`; use
-`--tag <label>` or `--no-tag`), its memory joins the general personal memory (a line naming one other isolated workspace
-moves into that workspace's memory, one naming several goes to the memory archive), connections, snapshots and sync cursors, WeChat routing rules,
+`--tag <label>` or `--no-tag`), its memory joins the target's (for the default space: the general
+personal memory), connections, snapshots and sync cursors, WeChat routing rules,
 `events.json` / `repos.json` / notes / personas / skills references and per-domain state (cards, drafts,
 attachments, deliveries, chat sessions) move with it, and every old spelling (id, label, aliases, inbox folder name)
-becomes an alias of the target so history keeps resolving. A `strict` workspace also needs `--allow-strict`: the dry run
-lists what becomes visible to the default space. Work still running for the workspace (sync, chats, sessions,
+becomes an alias of the target so history keeps resolving. Work still running for the workspace (sync, chats, sessions,
 queued items) makes it refuse; so do clashes it cannot resolve (a second Feishu / WeCom connection, two Obsidian vaults,
 the same mail account or todo id on both sides). Every touched file is first copied to
 `state/backups/domain-merge-<id>-<time>/`; if the merge is interrupted (or stops because something changed meanwhile), run the same command again to finish it, or give it up with `zeno-domains merge --from <id> --abandon` (nothing is rolled back; restore the backup's `files/` first if needed). A Feishu
@@ -134,7 +135,7 @@ On Linux (no Keychain) use the `env_var` you configured.
 
 ## Local repositories (`config/repos.json`)
 
-The code repositories and folders each workspace works in. Work gets a repository only when you or Zeno name one; words in a task never pick one by themselves. A repository registered to a `strict` workspace (or anything inside it) belongs to that workspace alone.
+The code repositories and folders each workspace works in. Work gets a repository only when you or Zeno name one; words in a task never pick one by themselves. A repository may be listed in several workspaces, and sessions of any workspace can use it.
 
 ```json
 {
@@ -148,7 +149,7 @@ The code repositories and folders each workspace works in. Work gets a repositor
 - `path` is absolute or starts with `~/`; the folder may be missing for now. `workspace` is a domain id or alias (omitted = the default domain; an unknown one is an error). `name` defaults to the folder name; `keywords`, `cnb_repo` and `edit_mode` (`worktree`, the default, or `direct`) are optional. `keywords` help Zeno tell repositories apart: use project names and aliases, not everyday words.
 - `about` says in one line what the repository is for; Zeno picks a repository by it. The nightly memory run writes it, and also registers repositories you worked in (through Zeno, or with your own commits in the last 30 days next to registered repositories of the same remote owner). A line you change or clear and a repository you remove stay that way; `state/repo_learning.json` remembers them. `dreaming.mode` other than `propose` in `config/memory.json` turns this off.
 - `verify` is the repository's coding-loop policy ([coding-loop.md](coding-loop.md)). It holds commands that run on this machine, so it can only be edited in the file: the console shows that it is set, keeps it on every save and refuses to change it.
-- A file that cannot be read is an error everywhere, never "no repositories": strict ownership would be lost. The console then shows the error and refuses to save the list.
+- A file that cannot be read is an error everywhere, never "no repositories". The console then shows the error and refuses to save the list.
 - Its predecessor `config/projects.yaml` is no longer read; `zeno-server` converts it once at start. See [MIGRATING.md](MIGRATING.md).
 
 ## WeChat queue and routing (`inbox/wechat/buckets.json`)
@@ -189,7 +190,7 @@ Saves carry a version for conflict detection, back up to `state/backups/` first,
 
 - **Sources** (**Sources & workspaces** once there is more than one workspace) — an **All** tab plus a tab per workspace with its sources, WeChat rules, Obsidian vault and local repositories; one draft for everything, saved in a single atomic request (`config/domains.json`, `config/sources.json`, `config/repos.json`, `inbox/wechat/buckets.json` and the WeChat privacy policy).
   - The shared **WeChat** card: on/off switch, privacy policy, a tester (type a chat name / text to see which domain it lands in and any overlaps; recent chats can be assigned to a domain or blacklisted in one click), and the collector plugin.
-  - Per workspace: name, color, aliases, tag, isolation, default flag, Feishu / GitLab / GitHub / CNB / mail collectors, and the domain's WeChat routing rules.
+  - Per workspace: name, color, aliases, tag, default flag, Feishu / GitLab / GitHub / CNB / mail collectors, and the domain's WeChat routing rules.
   - Before saving you see which chats would move between domains. Domain `id` and inbox dir are read-only once created; domains that still have todos, collectors or recent messages cannot be deleted; aliases in use cannot be removed; switching the default domain asks twice.
 - **AI engine** — mode (local CLI / webhook / paused), auto-detected CLIs (Claude Code, Codex, Antigravity, OpenCode …), model, effort, permission mode, coalescing window and timeout, a read-only connectivity test, and recent dispatch logs.
 - **Status** — background jobs, new message triage, catch-up check, logs; in the desktop app also launch-at-login and tray options.

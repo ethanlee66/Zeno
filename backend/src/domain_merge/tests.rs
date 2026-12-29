@@ -9,8 +9,8 @@ const SPELLINGS: [&str; 5] = ["family", "家庭", "家", "fam", "house"];
 fn fixture() -> tempfile::TempDir {
     root_with_domains(json!([
         {"id": "personal", "label": "个人", "is_default": true, "inbox_dir": "inbox/personal"},
-        {"id": "family", "label": "家庭", "brief_tag": "家", "aliases": ["fam"], "isolation": "strict", "inbox_dir": "inbox/house"},
-        {"id": "work", "label": "Acme", "aliases": ["acme"], "isolation": "strict", "work": true}
+        {"id": "family", "label": "家庭", "brief_tag": "家", "aliases": ["fam"], "inbox_dir": "inbox/house"},
+        {"id": "work", "label": "Acme", "aliases": ["acme"], "work": true}
     ]))
 }
 
@@ -64,7 +64,6 @@ fn seed(step: &str, r: &Path) {
             w(r, "config/hooks.json", json!({"rules": [{"id": "ci", "domain": "fam", "secret_env": "X"}]}));
             w(r, "config/bot.json", json!({"feishu": {"default_domain": "family"}}));
         }
-        "guard_terms" => w(r, "config/domain_guard.json", json!({"extra_terms": {"family": ["小宝"], "work": ["Acme内网"]}})),
         "repos" => w(r, "config/repos.json", json!({"version": 1, "repos": [
             {"workspace": "personal", "name": "blog", "path": "/tmp/blog"}, {"workspace": "fam", "name": "photos", "path": "/tmp/photos", "keywords": ["相册"]}]})),
         "todos" => {
@@ -149,7 +148,7 @@ fn seeded() -> tempfile::TempDir {
     root
 }
 
-fn args(from: &str) -> MergeArgs { MergeArgs { from: from.into(), allow_strict: true, ..Default::default() } }
+fn args(from: &str) -> MergeArgs { MergeArgs { from: from.into(), ..Default::default() } }
 
 /// Paths that keep history by design: backups / archives, locks, the search db, append-only logs and WeChat message
 /// history (aliases resolve it).
@@ -288,13 +287,11 @@ fn completeness_every_store_is_moved_or_rewritten() {
     assert_eq!((streams.len(), &streams[0]["domain"], &streams[0]["profile"]), (1, &json!("personal"), &json!("fam")));
     let gh = sdoc["connections"].as_array().unwrap().iter().find(|c| c["id"] == "family-github").unwrap();
     assert_eq!((gh["workspace"].as_str(), gh["primary"].as_bool()), (Some("personal"), Some(false)));
-    // Memory: lines join the global layer (the source's own label no longer holds them back); a line naming
-    // another strict workspace moves into that workspace's memory, never the global layer.
+    // Memory: lines join the global layer, whatever they name.
     let mem = fs::read_to_string(r.join(global_rel())).unwrap();
-    assert!(mem.contains("孩子学钢琴") && mem.contains("家庭 周日聚餐") && !mem.contains("Acme 年会"), "{mem}");
+    assert!(mem.contains("孩子学钢琴") && mem.contains("家庭 周日聚餐") && mem.contains("Acme 年会带家属"), "{mem}");
     assert!(r.join("memory/people/mom.md").is_file());
-    let work = fs::read_to_string(r.join(mem_rel("work"))).unwrap();
-    assert!(work.contains("## 事实\n\n- Acme 年会带家属 `mem:"), "{work}");
+    assert!(!r.join(mem_rel("work")).exists(), "no other workspace is written");
     assert!(!r.join(mem_rel(FROM)).exists() && !r.join(mem_pages(FROM)).exists());
     let mut archived = vec![];
     files_under(&r.join("state/archived-snapshots"), &mut archived);
@@ -308,7 +305,6 @@ fn completeness_every_store_is_moved_or_rewritten() {
     assert!(util::read_json(&r.join("config/notes.json"))["domains"]["personal"].is_object());
     assert_eq!(util::read_json(&r.join("config/personas.json"))["personas"][0]["domains"], json!(["personal"]));
     assert!(fs::read_to_string(r.join("skills/local/kid-skill/SKILL.md")).unwrap().contains("domains: [personal, work]"));
-    assert!(util::read_json(&r.join("config/domain_guard.json"))["extra_terms"].get("family").is_none());
     assert_eq!(util::read_json(&r.join("config/repos.json"))["repos"], json!([{"workspace": "personal", "name": "blog", "path": "/tmp/blog"}, {"workspace": "personal", "name": "photos", "path": "/tmp/photos", "keywords": ["相册"]}]));
     let repos = crate::projects::list_by_domain(r).unwrap();
     assert_eq!(repos.iter().find(|(d, _)| d == "personal").map(|(_, v)| v.len()), Some(2));
@@ -387,27 +383,22 @@ fn chat_rows_of_both_spaces_stay_readable_after_the_merge() {
 }
 
 #[test]
-fn strict_needs_confirmation_and_plan_lists_visibility_dry_run_writes_nothing() {
+fn a_dry_run_lists_the_plan_and_writes_nothing() {
     let root = seeded();
     let r = root.path();
     let before = tree(r);
-    let err = plan(r, &MergeArgs { from: "fam".into(), ..Default::default() }).unwrap_err();
-    assert_eq!(err.code, "confirm_required");
-    let vis = err.visibility.join("\n");
-    for want in ["待办", "记忆", "收件快照", "repos.json", "隔离标识", "转入那个工作区的记忆"] { assert!(vis.contains(want), "{want}: {vis}"); }
-    assert_eq!(apply(r, &MergeArgs { from: "fam".into(), ..Default::default() }).unwrap_err().code, "confirm_required");
     let p = plan(r, &args("家庭")).unwrap();
-    assert!(p.strict && !p.visibility.is_empty() && p.actions.iter().any(|a| a.step == "todos"));
+    assert!(p.actions.iter().any(|a| a.step == "todos"));
     assert_eq!(p.tag.as_deref(), Some("家庭"));
     assert_eq!(p.aliases, ["family", "fam", "家", "家庭", "house"]);
-    assert_eq!(tree(r), before, "a dry run writes nothing");
+    assert_eq!(tree(r), before);
     // --no-tag / an explicit tag.
     assert_eq!(plan(r, &MergeArgs { tag: TagChoice::None, ..args(FROM) }).unwrap().tag, None);
     assert_eq!(plan(r, &MergeArgs { tag: TagChoice::Label("#home-ops".into()), ..args(FROM) }).unwrap().tag.as_deref(), Some("home-ops"));
 }
 
 #[test]
-fn normal_source_needs_no_confirmation_and_untaggable_labels_skip_tags() {
+fn untaggable_labels_skip_tags() {
     let root = root_with_domains(json!([
         {"id": "personal", "label": "Personal", "is_default": true},
         {"id": "life", "label": "Life & Co"}
@@ -415,7 +406,7 @@ fn normal_source_needs_no_confirmation_and_untaggable_labels_skip_tags() {
     let r = root.path();
     t(r, "todos/life.md", "# Life\n\n## 🔴 Triage\n- [ ] call plumber\n");
     let p = plan(r, &MergeArgs { from: "life".into(), ..Default::default() }).unwrap();
-    assert!(!p.strict && p.visibility.is_empty() && p.tag.is_none() && p.notices.iter().any(|n| n.contains("#")), "{p:?}");
+    assert!(p.tag.is_none() && p.notices.iter().any(|n| n.contains("#")), "{p:?}");
     apply(r, &MergeArgs { from: "life".into(), ..Default::default() }).unwrap();
     let text = fs::read_to_string(r.join("todos/personal.md")).unwrap();
     assert!(text.contains("call plumber `id:") && !text.contains("call plumber #"), "{text}");
@@ -436,7 +427,6 @@ fn every_refusal_leaves_the_root_untouched() {
     refused(r, &args("nope"), "not_found");
     refused(r, &MergeArgs { into: Some("fam".into()), ..args(FROM) }, "invalid");
     refused(r, &args("personal"), "invalid");
-    refused(r, &MergeArgs { into: Some("work".into()), ..args(FROM) }, "invalid");
     refused(r, &MergeArgs { tag: TagChoice::Label("#12".into()), ..args(FROM) }, "invalid");
     refused(r, &MergeArgs { into: Some("nope".into()), ..args(FROM) }, "not_found");
     let with = |f: &dyn Fn(&Path)| { let root = seeded(); f(root.path()); root };
@@ -540,25 +530,22 @@ fn merge_into_a_normal_non_default_space_appends_domain_memory() {
 }
 
 #[test]
-fn http_endpoint_dry_run_apply_conflict_and_confirmation() {
+fn http_endpoint_dry_run_apply_and_conflict() {
     let root = seeded();
     let r = root.path();
     let mut api = crate::api::Api::new(r);
-    let (st, v) = api.post("/api/config/merge", &json!({"from": "family"})).unwrap();
-    assert_eq!((st, s(&v["code"])), (400, "confirm_required".into()), "{v}");
-    assert!(v["visibility"].as_array().is_some_and(|a| !a.is_empty()));
-    let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "allow_strict": true, "tag": null})).unwrap();
+    let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "tag": null})).unwrap();
     assert_eq!(st, 200, "{v}");
     assert!(v["dry_run"] == true && v["plan"]["tag"].is_null() && v["versions"]["domains"].is_string() && v["notices"].is_array());
     let versions = v["versions"].clone();
-    let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "allow_strict": true, "dry_run": false})).unwrap();
+    let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "dry_run": false})).unwrap();
     assert_eq!((st, s(&v["code"])), (400, "invalid".into()), "expected_versions required: {v}");
     let mut stale = versions.clone();
     stale["domains"] = json!("0000");
-    let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "allow_strict": true, "dry_run": false, "expected_versions": stale})).unwrap();
+    let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "dry_run": false, "expected_versions": stale})).unwrap();
     assert_eq!((st, s(&v["code"])), (409, "conflict".into()), "{v}");
     assert!(r.join("todos/family.md").exists());
-    let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "allow_strict": true, "dry_run": false, "expected_versions": versions})).unwrap();
+    let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "dry_run": false, "expected_versions": versions})).unwrap();
     assert_eq!(st, 200, "{v}");
     assert!(v["result"]["backup"].as_str().is_some_and(|b| b.starts_with("state/backups/domain-merge-family-")));
     assert_ne!(v["versions"]["domains"], versions["domains"]);
@@ -691,23 +678,6 @@ fn unknown_stores_named_after_the_source_are_reported() {
     assert!(r.join("state/mystery/family/x.json").is_file());
 }
 
-#[test]
-fn memory_guard_fails_closed() {
-    let root = seeded();
-    let r = root.path();
-    let at = STEPS.iter().position(|s| s.id == "memory").unwrap();
-    apply_until(r, &args(FROM), Some(at), &|| Ok(()), &|_| ()).unwrap();
-    // The guard cannot load its markers (the registry is unreadable): no line may join the global layer unchecked.
-    t(r, "config/domains.json", "{");
-    let before = fs::read_to_string(r.join(global_rel())).unwrap();
-    let e = plan(r, &args(FROM)).unwrap_err();
-    assert!(e.message.contains("隔离检查"), "{e}");
-    let e = apply(r, &args(FROM)).unwrap_err();
-    assert!(e.code == "write_failed" && e.message.contains("隔离检查"), "{e}");
-    assert_eq!(fs::read_to_string(r.join(global_rel())).unwrap(), before);
-    assert!(r.join(mem_rel(FROM)).is_file());
-}
-
 /// Reads the journal of the (single) merge of `FROM` under `r`.
 fn journal_of(r: &Path) -> Value {
     let dir = fs::read_dir(r.join("state/backups")).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with("domain-merge-")).unwrap();
@@ -715,7 +685,7 @@ fn journal_of(r: &Path) -> Value {
 }
 
 #[test]
-fn a_store_changed_after_the_plan_stops_its_step_and_the_rerun_stays_strict() {
+fn a_store_changed_after_the_plan_stops_its_step_and_so_does_the_rerun() {
     type Plant = fn(&Path);
     let cases: [(&str, &str, Plant, Plant); 3] = [
         ("notes", "Obsidian",
@@ -746,18 +716,6 @@ fn a_store_changed_after_the_plan_stops_its_step_and_the_rerun_stays_strict() {
         assert!(res.plan.resume && res.steps_done.contains(&step), "{step}");
         assert!(leftovers(r).is_empty(), "{step}: {:#?}", leftovers(r));
     }
-}
-
-#[test]
-fn a_resumed_strict_merge_still_needs_confirmation() {
-    let root = seeded();
-    let r = root.path();
-    apply_until(r, &args(FROM), Some(1), &|| Ok(()), &|_| ()).unwrap();
-    let bare = MergeArgs { from: "fam".into(), ..Default::default() };
-    assert_eq!(plan(r, &bare).unwrap_err().code, "confirm_required");
-    assert_eq!(apply(r, &bare).unwrap_err().code, "confirm_required");
-    assert_eq!(journal_of(r)["done"], json!(["sources"]));
-    assert!(apply(r, &args(FROM)).unwrap().plan.resume);
 }
 
 #[test]

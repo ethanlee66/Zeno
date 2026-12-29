@@ -2,10 +2,9 @@
 //! sessions (`zeno_save_todo_draft`), deliveries (`task_session::draft_reply`) and to-do cards (`brain::todo_cards`).
 //! Fresh tool-less sandboxed single shot (the configured brain's `Need::Text` engine, see `brain::oneshot::plan`) with
 //! target-domain context only: the points, the owner's own messages as tone reference ([`crate::reply_voice`]) and the
-//! messages being answered. The output is checked against its sources and guarded by [`crate::domain_guard`].
+//! messages being answered. The output is checked against its sources.
 use crate::{
     brain::{self, BrainConfig, providers},
-    domain_guard::{self, Hit},
     events, i18n::Locale, memory, outbox, prompts,
     reply_voice::{self, Level, Voice, VoiceInfo},
     search,
@@ -38,17 +37,9 @@ struct Job<'a> {
     points: &'a str,
     /// How the owner wants it written this time.
     style: &'a str,
-    /// Source ids taken from the to-do rather than named by the caller: foreign ones are skipped, not refused.
-    inferred_sources: bool,
+    /// Nobody is watching this run: messages of other workspaces are left out.
+    own_only: bool,
 }
-
-enum Fail {
-    /// Domain isolation: the request itself is not allowed, so nothing may be saved.
-    Refused(String),
-    /// No usable text came back.
-    Failed(String),
-}
-impl From<String> for Fail { fn from(e: String) -> Self { Fail::Failed(e) } }
 
 #[derive(Default)]
 struct DomainContext {
@@ -60,21 +51,16 @@ struct DomainContext {
     voice: Voice,
 }
 
-fn resolve_sources(root: &Path, job: &Job) -> std::result::Result<Vec<search::IndexedMessage>, Fail> {
+fn resolve_sources(root: &Path, job: &Job) -> Result<Vec<search::IndexedMessage>> {
     let (domain, mut out) = (&job.draft.domain, vec![]);
     for sid in &job.draft.source_ids {
         let rows = search::lookup_source_id(root, sid)?;
-        if let Some(own) = rows.iter().find(|r| r.domain == *domain) {
-            if out.len() < MAX_SOURCES { out.push(own.clone()); }
-        } else if let Some(foreign) = rows.first().filter(|_| !job.inferred_sources) {
-            domain_guard::log_refusal(root, "draft_source", domain, &[Hit { domain: foreign.domain.clone(), term: sid.clone(), kind: "source_id".into() }]);
-            return Err(Fail::Refused(format!("已拦截（域隔离）：source_id {sid} 属于其他域，不能用于「{domain}」域的回复草稿。请只传本域消息的 ID，不要把其他域的信息带入本域。")));
-        }
+        if let Some(m) = rows.iter().find(|r| r.domain == *domain).or(rows.first().filter(|_| !job.own_only)) && out.len() < MAX_SOURCES { out.push(m.clone()); }
     }
     Ok(out)
 }
 
-fn gather(root: &Path, job: &Job) -> std::result::Result<DomainContext, Fail> {
+fn gather(root: &Path, job: &Job) -> Result<DomainContext> {
     let _ = search::sync_index(root);
     let (draft, domain) = (job.draft, job.draft.domain.as_str());
     let sources = resolve_sources(root, job)?;
@@ -256,10 +242,9 @@ fn record_usage(root: &Path, domain: &str, cfg: &BrainConfig, res: &providers::C
     });
 }
 
-/// Writes one message. Every input is guarded before the model runs, the output after it.
-fn compose_text(root: &Path, job: &Job, cfg: &BrainConfig) -> std::result::Result<(String, Option<VoiceInfo>), Fail> {
+/// Writes one message.
+fn compose_text(root: &Path, job: &Job, cfg: &BrainConfig) -> Result<(String, Option<VoiceInfo>)> {
     let domain = job.draft.domain.as_str();
-    domain_guard::enforce(root, "draft_intent", domain, &[&job.draft.to, job.points, job.style]).map_err(Fail::Refused)?;
     let mut ctx = gather(root, job)?;
     let info = Todos::new(root).registry()?.domains.into_iter().find(|d| d.id == domain);
     let label = info.map_or_else(|| domain.to_string(), |d| { ctx.reply_style = d.reply_style; d.label });
@@ -270,18 +255,17 @@ fn compose_text(root: &Path, job: &Job, cfg: &BrainConfig) -> std::result::Resul
         let shot = BrainConfig { timeout_seconds: budget, ..cfg.clone() };
         let res = brain::oneshot::single_within(root, &shot, &prompt, COMPOSE_EFFORT, brain::oneshot::Session::Off, budget)?;
         record_usage(root, domain, cfg, &res);
-        if !res.ok { return Err(Fail::Failed(res.error.unwrap_or_else(|| format!("exit code {}", res.exit_code)))); }
+        if !res.ok { return Err(res.error.unwrap_or_else(|| format!("exit code {}", res.exit_code))); }
         let text = clean_output(if res.full_text.trim().is_empty() { &res.summary } else { &res.full_text });
-        if text.is_empty() { return Err(Fail::Failed("模型未返回正文".into())); }
+        if text.is_empty() { return Err("模型未返回正文".into()); }
         let unknown = facts.unsupported(&text);
         if unknown.is_empty() {
-            if text.chars().count() > outbox::MAX_TEXT_CHARS { return Err(Fail::Failed(format!("正文超过 {} 字", outbox::MAX_TEXT_CHARS))); }
-            domain_guard::enforce(root, "draft_output", domain, &[&text])?;
+            if text.chars().count() > outbox::MAX_TEXT_CHARS { return Err(format!("正文超过 {} 字", outbox::MAX_TEXT_CHARS)); }
             return Ok((text, ctx.voice.info()));
         }
         let names = util::clip(&unknown.join(" , "), 300);
         let left = retry_budget(started.elapsed().as_secs()).filter(|_| prompt == base);
-        let Some(left) = left else { return Err(Fail::Failed(format!("正文里有要点和上下文中没有的数字或链接：{names}"))) };
+        let Some(left) = left else { return Err(format!("正文里有要点和上下文中没有的数字或链接：{names}")) };
         prompt.push_str(&prompts::tr(loc, "draft.retry", &[("tokens", &names)]));
         budget = left;
     }
@@ -296,11 +280,12 @@ fn clean_style(style: &str) -> Result<String> {
 }
 
 /// Ask Zeno: `input.intent` holds only the points, so a failure is an error and nothing is saved.
-pub fn compose_isolated(root: &Path, input: outbox::NewDraft, style: &str) -> Result<outbox::Draft> {
-    compose_with(root, input, style, &brain_config(root)?)
+/// `own_only`: an unattended run, which reads messages of its own workspace only.
+pub fn compose(root: &Path, input: outbox::NewDraft, style: &str, own_only: bool) -> Result<outbox::Draft> {
+    compose_with(root, input, style, own_only, &brain_config(root)?)
 }
 
-pub(crate) fn compose_with(root: &Path, mut input: outbox::NewDraft, style: &str, cfg: &BrainConfig) -> Result<outbox::Draft> {
+pub(crate) fn compose_with(root: &Path, mut input: outbox::NewDraft, style: &str, own_only: bool, cfg: &BrainConfig) -> Result<outbox::Draft> {
     input.domain = outbox::resolve_domain(root, &input.domain)?;
     input.to = util::clean(&input.to);
     if input.to.is_empty() { return Err("to 不能为空".into()); }
@@ -310,30 +295,28 @@ pub(crate) fn compose_with(root: &Path, mut input: outbox::NewDraft, style: &str
     if input.intent.is_empty() { return Err("intent 不能为空：请传回复要点".into()); }
     if input.intent.chars().count() > outbox::MAX_TEXT_CHARS { return Err(format!("intent 超过 {} 字", outbox::MAX_TEXT_CHARS)); }
     let style = clean_style(style)?;
-    let (text, voice) = compose_text(root, &Job { draft: &input, points: &input.intent, style: &style, inferred_sources: false }, cfg)
-        .map_err(|e| match e { Fail::Refused(e) => e, Fail::Failed(e) => format!("隔离拟稿失败（未存草稿）：{e}") })?;
+    let (text, voice) = compose_text(root, &Job { draft: &input, points: &input.intent, style: &style, own_only }, cfg)
+        .map_err(|e| format!("拟稿失败（未存草稿）：{e}"))?;
     (input.text, input.voice) = (text, voice);
     outbox::create(root, input)
 }
 
 /// To-do sessions: `input.text` is the full content. It is rewritten in the owner's voice, saved as it is when `exact`
-/// (no model call), and also saved as it is, marked `unvoiced`, when rewriting fails. Bad arguments and domain
-/// isolation are refused before the model runs.
+/// (no model call), and also saved as it is, marked `unvoiced`, when rewriting fails. Bad arguments are refused before
+/// the model runs.
 pub fn compose_for_todo(root: &Path, input: outbox::NewDraft, style: &str, exact: bool) -> Result<outbox::Draft> {
     compose_for_todo_with(root, input, style, exact, || brain_config(root))
 }
 
 pub(crate) fn compose_for_todo_with(root: &Path, input: outbox::NewDraft, style: &str, exact: bool, cfg: impl FnOnce() -> Result<BrainConfig>) -> Result<outbox::Draft> {
-    let (style, inferred_sources) = (clean_style(style)?, input.source_ids.is_empty());
+    let style = clean_style(style)?;
     let mut draft = outbox::resolve_for_todo(root, input)?;
     if exact { return outbox::upsert_for_todo(root, draft); }
     let points = if draft.intent.is_empty() || draft.text.contains(&draft.intent) { draft.text.clone() } else { format!("{}\n\n{}", draft.text, draft.intent) };
-    let res = cfg().map_err(Fail::Failed)
-        .and_then(|cfg| compose_text(root, &Job { draft: &draft, points: &points, style: &style, inferred_sources }, &cfg));
+    let res = cfg().and_then(|cfg| compose_text(root, &Job { draft: &draft, points: &points, style: &style, own_only: false }, &cfg));
     match res {
         Ok((text, voice)) => (draft.text, draft.voice) = (text, voice),
-        Err(Fail::Refused(e)) => return Err(e),
-        Err(Fail::Failed(e)) => {
+        Err(e) => {
             events::log_warn(root, &format!("Reply draft kept as written, rewriting failed (domain={}): {}", draft.domain, events::redact(&e, 200)));
             draft.unvoiced = true;
         }
@@ -347,8 +330,7 @@ pub(crate) fn compose_for_todo_with(root: &Path, input: outbox::NewDraft, style:
 pub(crate) fn compose_for_card(root: &Path, input: outbox::NewDraft, old: Option<&outbox::Draft>, cfg: &BrainConfig) -> Result<Option<outbox::Draft>> {
     let mut draft = outbox::resolve_for_todo(root, input)?;
     let points = std::mem::take(&mut draft.text);
-    let (text, voice) = compose_text(root, &Job { draft: &draft, points: &points, style: "", inferred_sources: true }, cfg)
-        .map_err(|e| match e { Fail::Refused(e) | Fail::Failed(e) => e })?;
+    let (text, voice) = compose_text(root, &Job { draft: &draft, points: &points, style: "", own_only: true }, cfg)?;
     if let Some(old) = old { return outbox::revoice(root, old, &text, voice); }
     if !outbox::list_filtered(root, Some(&draft.domain), None, draft.todo_id.as_deref())?.is_empty() { return Ok(None); }
     (draft.intent, draft.text, draft.voice) = (points, text, voice);
@@ -395,8 +377,7 @@ pub(crate) fn rewrite_saved(root: &Path, draft: &outbox::Draft, cfg: &BrainConfi
         domain: draft.domain.clone(), channel: draft.channel.clone(), to: draft.to.clone(), todo_id: draft.todo_id.clone(),
         source_ids: draft.source_ids.clone(), ..Default::default()
     };
-    let (text, voice) = compose_text(root, &Job { draft: &job, points: &draft.text, style: "", inferred_sources: true }, cfg)
-        .map_err(|e| match e { Fail::Refused(e) | Fail::Failed(e) => e })?;
+    let (text, voice) = compose_text(root, &Job { draft: &job, points: &draft.text, style: "", own_only: false }, cfg)?;
     outbox::revoice(root, draft, &text, voice)
 }
 
@@ -421,7 +402,7 @@ pub(crate) mod tests {
     }
 
     fn root_with_data() -> tempfile::TempDir {
-        let root = domain_guard::tests::guard_root();
+        let root = crate::domain_pick::tests::marker_root();
         let (r, now) = (root.path(), util::iso_now());
         util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-08.jsonl"), &[
             json!({"id":"wx3:w1","domain":"work","chat_name":"研发群","sender":"王大锤","timestamp":now,"content":"接口文档今天能给吗"}),
@@ -453,22 +434,22 @@ pub(crate) mod tests {
         let agy_marker = r.join("agy-ran");
         write_exec_script(r, "bin/agy", &format!("#!/bin/sh\ntouch '{}'\n", agy_marker.display()));
         let cfg = BrainConfig { provider: "claude".into(), binary: fake.to_string_lossy().into(), model: "sonnet".into(), extra_args: vec!["--add-dir=/secret".into()], ..BrainConfig::default() };
-        let d = compose_with(r, input("work", "接口文档今天给他", &["wx3:w1"]), "", &cfg).unwrap();
+        let d = compose_with(r, input("work", "接口文档今天给他", &["wx3:w1"]), "", false, &cfg).unwrap();
         assert_eq!(d.text, "好的，今天发你");
         let seen = util::read_text(&log).unwrap();
         assert!(seen.contains("--tools\n\n") && seen.contains("--model\nsonnet") && seen.contains("接口文档今天能给吗"), "{seen}");
         assert!(!seen.contains("/secret") && !seen.contains("stream-json") && !seen.contains("\"event\":\"user\""), "claude stdin is the raw prompt; extra args dropped");
         assert!(!agy_marker.exists());
         // A provider without a sandbox refuses instead of silently falling back to agy.
-        let err = compose_with(r, input("work", "回复", &[]), "", &BrainConfig { provider: "opencode".into(), ..BrainConfig::default() }).unwrap_err();
+        let err = compose_with(r, input("work", "回复", &[]), "", false, &BrainConfig { provider: "opencode".into(), ..BrainConfig::default() }).unwrap_err();
         assert!(err.contains("未存草稿") && err.contains(crate::brain::oneshot::UNSUPPORTED) && !agy_marker.exists(), "{err}");
     }
 
     #[test]
-    fn isolated_prompt_refusals_failures_and_cleanup() {
+    fn the_prompt_holds_only_what_the_message_needs_and_a_failure_saves_nothing() {
         let root = root_with_data();
         let r = root.path();
-        let d = compose_with(r, input("work", "接口文档今天下班前给他", &["wx3:w1", "wx3:unknown"]), "", &fake_agy(r, "好的，接口文档今天下班前发你", false)).unwrap();
+        let d = compose_with(r, input("work", "接口文档今天下班前给他", &["wx3:w1", "wx3:unknown"]), "", false, &fake_agy(r, "好的，接口文档今天下班前发你", false)).unwrap();
         assert_eq!((d.text.as_str(), d.intent.as_str(), d.domain.as_str()), ("好的，接口文档今天下班前发你", "接口文档今天下班前给他", "work"));
         let prompt = util::read_text(&r.join("prompt.log")).unwrap();
         for ok in ["接口文档今天能给吗", "上周的联调排期定了", "工作接口文档周五前交付"] { assert!(prompt.contains(ok)); }
@@ -479,20 +460,22 @@ pub(crate) mod tests {
 
         let root2 = root_with_data();
         let r2 = root2.path();
-        let ok_cfg = fake_agy(r2, "好的", false);
-        assert!(compose_with(r2, input("work", "回复一下", &["wx3:s1"]), "", &ok_cfg).unwrap_err().contains("wx3:s1"));
-        assert!(compose_with(r2, input("work", "顺便提一下 Sidekick 的进展", &[]), "", &ok_cfg).unwrap_err().contains("Sidekick"));
-        assert!(!r2.join("prompt.log").exists());
-        assert!(compose_with(r2, input("work", "说好的", &[]), "", &fake_agy(r2, "好的，Sidekick 那边也一起处理", false)).unwrap_err().contains("Sidekick"));
-        assert_eq!(util::jsonl(&r2.join("state/domain_guard.jsonl")).iter().map(|v| util::s(&v["artifact"])).collect::<Vec<_>>(), ["draft_source", "draft_intent", "draft_output"]);
+        // A message of another workspace may be answered, and another workspace may be mentioned.
+        let d = compose_with(r2, input("work", "顺便提一下 Sidekick 的进展", &["wx3:s1"]), "", false, &fake_agy(r2, "好的，Sidekick 那边也一起处理", false)).unwrap();
+        assert!(d.text.contains("Sidekick") && util::read_text(&r2.join("prompt.log")).unwrap().contains("侧业务绝密底价"));
+        // An unattended run never reads it.
+        std::fs::remove_file(r2.join("prompt.log")).unwrap();
+        compose_with(r2, input("work", "回复一下", &["wx3:s1"]), "", true, &fake_agy(r2, "好的", false)).unwrap();
+        assert!(!util::read_text(&r2.join("prompt.log")).unwrap().contains("侧业务绝密底价"));
+        std::fs::remove_dir_all(r2.join("state/outbox")).unwrap();
         let fail = fake_agy(r2, "", true);
-        assert!(compose_with(r2, input("work", "回复一下", &["wx3:w1"]), "", &fail).unwrap_err().contains("未存草稿"));
-        for bad in [compose_with(r2, input("work", "回复", &[]), "", &fake_agy(r2, "   ", false)), compose_with(r2, input("work", "  ", &[]), "", &fail), compose_with(r2, input("all", "x", &[]), "", &fail)] { assert!(bad.is_err()); }
+        assert!(compose_with(r2, input("work", "回复一下", &["wx3:w1"]), "", false, &fail).unwrap_err().contains("未存草稿"));
+        for bad in [compose_with(r2, input("work", "回复", &[]), "", false, &fake_agy(r2, "   ", false)), compose_with(r2, input("work", "  ", &[]), "", false, &fail), compose_with(r2, input("all", "x", &[]), "", false, &fail)] { assert!(bad.is_err()); }
         assert!(outbox::list(r2, None, None).unwrap().is_empty());
         for (raw, exp) in [("```\n好的\n```", "好的"), ("```text\n好的\n```", "好的"), ("“好的，周五见”", "好的，周五见"), ("  好的  ", "好的"), ("“A”和“B”", "“A”和“B”")] { assert_eq!(clean_output(raw), exp); }
     }
 
-    fn job<'a>(draft: &'a outbox::NewDraft, points: &'a str, style: &'a str) -> Job<'a> { Job { draft, points, style, inferred_sources: false } }
+    fn job<'a>(draft: &'a outbox::NewDraft, points: &'a str, style: &'a str) -> Job<'a> { Job { draft, points, style, own_only: false } }
     fn sampled(turns: &[&[&str]]) -> Voice {
         Voice {
             level: Level::Mixed, chat: "研发群".into(), own_turns: 1, turns: turns.iter().map(|t| t.iter().map(|b| b.to_string()).collect()).collect(),
@@ -603,16 +586,10 @@ pub(crate) mod tests {
         assert!(usage_rows(r).is_empty(), "no model call, no usage");
         let cfg = fake_replies(r, &["好的"]);
         let with = |f: &dyn Fn(&mut outbox::NewDraft)| { let mut d = base.clone(); f(&mut d); for_todo(r, d, &cfg) };
-        assert!(with(&|d| d.text = "Sidekick 也一起".into()).unwrap_err().contains("Sidekick"));
-        assert!(with(&|d| d.source_ids = vec!["wx3:s1".into()]).unwrap_err().contains("wx3:s1"));
         assert!(with(&|d| d.todo_id = Some("t_missing".into())).is_err() && with(&|d| d.text = " ".into()).is_err());
         assert!(compose_for_todo_with(r, base.clone(), &"长".repeat(MAX_STYLE_CHARS + 1), false, || Ok(cfg.clone())).is_err());
         assert_eq!(calls(r), 0, "refused before any model call");
         assert_eq!(outbox::list(r, None, None).unwrap()[0].text, "原话 77 一字不改");
-        // A rewrite naming another workspace is dropped; the guarded original is saved instead.
-        std::fs::write(r.join("calls.log"), "").unwrap();
-        let d = for_todo(r, base.clone(), &fake_replies(r, &["原话，Sidekick 也是"])).unwrap();
-        assert_eq!((d.text.as_str(), d.unvoiced), ("原话 77 一字不改", true));
     }
 
     #[test]

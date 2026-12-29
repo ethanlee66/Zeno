@@ -10,7 +10,6 @@
 
 ## Preferences and habits
 - Reports use a concise needs-decision list (`【待确认】` / `Needs decision`): clearly numbered, urgency and potential conflicts marked, with a recommendation and "what AI can pre-run", and nothing is done before the owner says yes.
-- Strictly respect domain isolation: never mix, never quote sensitive information across domains.
 
 ## Key projects and collaborators
 - **<domain label> · <project> (`<repo>`)**: collaborator <name> (<role / notes>).

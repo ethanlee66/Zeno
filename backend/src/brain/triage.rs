@@ -823,7 +823,7 @@ mod tests {
 
     #[test]
     fn single_shot_adds_todo_commits_ledger_and_reuses_domain_session_with_delta_usage() {
-        let tmp = setup_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
+        let tmp = setup_domains(json!([{"id":"work","label":"Work"},{"id":"personal","label":"Personal","is_default":true}]));
         let (r, now) = (tmp.path(), util::iso_now());
         let wx = r.join(format!("inbox/wechat/processed-{}.jsonl", date()));
         util::append_jsonl(&wx, &[
@@ -871,7 +871,7 @@ mod tests {
         }
         assert!(!should_use(&BrainConfig { mode: "webhook".into(), provider: "claude".into(), ..Default::default() }, "prescreen_guard", "work"));
 
-        let tmp = setup_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
+        let tmp = setup_domains(json!([{"id":"work","label":"Work"},{"id":"personal","label":"Personal","is_default":true}]));
         let (r, now) = (tmp.path(), util::iso_now());
         let wx = r.join(format!("inbox/wechat/processed-{}.jsonl", date()));
         util::append_jsonl(&wx, &[json!({"id":"wx3:2001","domain":"work","chat_name":"研发群","chat_type":"group","sender":"王五","at_me":true,"timestamp":now,"content":"@我 明天前确认接口方案"})]).unwrap();
@@ -931,7 +931,7 @@ mod tests {
     #[test]
     fn replay_prompt_takes_an_explicit_memory_block_and_no_live_hints() {
         use crate::memory::eval::FixtureMsg;
-        let tmp = setup_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
+        let tmp = setup_domains(json!([{"id":"work","label":"Work"},{"id":"personal","label":"Personal","is_default":true}]));
         let r = tmp.path();
         util::write_json(&r.join("state/decisions.json"), &json!({date(): {"wx3:9": {"decision": "rejected", "title": "周报自动发群", "domain": "work"}}})).unwrap();
         util::atomic_write(&r.join("memory/domains/work.md"), "- 发版前必须走评审 `kind:rule`\n".as_bytes()).unwrap();
@@ -955,7 +955,7 @@ mod tests {
 
     #[test]
     fn mail_is_triaged_as_untrusted_and_bulk_is_filtered_before_the_model() {
-        let tmp = setup_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
+        let tmp = setup_domains(json!([{"id":"work","label":"Work"},{"id":"personal","label":"Personal","is_default":true}]));
         let r = tmp.path();
         let acct = json!({"id": "main", "host": "imap.example.com", "username": "you@example.com", "keychain_service": "zeno-test"});
         util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "work-mail", "kind": "mail", "workspace": "work", "enabled": true, "config": {"accounts": [acct.clone()]}}, {"id": "personal-mail", "kind": "mail", "workspace": "personal", "enabled": true, "config": {"accounts": [acct]}}]})).unwrap();

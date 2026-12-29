@@ -1,5 +1,5 @@
-//! Local Obsidian vault integration (per-domain isolated Markdown notes):
-//! - `config`: `config/notes.json` validation & domain isolation checks
+//! Local Obsidian vault integration (per-domain Markdown notes):
+//! - `config`: `config/notes.json` validation
 //! - `fs`: frontmatter parsing/generation, safe reads, non-overwriting inbox writes, diffed approved edits
 //! - `export`: one-way read-only projection of Zeno's domain memory into `<vault>/_ZenoMemory/`
 pub mod config;
@@ -166,7 +166,6 @@ pub fn save_api(root: &Path, body: &Value) -> Result<Http> {
                 "abs_path": res.abs_path,
                 "title": res.title,
                 "obsidian_uri": res.obsidian_uri,
-                "warnings": res.warnings,
             })))
         }
         Err(e) => Ok(crate::http::error(400, e)),
@@ -200,7 +199,7 @@ mod tests {
 
     fn two_domain_root() -> (tempfile::TempDir, tempfile::TempDir) {
         let zeno = root_with_domains(json!([
-            {"id": "work", "label": "工作", "isolation": "strict", "inbox_dir": "inbox/work"},
+            {"id": "work", "label": "工作", "inbox_dir": "inbox/work"},
             {"id": "personal", "label": "个人", "is_default": true}
         ]));
         let vaults = tempfile::tempdir().unwrap();
@@ -221,14 +220,15 @@ mod tests {
     }
 
     #[test]
-    fn config_enforces_domain_isolation_and_refuses_zeno_root() {
+    fn workspaces_may_share_a_vault_but_never_the_zeno_root() {
         let (zeno, vaults) = two_domain_root();
         let r = zeno.path();
-        // Overlapping / nested directories across domains are refused.
+        // One vault may serve several workspaces, whole or by folder.
         let mut overlap = NotesConfig::default();
         overlap.domains.insert("work".into(), DomainNotesConfig { enabled: true, root_dir: vaults.path().to_string_lossy().into(), ..Default::default() });
         overlap.domains.insert("personal".into(), DomainNotesConfig { enabled: true, root_dir: vaults.path().join("Personal").to_string_lossy().into(), ..Default::default() });
-        assert!(config::save(r, &overlap).unwrap_err().contains("重合或嵌套"));
+        config::save(r, &overlap).unwrap();
+        assert_eq!(config::enabled_domains(r).len(), 2);
 
         // Pointing at Zeno data root is refused.
         let mut in_zeno = NotesConfig::default();
@@ -241,10 +241,9 @@ mod tests {
     }
 
     #[test]
-    fn save_new_note_never_overwrites_redacts_and_guards_domains() {
+    fn save_new_note_never_overwrites_and_redacts() {
         let (zeno, vaults) = two_domain_root();
         let r = zeno.path();
-        util::write_json(&r.join("config/domain_guard.json"), &json!({"extra_terms": {"work": ["AcmeCorp"]}})).unwrap();
         enable_vaults(r, vaults.path());
 
         let fake_secret = "sk-abcdefghijklmnopqrstuv";
@@ -266,27 +265,6 @@ mod tests {
         }).unwrap();
         assert_ne!(first.path, second.path);
         assert!(second.path.ends_with("-2.md"), "{}", second.path);
-
-        // AI write containing strict work marker into personal vault is hard-blocked.
-        let leak = save_new_note(r, SaveNoteRequest {
-            domain: "personal".into(), title: "笔记".into(),
-            content: "关于 AcmeCorp 的内部架构".into(), actor: "ai".into(), ..Default::default()
-        });
-        assert!(leak.is_err(), "AI cross-domain leak must be blocked");
-
-        // Owner UI write succeeds with warning instead of blocking.
-        let owner_res = save_new_note(r, SaveNoteRequest {
-            domain: "personal".into(), title: "个人备忘".into(),
-            content: "提一句 AcmeCorp".into(), actor: "owner".into(), ..Default::default()
-        }).unwrap();
-        assert!(!owner_res.warnings.is_empty());
-
-        // A malformed guard config refuses both (never a silent "no warnings").
-        std::fs::write(r.join(crate::domain_guard::CONFIG_FILE), "{").unwrap();
-        for actor in ["owner", "ai"] {
-            let err = save_new_note(r, SaveNoteRequest { domain: "personal".into(), title: "备忘".into(), content: "无关内容".into(), actor: actor.into(), ..Default::default() }).unwrap_err();
-            assert!(err.contains(crate::domain_guard::CONFIG_FILE), "{actor}: {err}");
-        }
     }
 
     #[test]
@@ -331,9 +309,9 @@ mod tests {
 
     fn three_space_root() -> (tempfile::TempDir, tempfile::TempDir) {
         let zeno = root_with_domains(json!([
-            {"id": "work", "label": "工作", "isolation": "strict", "inbox_dir": "inbox/work"},
+            {"id": "work", "label": "工作", "inbox_dir": "inbox/work"},
             {"id": "personal", "label": "个人", "is_default": true},
-            {"id": "family", "label": "家庭", "isolation": "normal", "inbox_dir": "inbox/family"}
+            {"id": "family", "label": "家庭", "inbox_dir": "inbox/family"}
         ]));
         let vaults = tempfile::tempdir().unwrap();
         for d in ["Main/.obsidian", "Main/Work", "Main/Personal"] { std::fs::create_dir_all(vaults.path().join(d)).unwrap(); }
@@ -342,37 +320,6 @@ mod tests {
 
     fn vault(dir: &Path, export: bool) -> DomainNotesConfig {
         DomainNotesConfig { enabled: true, root_dir: dir.to_string_lossy().into(), export_memory_view: export, ..Default::default() }
-    }
-
-    #[test]
-    fn overlap_check_applies_only_when_a_strict_space_is_involved() {
-        let (zeno, vaults) = three_space_root();
-        let (r, main) = (zeno.path(), vaults.path().join("Main"));
-        // Two normal spaces may share one vault root, or nest.
-        let mut shared = NotesConfig::default();
-        shared.domains.insert("personal".into(), vault(&main, false));
-        shared.domains.insert("family".into(), vault(&main, false));
-        config::save(r, &shared).unwrap();
-        shared.domains.insert("family".into(), vault(&main.join("Personal"), false));
-        config::save(r, &shared).unwrap();
-        assert_eq!(config::enabled_domains(r).len(), 2);
-
-        // A strict space may not share the root with (or nest in / around) a normal one.
-        for (work_dir, personal_dir) in [(main.clone(), main.clone()), (main.join("Work"), main.clone()), (main.clone(), main.join("Personal"))] {
-            let mut bad = NotesConfig::default();
-            bad.domains.insert("work".into(), vault(&work_dir, false));
-            bad.domains.insert("personal".into(), vault(&personal_dir, false));
-            let err = config::save(r, &bad).unwrap_err();
-            assert!(err.contains("重合或嵌套") && err.contains("严格隔离的域「work」"), "{err}");
-        }
-
-        // Sibling subfolders of one vault pass: the strict space gets its own directory.
-        let mut siblings = NotesConfig::default();
-        siblings.domains.insert("work".into(), vault(&main.join("Work"), false));
-        siblings.domains.insert("personal".into(), vault(&main.join("Personal"), false));
-        siblings.domains.insert("family".into(), vault(&main.join("Personal"), false));
-        config::save(r, &siblings).unwrap();
-        assert_eq!(config::enabled_domains(r).len(), 3);
     }
 
     #[test]

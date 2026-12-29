@@ -282,18 +282,16 @@ mod tests {
     }
 
     #[test]
-    fn the_pools_dream_proposes_into_global_memory_and_never_sees_strict_lines() {
+    fn the_pools_dream_proposes_into_global_memory_and_reads_no_line_of_another_workspace() {
         let root = dream_root();
         let r = root.path();
-        util::write_json(&r.join(crate::domain_guard::CONFIG_FILE), &json!({"extra_terms": {"work": ["蓝鲸"]}})).unwrap();
         let mem = memory::target_rel(r, "memory", "global").unwrap();
         util::atomic_write(&r.join(&mem), "# M\n\n## 人物\n\n- 老王是邻居 `mem:0b000001` `kind:person` `by:owner` `seen:2026-12-01`\n- **Work · 机密**：内部代号蓝鲸 `mem:0b000002` `kind:fact`\n".as_bytes()).unwrap();
-        today_msg(r, "wx3:pnew", "老王下周搬去城东住，蓝鲸那边也知道");
+        today_msg(r, "wx3:pnew", "老王下周搬去城东住");
         let ev = json!([{"src_id": "wx3:pnew", "excerpt": "老王下周搬去城东住"}]);
         let reply = json!({"ops": [
             {"op": "append", "kind": "person", "text": "老王下周搬去城东", "confidence": 0.9, "evidence": ev},
             {"op": "append", "kind": "pref", "text": "周末都去城东逛逛", "confidence": 0.9, "evidence": ev},
-            {"op": "append", "kind": "fact", "text": "蓝鲸项目也知道老王搬家", "confidence": 0.9, "evidence": ev},
         ]}).to_string();
         let mut prompt = String::new();
         run_with(r, &manual("personal", false), &mut |_, p| { prompt = p.into(); Ok(reply.clone()) }).unwrap();
@@ -304,11 +302,11 @@ mod tests {
         assert_eq!((p.created_by.as_str(), p.scope.as_str(), p.target.as_str(), p.ops.len()), ("dream", "global", "memory", 1));
         let row = &dream::recent_runs(r, 1)[0];
         let reasons: Vec<&str> = row.drops.iter().map(|d| d.reason.as_str()).collect();
-        assert!(reasons.contains(&dream::validate::ORIGIN_MATRIX) && reasons.contains(&dream::validate::DOMAIN_GUARD), "{reasons:?}");
+        assert_eq!(reasons, [dream::validate::ORIGIN_MATRIX]);
         assert!(row.domain == "personal" && dream::load_cursors(r).contains_key("personal"), "cursor and audit stay keyed by the pool");
         assert_eq!(evolution::approve_api(r, &json!({"id": p.id, "confirm": true, "content_hash": p.content_hash})).unwrap().0, 200);
         assert!(util::read_text(&r.join(&mem)).unwrap().contains("- 老王下周搬去城东 `mem:") && !r.join("memory/domains/personal.md").exists());
-        // A strict domain's dream still writes only its own file.
+        // Another workspace's dream writes its own file.
         run_with(r, &manual("work", false), &mut |_, _| Ok(model_reply())).unwrap();
         assert!(list_all(r, Some("pending_approval")).iter().any(|p| p.scope == "work" && p.target == "domain_memory"));
     }

@@ -7,7 +7,7 @@ import { unwrapToolCall } from "../../legacy";
 import { isToolResultFailed } from "../../utils/sourceSetup";
 import type {
   ChatActiveRun, ChatEnginePref, ChatEngines, ChatSteerResult, ChatSteerStatus,
-  ChatStoredUser, ChatStreamFrame, DomainId, DomainScope,
+  ChatStoredUser, ChatStreamFrame, DomainScope,
 } from "../../types";
 import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
@@ -117,13 +117,6 @@ export function useAskStreamRunner({
     const adoptStoredUser = ({ user_seq: seq, user_at: at, user_editable }: ChatStoredUser) => {
       if (seq) setMessages((prev) => prev.map((m) => (m.id === run.userId ? { ...m, seq, ...(user_editable && at ? { at, editable: true } : {}) } : m)));
     };
-    // The turn bound this overview topic to a strict workspace: follow it (later turns run there) and say so once.
-    const adoptBoundDomain = (d: { bound_domain?: DomainId; bound_domain_label?: string }) => {
-      if (!d.bound_domain || run.session === MAIN_SESSION_ID) return;
-      setSessionDomain(d.bound_domain);
-      patchAsst((cur) => ({ ...cur, runDomain: d.bound_domain }));
-      if (!run.attached) onToast(askCtlText().topicBoundToWorkspace(d.bound_domain_label || d.bound_domain));
-    };
     switch (ev.event) {
       case "run_started": {
         if (ev.data.session_id) run.session = ev.data.session_id;
@@ -188,7 +181,6 @@ export function useAskStreamRunner({
       case "steer": applySteerEvent(steers, ev.data.steer_id, ev.data.status, ev.data.steer_at); break;
       case "done": {
         run.completed = true;
-        adoptBoundDomain(ev.data);
         adoptStoredUser(ev.data);
         const foreign: AskSteer[] = [];
         for (const d of ev.data.steers ?? []) {
@@ -213,7 +205,6 @@ export function useAskStreamRunner({
       }
       case "error": {
         run.completed = true;
-        adoptBoundDomain(ev.data);
         if (ev.data.code === "no_active_run") { run.noActiveRun = true; break; }
         if (ev.data.persisted) run.accepted = true;
         adoptStoredUser(ev.data);

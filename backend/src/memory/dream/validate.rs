@@ -1,7 +1,7 @@
 //! Validation of the dream model's output (§7.2 ①–⑨). Every op is checked on its own and dropped with a reason code
 //! (never with its text): ① JSON shape, ② evidence ids belong to this domain's corpus, ③ excerpts quote that evidence,
 //! ④ origin computed from evidence through the §4.2 matrix (`review::prepare`; any origin the model claims is ignored),
-//! ⑤ addressed `mem:` ids exist and still match the text the model saw, ⑥ domain guard + redaction, ⑦ near-duplicates,
+//! ⑤ addressed `mem:` ids exist and still match the text the model saw, ⑥ redaction, ⑦ near-duplicates,
 //! ⑧ confidence, ⑨ content cap with priority Conflict > Replace > Append > Archive (Touch is uncapped).
 use super::super::{config::MemoryConfig, facts::{self, EvidenceRef, Fact, FactKind, MemoryOp, Scope}, policy, review::{self, ReviewOp}};
 use super::corpus::Corpus;
@@ -18,7 +18,6 @@ pub const FAKE_EXCERPT: &str = "fake_excerpt";
 pub const ORIGIN_MATRIX: &str = "origin_matrix";
 pub const UNKNOWN_ID: &str = "unknown_id";
 pub const STALE_ID: &str = "stale_id";
-pub const DOMAIN_GUARD: &str = "domain_guard";
 pub const DUPLICATE: &str = "duplicate";
 pub const LOW_CONFIDENCE: &str = "low_confidence";
 pub const OVER_CAP: &str = "over_cap";
@@ -90,7 +89,6 @@ pub(super) fn classify(reason: review::PrepareReason) -> &'static str {
         review::PrepareReason::OriginMatrix => ORIGIN_MATRIX,
         review::PrepareReason::Duplicate => DUPLICATE,
         review::PrepareReason::StaleId => STALE_ID,
-        review::PrepareReason::DomainGuard => DOMAIN_GUARD,
         review::PrepareReason::Invalid => INVALID,
     }
 }

@@ -438,16 +438,6 @@ fn build_connections(client: &Value, known: &[Connection], reg: &Domains, locale
     Ok(conns)
 }
 
-/// Index of the first entry whose directory another strict workspace registers too: such a path would have two owners.
-fn strict_clash(list: &[RepoEntry], reg: &Domains) -> Option<(usize, String)> {
-    let label = |id: &str| reg.domains.iter().find(|d| d.id == id && d.isolation == crate::config::Isolation::Strict).map(|d| d.label.clone());
-    let paths: Vec<_> = list.iter().map(|e| projects::canonical_path(&e.path)).collect();
-    list.iter().enumerate().find_map(|(i, e)| {
-        label(&e.workspace)?;
-        (0..i).filter(|&j| list[j].workspace != e.workspace && paths[j] == paths[i]).find_map(|j| label(&list[j].workspace)).map(|l| (i, l))
-    })
-}
-
 /// The console's full `repos` list → validated entries. `verify` holds commands that run on this machine, so it is
 /// server-owned: a payload naming it is refused, and the stored one (with any unknown keys) of the entry `stored_path`
 /// names is kept. An entry without `stored_path` is new.
@@ -504,9 +494,6 @@ fn build_repos(client: &Value, stored: &[RepoEntry], old: &Domains, reg: &Domain
         if !seen.insert((&e.workspace, projects::canonical_path(&e.path))) {
             return Err(invalid(format!("仓库路径「{}」在同一工作区里重复登记", e.path), format!("repos[{i}].path")));
         }
-    }
-    if let Some((i, other)) = strict_clash(&out, reg) {
-        return Err(invalid(format!("仓库路径「{}」已登记在严格隔离工作区「{other}」，不能再登记到另一个严格隔离工作区", out[i].path), format!("repos[{i}].path")));
     }
     Ok(out)
 }
@@ -797,12 +784,6 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
     let changed = hd && json!(old.domains) != json!(new.domains);
     let removed: Vec<_> = old.domains.iter().filter(|d| !new.domains.iter().any(|n| n.id == d.id)).collect();
     let added: Vec<_> = new.domains.iter().filter(|d| !old.domains.iter().any(|o| o.id == d.id)).collect();
-    // A space that becomes strict (or a new strict one) must not share or nest an Obsidian vault with another space:
-    // the rule a notes.json save enforces, rechecked against the stored notes config.
-    let strict = crate::config::Isolation::Strict;
-    if let Some(i) = new.domains.iter().position(|d| d.isolation == strict && !old.domains.iter().any(|o| o.id == d.id && o.isolation == strict)) {
-        crate::notes::config::check_strict_vaults(&new, &crate::notes::config::load(root)).map_err(|e| invalid(e, format!("domains[{i}]")))?;
-    }
     let locale = crate::runtime::locale(root);
     let stored = load_conns(&sdoc, &old);
     // An unreadable file shows as `connections: []` in the console: saving the client's list would wipe it.
@@ -835,11 +816,6 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
     };
     let repo_json = |list: &[RepoEntry]| Value::Array(list.iter().map(projects::entry_json).collect());
     let repos_changed = new_repos.as_ref().is_some_and(|n| stored_repos.as_ref().map_or(true, |o| !same_json(&repo_json(o), &repo_json(n))));
-    // Making a space strict must not give a repository two strict owners either.
-    if new_repos.is_none() && changed && let Ok(list) = &stored_repos && let (None, Some((i, other))) = (strict_clash(list, &old), strict_clash(list, &new)) {
-        let at = new.domains.iter().position(|d| d.id == list[i].workspace).unwrap_or(0);
-        return Err(invalid(format!("本地仓库「{}」同时登记在严格隔离工作区「{other}」，两个严格隔离工作区不能共用同一个仓库；请先移除其中一处登记", projects::repo_name(&list[i].name, &list[i].path)), format!("domains[{at}]")));
-    }
     let wechat = if hw { Some(build_wechat(root, &payload["wechat"], &sdoc["wechat"])?) } else { None };
     let old_buckets = if bucket_bytes.is_empty() { json!({}) } else { document(&bucket_bytes, "inbox/wechat/buckets.json")? };
     let old_default = s(&old_buckets["default_bucket"]).trim().to_string();
@@ -1033,10 +1009,9 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
 pub fn merge(root: &Path, payload: &Value) -> Result<(u16, Value)> {
     use crate::domain_merge::{self as dm, MergeArgs, MergeError, TagChoice};
     let fail = |e: MergeError| -> Result<(u16, Value)> {
-        let status = match e.code { "invalid" | "confirm_required" => 400, "not_found" => 404, "conflict" | "refused" | "busy" => 409, _ => 500 };
+        let status = match e.code { "invalid" => 400, "not_found" => 404, "conflict" | "refused" | "busy" => 409, _ => 500 };
         let mut v = json!({"ok": false, "code": e.code, "error": e.message, "versions": versions(root)?});
         if !e.reasons.is_empty() { v["reasons"] = json!(e.reasons); }
-        if !e.visibility.is_empty() { v["visibility"] = json!(e.visibility); }
         Ok((status, v))
     };
     if !payload.is_object() { return fail(MergeError::new("invalid", "请求体必须是 JSON 对象")); }
@@ -1054,7 +1029,7 @@ pub fn merge(root: &Path, payload: &Value) -> Result<(u16, Value)> {
         Some(Value::String(t)) => TagChoice::Label(t.clone()),
         Some(_) => return fail(MergeError::new("invalid", "tag 必须是字符串或 null")),
     };
-    let args = MergeArgs { from, into: payload["into"].as_str().map(str::to_string), tag, allow_strict: payload["allow_strict"] == true };
+    let args = MergeArgs { from, into: payload["into"].as_str().map(str::to_string), tag };
     if payload["dry_run"] != false {
         return match dm::plan(root, &args) {
             Ok(plan) => Ok((200, json!({"ok": true, "dry_run": true, "notices": plan.notices.clone(), "plan": plan, "versions": versions(root)?}))),
@@ -1211,7 +1186,7 @@ mod tests {
         let r = dir.path();
         let cfg = get(r).unwrap();
         let mut d = cfg["domains"].clone();
-        d.as_array_mut().unwrap().push(json!({"id": "garden", "label": "Garden", "isolation": "normal"}));
+        d.as_array_mut().unwrap().push(json!({"id": "garden", "label": "Garden"}));
         let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "domains": d}));
         assert_eq!(c, 200, "{out}");
         // What an unused workspace accumulates at runtime: the todo template and inbox (from the save), an empty memory
@@ -1250,7 +1225,7 @@ mod tests {
         let r = dir.path();
         let cfg = get(r).unwrap();
         let mut d = cfg["domains"].clone();
-        d.as_array_mut().unwrap().push(json!({"id": "garden", "label": "Garden", "isolation": "normal"}));
+        d.as_array_mut().unwrap().push(json!({"id": "garden", "label": "Garden"}));
         let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "domains": d, "connections": [gh(Some("garden-github"), Some("garden"))]}));
         assert_eq!(c, 200, "{out}");
         // It synced once: snapshots in its inbox and sync state keyed by its source key.
@@ -1265,7 +1240,6 @@ mod tests {
         let mut d = res["domains"].clone();
         let list = d.as_array_mut().unwrap();
         list[0]["is_default"] = json!(true);
-        list[0]["isolation"] = json!("normal");
         list.pop();
         let (c, res) = sv(r, json!({"expected_versions": res["versions"], "domains": d, "confirm_default_change": true}));
         assert_eq!(c, 200, "{res}");
@@ -1323,10 +1297,6 @@ mod tests {
         let dir = setup();
         let r = dir.path();
         let cfg = get(r).unwrap();
-        let mut d = cfg["domains"].clone();
-        for x in d.as_array_mut().unwrap() { if x["id"] == "company" || x["id"] == "nova" { x["isolation"] = json!("strict"); } }
-        let (c, cfg) = sv(r, json!({"expected_versions": cfg["versions"], "domains": d}));
-        assert_eq!(c, 200, "{cfg}");
         let bad = |list: Value| { let (c, v) = sv(r, json!({"expected_versions": cfg["versions"], "repos": list})); assert_eq!(c, 400, "{v}"); s(&v["field"]) };
         assert_eq!(bad(json!({})), "repos");
         assert_eq!(bad(json!([{"workspace": "company", "path": " "}])), "repos[0].path");
@@ -1337,15 +1307,10 @@ mod tests {
         assert_eq!(bad(json!([{"workspace": "company", "path": "/a", "stored_path": "/zzz"}])), "repos[0].stored_path");
         assert_eq!(bad(json!([{"workspace": "company", "path": "/a", "verify": null}])), "repos[0].verify");
         assert_eq!(bad(json!([{"workspace": "company", "path": "/a"}, {"workspace": "company", "path": "/a"}])), "repos[1].path");
-        assert_eq!(bad(json!([{"workspace": "company", "path": "/a"}, {"workspace": "nova", "path": "/a"}])), "repos[1].path");
         assert!(!r.join("config/repos.json").exists());
-        // One strict and one normal workspace may share a path; making the second strict is then refused.
-        let mut d = cfg["domains"].clone();
-        for x in d.as_array_mut().unwrap() { if x["id"] == "nova" { x["isolation"] = json!("normal"); } }
-        let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "domains": d, "repos": [{"workspace": "company", "path": "/a"}, {"workspace": "nova", "path": "/a"}]}));
+        // Workspaces may share a directory.
+        let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "repos": [{"workspace": "company", "path": "/a"}, {"workspace": "nova", "path": "/a"}]}));
         assert_eq!(c, 200, "{out}");
-        let (c, out) = sv(r, json!({"expected_versions": out["versions"], "domains": cfg["domains"]}));
-        assert!(c == 400 && s(&out["field"]).starts_with("domains["), "{out}");
     }
 
     #[test]
@@ -1373,7 +1338,7 @@ mod tests {
         let dir = setup();
         let r = dir.path();
         let cfg = get(r).unwrap();
-        let full = { let mut d = cfg["domains"].clone(); d.as_array_mut().unwrap().push(json!({"id": "garden", "label": "Garden", "aliases": ["yard"], "isolation": "normal"})); d };
+        let full = { let mut d = cfg["domains"].clone(); d.as_array_mut().unwrap().push(json!({"id": "garden", "label": "Garden", "aliases": ["yard"]})); d };
         let repo = |ws: &str| json!([{"workspace": ws, "name": "site", "path": "/opt/site"}]);
         let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "domains": full, "repos": repo("yard")}));
         assert_eq!((c, repo_paths(&out)), (200, vec![("garden".into(), "/opt/site".into())]), "{out}");
@@ -1426,37 +1391,6 @@ mod tests {
     }
 
     #[test]
-    fn making_a_workspace_strict_rechecks_shared_obsidian_vaults() {
-        let dir = setup();
-        let r = dir.path();
-        let cfg = get(r).unwrap();
-        let mut d = cfg["domains"].clone();
-        d.as_array_mut().unwrap().push(json!({"id": "garden", "label": "Garden", "isolation": "normal"}));
-        let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "domains": d}));
-        assert_eq!(c, 200, "{out}");
-        // Two normal spaces may share (nest) one vault.
-        let vaults = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(vaults.path().join("Main/Garden")).unwrap();
-        let mut notes = crate::notes::NotesConfig::default();
-        for (dom, rel) in [("personal", "Main"), ("garden", "Main/Garden")] {
-            notes.domains.insert(dom.into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: vaults.path().join(rel).to_string_lossy().into(), ..Default::default() });
-        }
-        crate::notes::config::save(r, &notes).unwrap();
-        // Turning `garden` strict would leave it nested in another space's vault: refused like a notes.json save is.
-        let mut d = out["domains"].clone();
-        d[3]["isolation"] = json!("strict");
-        let (c, res) = sv(r, json!({"expected_versions": out["versions"], "domains": d.clone()}));
-        assert_eq!((c, &res["field"]), (400, &json!("domains[3]")), "{res}");
-        assert!(s(&res["error"]).contains("重合或嵌套") && s(&res["error"]).contains("garden"), "{res}");
-        assert_eq!(crate::todos::Todos::new(r).registry().unwrap().domains[3].isolation, crate::config::Isolation::Normal);
-        // Once the vaults are separate, the change goes through.
-        std::fs::create_dir_all(vaults.path().join("GardenVault")).unwrap();
-        notes.domains.get_mut("garden").unwrap().root_dir = vaults.path().join("GardenVault").to_string_lossy().into();
-        crate::notes::config::save(r, &notes).unwrap();
-        assert_eq!(sv(r, json!({"expected_versions": out["versions"], "domains": d})).0, 200);
-    }
-
-    #[test]
     fn a_failed_read_mid_plan_rolls_back_files_already_written() {
         let dir = setup();
         let r = dir.path();
@@ -1477,7 +1411,7 @@ mod tests {
         // The new workspace's inbox path is taken by a file: its folder cannot be created once domains.json is written.
         util::atomic_write(&r.join("inbox/garden"), b"not a folder").unwrap();
         let mut d = cfg["domains"].clone();
-        d.as_array_mut().unwrap().push(json!({"id": "garden", "label": "Garden", "isolation": "normal"}));
+        d.as_array_mut().unwrap().push(json!({"id": "garden", "label": "Garden"}));
         let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "domains": d}));
         assert_eq!(c, 200, "the save is committed: {out}");
         assert!(out["notices"].to_string().contains("inbox/garden"), "{out}");
@@ -1498,7 +1432,7 @@ mod tests {
         util::atomic_write(&r.join("config/domains.example.json"), FIXTURE).unwrap();
         let cfg = get(r).unwrap();
         assert_eq!((cfg["domains_source"].as_str(), cfg["sources_source"].as_str()), (Some("builtin"), Some("missing")));
-        assert_eq!((cfg["domains"].as_array().unwrap().len(), &cfg["domains"][0]["id"], &cfg["domains"][0]["isolation"], &cfg["connections"]), (1, &json!("personal"), &json!("normal"), &json!([])));
+        assert_eq!((cfg["domains"].as_array().unwrap().len(), &cfg["domains"][0]["id"], &cfg["connections"]), (1, &json!("personal"), &json!([])));
         assert!(!cfg["versions"]["domains"].as_str().unwrap().is_empty() && crate::todos::Todos::new(r).registry().is_ok());
         // A sources-only save keeps the root on the built-in registry but seeds the default domain's files.
         let (c, out) = sv(r, json!({"expected_versions":cfg["versions"],"connections":[{"kind":"cnb","enabled":false,"config":{}}]}));
@@ -1509,7 +1443,7 @@ mod tests {
         assert_eq!((cfg["domains_source"].as_str(), cfg["sources_source"].as_str()), (Some("builtin"), Some("file")));
         // Adding a second domain writes domains.json with both, personal still the default.
         let mut d = cfg["domains"].clone();
-        d.as_array_mut().unwrap().push(json!({"id":"work","label":"Work","isolation":"strict"}));
+        d.as_array_mut().unwrap().push(json!({"id":"work","label":"Work"}));
         let (c, out) = sv(r, json!({"expected_versions":cfg["versions"],"domains":d}));
         assert_eq!(c, 200, "{out}");
         assert!(r.join("config/domains.json").is_file() && get(r).unwrap()["domains_source"] == "file");
@@ -1620,10 +1554,6 @@ mod tests {
         let cfg = get(r).unwrap();
         let mut d = cfg["domains"].clone();
         (d[2]["is_default"], d[0]["is_default"]) = (json!(false), json!(true));
-        // A strict default is no pool: its memory file stays its own.
-        let (c, out) = sv(r, json!({"expected_versions":cfg["versions"],"domains":d.clone()}));
-        assert!(c == 409 && !out["error"].as_str().unwrap().contains("专属记忆"), "{out}");
-        d[0]["isolation"] = json!("normal");
         let (c, out) = sv(r, json!({"expected_versions":cfg["versions"],"domains":d}));
         assert!(c == 409 && out["error"].as_str().unwrap().contains("memory/domains/company.md") && out["error"].as_str().unwrap().contains("下次启动时自动并入"), "{out}");
     }

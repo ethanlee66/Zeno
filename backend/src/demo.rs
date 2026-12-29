@@ -55,13 +55,13 @@ pub fn seed(root: &Path, locale: Locale, today: NaiveDate) -> Result<()> {
     crate::runtime::forget_locale(root);
     w("config/domains.json", &json!({"version": 1, "domains": [
         {"id": "work", "label": p("Work", "工作"), "short_label": p("Work", "工作"), "brief_tag": p("Work", "工作"),
-         "aliases": ["job"], "color": "#2563eb", "inbox_dir": "inbox/work", "isolation": "strict", "work": true, "is_default": false,
+         "aliases": ["job"], "color": "#2563eb", "inbox_dir": "inbox/work", "work": true, "is_default": false,
          "description": p("Day job at the fictional Lumenfield Labs.", "虚构公司「澄光实验室」的本职工作。")},
         {"id": "side", "label": p("Side project", "副业"), "short_label": p("Side", "副业"), "brief_tag": p("Side", "副业"),
-         "aliases": ["startup"], "color": "#059669", "inbox_dir": "inbox/side", "isolation": "strict", "work": true, "is_default": false,
+         "aliases": ["startup"], "color": "#059669", "inbox_dir": "inbox/side", "work": true, "is_default": false,
          "description": p("Fictional side business: the Pebbleboard note app.", "虚构副业：卵石笔记 App。")},
         {"id": "personal", "label": p("Personal", "个人"), "short_label": p("Personal", "个人"), "brief_tag": p("Personal", "个人"),
-         "aliases": ["private"], "color": "#d97706", "inbox_dir": "inbox/personal", "isolation": "normal", "work": false, "is_default": true,
+         "aliases": ["private"], "color": "#d97706", "inbox_dir": "inbox/personal", "work": false, "is_default": true,
          "description": p("Personal life and private chats.", "个人生活与私聊。")}
     ]}))?;
     w("config/sources.json", &json!({
@@ -173,7 +173,7 @@ pub fn seed(root: &Path, locale: Locale, today: NaiveDate) -> Result<()> {
     let (soul, memory) = (crate::memory::target_rel(root, "soul", "global")?, crate::memory::target_rel(root, "memory", "global")?);
     t(&soul, p(
         "# Zeno Persona & Rules\n\n> Demo data: everything here is fictional.\n\n## Role\nYou are the owner's personal agent Zeno.\n\n## Communication style\n- Conclusion first, then a recommendation.\n- Prioritize: say which item is most urgent.\n\n## Red lines\n1. Never mix content across strict domains.\n2. Every outbound message is a draft until the owner approves it.\n",
-        "# Zeno 人设与规则\n\n> 演示数据：以下内容均为虚构。\n\n## 角色\n你是主人的个人 Agent Zeno。\n\n## 沟通风格\n- 先结论、再建议，不说废话。\n- 帮主人排优先级，明确哪件最急。\n\n## 红线\n1. 严格隔离的域之间绝不串内容。\n2. 一切对外消息先拟稿，主人点头后再发。\n",
+        "# Zeno 人设与规则\n\n> 演示数据：以下内容均为虚构。\n\n## 角色\n你是主人的个人 Agent Zeno。\n\n## 沟通风格\n- 先结论、再建议，不说废话。\n- 帮主人排优先级，明确哪件最急。\n\n## 红线\n1. 发给别人的内容，不带进和对方无关的客户或公司信息。\n2. 一切对外消息先拟稿，主人点头后再发。\n",
     ))?;
     t(&memory, p(
         "# Long-Term Memory\n\n> Demo data: everything here is fictional.\n\n## 基本档案\n- **Owner**: Alex Demo (laptop + phone; nickname `alex`)\n- **Work (`work`)**: Lumenfield Labs, platform team; manager Mira Chen\n- **Side project (`side`)**: Pebbleboard note app, co-founded with Priya\n\n## Preferences and habits\n- Prefers short updates with the conclusion first.\n- No meetings before 10:00.\n",
@@ -246,8 +246,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = dir.path();
         let reg = Domains::load(r, &mut Files::default()).unwrap();
-        assert_eq!(reg.domains.iter().map(|d| (d.id.as_str(), d.isolation, d.is_default)).collect::<Vec<_>>(),
-            [("personal", crate::config::Isolation::Normal, true)]);
+        assert_eq!(reg.domains.iter().map(|d| (d.id.as_str(), d.is_default)).collect::<Vec<_>>(), [("personal", true)]);
         assert!(is_first_run(r));
         util::write_json(&r.join("config/brain.json"), &json!({"mode": "disabled"})).unwrap();
         assert!(!is_first_run(r) && !r.join("config/domains.json").exists());

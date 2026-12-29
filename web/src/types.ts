@@ -6,7 +6,7 @@ export type DomainScope = "all" | DomainId;
 export interface DomainCollector { type: string; source_key: string; account?: string | null; label?: string; }
 export interface DomainInfo {
   id: DomainId; label: string; short_label: string; brief_tag: string; aliases: string[];
-  color: string; isolation: "strict" | "normal"; work: boolean; is_default: boolean;
+  color: string; work: boolean; is_default: boolean;
   description: string; collectors: DomainCollector[];
 }
 export interface DomainsResponse { ok: boolean; default: DomainId; collector_labels: Record<string, string>; domains: DomainInfo[]; error?: string; }
@@ -160,7 +160,7 @@ export interface ClassifyResult {
 // 域与数据源 (GET/POST /api/config) + Shared WeChat channel parameters
 export interface DomainConfig {
   id: DomainId; label: string; short_label: string; brief_tag: string; aliases: string[];
-  color: string; inbox_dir: string; isolation: "strict" | "normal"; work: boolean;
+  color: string; inbox_dir: string; work: boolean;
   is_default: boolean; description: string;
   /** Runs bound to this domain may read the system calendar; when no domain sets it, only the default domain may. */
   calendar?: boolean;
@@ -272,18 +272,18 @@ export type ConfigSaveResult =
 /** POST `/api/config/merge`: one planned (or performed) action of a merge step (counts and relative paths; text in the root locale). */
 export interface MergeAction { step: string; summary: string; paths?: string[]; }
 export interface MergePlan {
-  from: DomainId; into: DomainId; from_label: string; into_label: string; strict: boolean; tag: string | null;
-  aliases: string[]; actions: MergeAction[]; visibility: string[]; notices: string[]; resume: boolean;
+  from: DomainId; into: DomainId; from_label: string; into_label: string; tag: string | null;
+  aliases: string[]; actions: MergeAction[]; notices: string[]; resume: boolean;
 }
 export interface MergeResult extends MergePlan { backup: string; steps_done: string[]; }
 export interface MergeRequest {
   from: DomainId; into?: DomainId; /** omitted = default tag, `null` = no tag */ tag?: string | null;
-  allow_strict: boolean; dry_run: boolean; expected_versions?: Partial<ConfigVersions>;
+  dry_run: boolean; expected_versions?: Partial<ConfigVersions>;
 }
 export type MergeResponse =
   | { ok: true; dry_run: true; plan: MergePlan; notices: string[]; versions: ConfigVersions }
   | { ok: true; dry_run: false; result: MergeResult; notices: string[]; versions: ConfigVersions }
-  | { ok: false; code: "invalid" | "not_found" | "conflict" | "refused" | "busy" | "confirm_required" | "write_failed" | string; error: string; reasons?: string[]; visibility?: string[]; versions?: ConfigVersions };
+  | { ok: false; code: "invalid" | "not_found" | "conflict" | "refused" | "busy" | "write_failed" | string; error: string; reasons?: string[]; versions?: ConfigVersions };
 
 export interface ZenoDesktopInfo {
   version: string; platform: string; isPackaged: boolean; isFullScreen?: boolean; shortcut: string;
@@ -676,11 +676,9 @@ export type ChatStreamEvent =
       duration_seconds: number; cancelled?: boolean; usage?: TokenUsage; user_attachments?: ChatAttachmentMeta[];
       steers?: Array<{ steer_id: string; text: string; steer_at: number }>; undelivered_steers?: Array<{ steer_id: string; status: ChatSteerStatus }>;
       run_id?: string; spawns?: SpawnItem[]; images?: ReplyImage[];
-      /** Set when this turn auto-bound an overview topic to a strict workspace (`zeno_prepare_worktree`). */
-      bound_domain?: DomainId; bound_domain_label?: string;
     } & ChatStoredUser }
   /** `persisted`: the failed turn is in the stored session. */
-  | { event: "error"; data: { ok: false; error: string; code?: string; persisted?: boolean; run_id?: string; spawns?: SpawnItem[]; images?: ReplyImage[]; bound_domain?: DomainId; bound_domain_label?: string } & ChatStoredUser };
+  | { event: "error"; data: { ok: false; error: string; code?: string; persisted?: boolean; run_id?: string; spawns?: SpawnItem[]; images?: ReplyImage[] } & ChatStoredUser };
 /** A parsed SSE frame; `seq` comes from the `id:` line (or `data.seq`) on backends with run reattach. */
 export type ChatStreamFrame = ChatStreamEvent & { seq?: number };
 

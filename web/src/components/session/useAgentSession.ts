@@ -3,7 +3,6 @@ import {
   ApiError, fetchProposals, fetchSessionQueue, inspectLocalDirectory, moveSessionQueueItem, removeSessionQueueItem,
   resumeSessionQueue, sendSessionMessage, sendSessionQueueItemNow, stopTaskSession, updateSessionQueueItem,
 } from "../../api";
-import { useDomains } from "../../domains";
 import { tr, useT } from "../../i18n";
 import { pickLocalDirectory } from "../../notesApi";
 import type { SessionNextInput } from "../../sessionDetailTypes";
@@ -107,7 +106,6 @@ export function useAgentSession({
   onToast,
 }: UseAgentSessionOptions) {
   const tw = useT().todos.workbench;
-  const domains = useDomains();
   const scope = useMemo<SessionScope>(
     () => (todoId ? { domain, todoId } : { domain, proposalId: proposalId ?? "" }),
     [domain, proposalId, todoId],
@@ -655,14 +653,6 @@ export function useAgentSession({
         const reasons: Record<string, string> = { release: tw.steerRefused.release, new_settings: tw.steerRefused.settings };
         onToast?.(reasons[res.steer_refused] ?? tr().ask.ctl.steerQueued, { tone: "warning" });
       }
-      const ww = res.workspace_warning;
-      if (ww) {
-        const [todoLabel, repoLabel] = [domains.labelOf(ww.todo_domain), domains.labelOf(ww.repo_workspace)];
-        onToast?.(ww.code === "cross_strict" ? tw.crossWorkspaceRepo(todoLabel, repoLabel)
-          : ww.code === "pool_to_strict" ? tw.poolRepoInWorkspace(todoLabel, repoLabel)
-          : ww.code === "owner_unknown" ? tw.unknownRepoWorkspace
-          : tw.ambiguousRepoWorkspace, { tone: "warning" });
-      }
     } catch (err) {
       // The text and attachments are still in this to-do's draft, also when another one is open by now.
       onToast?.(errMsg(err, tw.sendFailed), { tone: "error" });
@@ -672,7 +662,6 @@ export function useAgentSession({
   }, [
     activeProposal,
     att,
-    domains,
     effectiveRunning,
     effectiveWs,
     edit,

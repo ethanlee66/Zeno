@@ -109,8 +109,8 @@ export function MemoryPanel({ habits, onHabitsChanged, onToast }: {
     });
   }, [data, trimmedQuery, historyMode, pageFacts]);
 
-  // The default normal pool has no memory of its own: its facts live in the global scope, and so do its habits here.
-  const pool = domains.list.find((d) => d.is_default && d.isolation === "normal");
+  // The default workspace has no memory of its own: its facts live in the global scope, and so do its habits here.
+  const pool = domains.list.find((d) => d.is_default);
   const habitDomain = isGlobal ? pool?.id : scope;
   const kept = undone && undone.domain === habitDomain ? undone : null;
   const scopeHabits = habits.find((d) => d.domain === habitDomain)?.habits ?? [];
@@ -162,8 +162,8 @@ export function MemoryPanel({ habits, onHabitsChanged, onToast }: {
     if (busy) return false;
     setBusy(key);
     try {
-      const res = await editMemory({ scope, ...req });
-      onToast(res.warnings?.length ? tp.withWarnings(done, res.warnings) : done, res.warnings?.length ? { tone: "warning" } : undefined);
+      await editMemory({ scope, ...req });
+      onToast(done);
       await load();
       return true;
     } catch (err) { onToast(errMsg(err, tp.writeFailed), { tone: "error" }); return false; }
@@ -339,7 +339,6 @@ export function MemoryPanel({ habits, onHabitsChanged, onToast }: {
             )}
             <Select size="sm" triggerClassName="w-22" value={draft.kind} onValueChange={(v) => setDraft({ ...draft, kind: v as FactKind })} options={KIND_OPTIONS} />
             <ExpiryDatePicker value={draft.until} label={tp.until} clearLabel={tp.clearUntil} onChange={(until) => setDraft({ ...draft, until })} />
-            {isGlobal && <span className="hidden text-2xs text-stone-400 md:inline">{tp.globalWarn}</span>}
             <div className="ml-auto flex items-center gap-1.5">
               <Button variant="ghost" size="sm" onClick={() => { setComposerOpen(false); setDraft(EMPTY_DRAFT); }}>{tc.cancel}</Button>
               <Button variant="primary" size="sm" loading={busy === "add"} disabled={!draft.text.trim() || (busy !== null && busy !== "add")} onClick={() => void add()}>

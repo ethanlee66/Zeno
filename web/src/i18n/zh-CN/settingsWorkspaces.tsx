@@ -2,8 +2,7 @@ import type { ReactNode } from "react";
 
 // Settings → 数据源: workspace tabs (SourcesConfigPanel / WorkspaceTab), local repositories and the merge wizard.
 const workspaces = {
-  singleIntro: "当前所有待办与记忆默认互通。若你同时兼顾主业与副业，可创建隔离工作区防止彼此的信息混用。",
-  create: "新建隔离工作区",
+  create: "新建工作区",
   tabs: {
     aria: "按工作区查看",
     all: "全部",
@@ -59,16 +58,15 @@ const workspaces = {
     remove: "移除",
     removeTitle: (name: string) => `移除本地仓库「${name}」？`,
     removeDesc: (verify: boolean) => `只取消登记，不会删除文件夹。保存后生效。${verify ? "\n它的验证设置也会一并删除。" : ""}`,
-    moveDesc: (from: string, to: string) => `保存后，「${from}」不再能使用这个仓库，改由「${to}」使用。这涉及严格隔离的工作区，请确认仓库内容可以对「${to}」可见。`,
     fieldLabels: { path: "文件夹", stored_path: "文件夹", name: "名称", keywords: "关键词", about: "用途", cnb_repo: "远程仓库", edit_mode: "修改方式", workspace: "工作区" } as Record<string, string>,
   },
-  // Merge wizard (WorkspaceMergeDialog): fold a workspace into a normal space. Plan / notice text comes from the server.
+  // Merge wizard (WorkspaceMergeDialog): fold a workspace into another one. Plan / notice text comes from the server.
   merge: {
     action: "合并到默认空间…",
     actionTip: "把它的待办、记忆、数据源和微信分流并入默认空间，然后移除这个工作区",
     actionAria: (label: string) => `把 ${label} 合并到默认空间`,
     title: (label: string) => `合并「${label}」`,
-    description: "预览并执行把工作区并入普通空间的合并",
+    description: "预览并执行把工作区并入另一个工作区的合并",
     close: "关闭",
     dirtyTitle: "先处理未保存的改动",
     dirtyDesc: "合并会直接改写已保存的配置，草稿里未保存的改动需要先保存或放弃。",
@@ -86,8 +84,6 @@ const workspaces = {
     tagPlaceholder: "例如 副业",
     tagUntaggable: "名称不能转成标签，默认不加",
     tagEmpty: "请输入标签",
-    visibilityTitle: "严格隔离将解除，合并后以下内容对默认空间可见（记忆对所有会话可见）：",
-    confirmStrict: "我明白合并后它不再与默认空间隔离",
     planTitle: "将要执行",
     paths: (n: number) => `${n} 个路径`,
     aliases: (into: string, list: string) => `原名称（${list}）成为「${into}」的别名，历史记录照常解析`,
@@ -119,7 +115,6 @@ const workspaces = {
       personas: "人设",
       skills: "技能",
       hooks_bot: "钩子与机器人",
-      guard_terms: "隔离词表",
       projects: "项目",
       todos: "待办",
       todo_archives: "待办归档",

@@ -425,8 +425,7 @@ pub(super) fn load_all_pages(root: &Path) -> Vec<Fact> {
 }
 
 /// Global `memory` lines the pool's own writers (nightly dream) may see and address: `MEMORY.md` lines not attributed
-/// to any domain, then the global entity pages' lines (page key set). Lines attributed to a strict domain never reach
-/// the pool's prompt.
+/// to any domain, then the global entity pages' lines (page key set).
 pub(super) fn global_memory_lines(root: &Path) -> Vec<Fact> {
     let names = policy::domain_names(root);
     let mut out = facts::parse(&read_rel(root, MEMORY), MEMORY, "all");
@@ -463,7 +462,7 @@ pub fn global_memory_text(root: &Path) -> Result<String> {
 /// files and the global entity pages `memory/people|projects/`, read-only) plus the domain's own file, entity dir and
 /// archive; denied = every other domain's file/dir/archive (registered ids and any leftover entries on disk) plus the
 /// cross-domain decisions ledger. The pool has no domain files (its memory is the global layer): a leftover legacy
-/// pool file (not yet merged; it never passed the global guard) is denied to every session, the pool's included.
+/// pool file (not yet merged) is denied to every session, the pool's included.
 /// `domain_id` must already be canonical.
 pub fn scoped_read_paths(root: &Path, domain_id: &str, all_ids: &[String]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let own = |id: &str| [domain_rel(id), format!("{DOMAINS_DIR}/{id}"), archive_rel(id)];
@@ -784,19 +783,7 @@ pub fn apply_migration(root: &Path, plan: &MigrationPlan, stamp: &str) -> Result
 // memory joins the global layer and the legacy files go away
 // ---------------------------------------------------------------------------------------------------------
 
-/// A legacy line that names strict workspaces (`domains`: distinct ids, sorted; `term`: one marker found) and so cannot
-/// join the global layer. Naming exactly one workspace it moves into that workspace's memory; naming several it is
-/// archived (see [`plan_domain_into_global`]).
-#[derive(Debug, Clone, PartialEq)]
-pub struct HeldLine { pub rel: String, pub id: Option<String>, pub domains: Vec<String>, pub term: String }
-
-impl HeldLine {
-    /// The one strict workspace the line moves to (`None`: it names several and is archived).
-    pub fn workspace(&self) -> Option<&str> { match self.domains.as_slice() { [one] => Some(one.as_str()), _ => None } }
-}
-
-/// What `memory-merge-pool` would do. `changes` are written (global files gain lines; strict workspaces gain held
-/// lines; archives gain archived ones), `removes` are the legacy files, all deleted after the backup.
+/// What `memory-merge-pool` would do. `changes` are written (global files and their archive gain lines), `removes` are the legacy files, all deleted after the backup.
 #[derive(Debug, Default)]
 pub struct PoolMergePlan {
     /// Source domain whose legacy files are merged (the pool for `memory-merge-pool`).
@@ -809,21 +796,14 @@ pub struct PoolMergePlan {
     pub duplicates: usize,
     pub pages_created: Vec<String>,
     pub pages_merged: Vec<String>,
-    pub held: Vec<HeldLine>,
 }
 
 /// One bullet of a legacy file: `(section, text, metadata as written)`.
 type LegacyLine = (String, String, Meta);
 
-/// A legacy line naming strict workspaces, with where it was: on entity page `page` (`(key, title, summary)`) or in the
-/// archive (`archived`), else in the main file under `section`.
-struct Held { line: HeldLine, section: String, text: String, meta: Meta, page: Option<(String, String, String)>, archived: bool }
-
-/// Splits a legacy document's bullets into lines that may join the global layer and lines carrying a strict marker
-/// (`Held`, located in the main file; callers set `page` / `archived`). Headings, notes and blank lines are dropped
-/// (the backup keeps them).
-fn split_legacy(guard: Guard<'_>, rel: &str, doc: &str) -> Result<(Vec<LegacyLine>, Vec<Held>)> {
-    let (mut moving, mut held, mut section, mut in_fence) = (vec![], vec![], String::new(), false);
+/// A legacy document's bullets. Headings, notes and blank lines are dropped (the backup keeps them).
+fn split_legacy(doc: &str) -> Vec<LegacyLine> {
+    let (mut out, mut section, mut in_fence) = (vec![], String::new(), false);
     for line in doc.replace("\r\n", "\n").lines() {
         let t = line.trim();
         if t.starts_with("```") || t.starts_with("~~~") { in_fence = !in_fence; continue; }
@@ -833,16 +813,9 @@ fn split_legacy(guard: Guard<'_>, rel: &str, doc: &str) -> Result<(Vec<LegacyLin
             continue;
         };
         let (b, meta) = facts::split_tokens(body);
-        let text = facts::split_tag(b).1.trim().to_string();
-        let hits = guard(&text)?;
-        let Some(first) = hits.first() else { moving.push((section.clone(), text, meta)); continue };
-        let mut domains: Vec<String> = hits.iter().map(|h| h.domain.clone()).collect();
-        domains.sort();
-        domains.dedup();
-        let line = HeldLine { rel: rel.into(), id: meta.id.clone(), domains, term: first.term.clone() };
-        held.push(Held { line, section: section.clone(), text, meta, page: None, archived: false });
+        out.push((section.clone(), facts::split_tag(b).1.trim().to_string(), meta));
     }
-    Ok((moving, held))
+    out
 }
 
 /// A moved line rendered with its id kept unless `used` already has it (then a fresh unique one); records the id.
@@ -858,13 +831,8 @@ fn settle(text: &str, mut meta: Meta, used: &mut Vec<String>) -> String {
 /// Idempotent: a merged tree plans nothing.
 pub fn plan_pool_merge(root: &Path, today: &str) -> Result<PoolMergePlan> {
     let reg = Todos::new(root).registry()?;
-    let Some(pool) = policy::pool_domain(&reg) else { return Err("默认域不是 normal 主池（isolation 为 strict），无需合并".into()) };
-    plan_domain_into_global(root, &pool, today, &|text: &str| crate::domain_guard::check(root, "global", &[text]).map_err(|e| format!("域隔离检查无法运行，已停止（不会把未检查的内容写入通用记忆）：{e}")))
+    plan_domain_into_global(root, &reg.default_domain().id, today)
 }
-
-/// Strict-marker check of one line about to join the global layer (`domain_guard::check(root, "global", …)`, or a
-/// caller's variant that already sees a pending registry change). An error aborts the plan (fail closed).
-pub type Guard<'a> = &'a dyn Fn(&str) -> Result<Vec<crate::domain_guard::Hit>>;
 
 /// Relative paths of a domain's legacy memory: main file, entity page directory, archive.
 pub fn domain_memory_rels(id: &str) -> [String; 3] { [domain_rel(id), pages_rel(id), archive_rel(id)] }
@@ -884,38 +852,12 @@ pub fn pool_legacy_exists(root: &Path, pool: &str) -> bool {
     root.join(domain_rel(pool)).is_file() || root.join(archive_rel(pool)).is_file() || !page_paths(root, pool).is_empty()
 }
 
-/// Files of one strict workspace receiving held lines: `(before, after)` of its main file, entity pages and archive,
-/// plus every id and live text in them (ids stay unique, duplicates are skipped).
-struct Dest { main: (Option<String>, String), main_start: String, pages: Vec<(String, Option<String>, String)>, archive: (Option<String>, String), ids: Vec<String>, texts: Vec<String> }
-
-impl Dest {
-    fn read(root: &Path, id: &str, label: &str) -> Self {
-        let read = |rel: &str| -> Option<String> { let p = root.join(rel); p.is_file().then(|| util::read_text(&p).ok()).flatten() };
-        let main = read(&domain_rel(id));
-        let pages: Vec<(String, Option<String>, String)> = read_pages(root, &pages_rel(id)).into_iter().map(|(k, t)| (k, Some(t.clone()), t)).collect();
-        let archive = read(&archive_rel(id));
-        let main_text = main.clone().unwrap_or_else(|| domain_skeleton(label));
-        let live: Vec<Fact> = std::iter::once(main_text.as_str()).chain(pages.iter().map(|p| p.2.as_str())).flat_map(|d| facts::parse(d, "", id)).collect();
-        let ids = live.iter().filter_map(|f| f.id.clone()).chain(facts::parse(archive.as_deref().unwrap_or(""), "", id).into_iter().filter_map(|f| f.id)).collect();
-        Self { texts: live.into_iter().map(|f| f.text).collect(), ids, main: (main, main_text.clone()), main_start: main_text, pages, archive: (archive.clone(), archive.unwrap_or_default()) }
-    }
-}
-
 /// [`plan_pool_merge`] for any source domain `pool` (a workspace merged into the pool joins the global layer the same
-/// way); `guard` decides which lines name strict workspaces. Facts are appended to `MEMORY.md` under their section
+/// way). Facts are appended to `MEMORY.md` under their section
 /// (near-duplicates of global lines skipped), pages move to `memory/people|projects/` (merged into an existing page of
 /// the same key), archived lines join the global archive's `## memory` section. Every legacy file is removed.
 ///
-/// Lines naming strict workspaces (guard hits) never join the global layer, which every session reads. Their home is
-/// deterministic, so the legacy files always go away:
-/// - naming exactly one strict workspace W: into W's memory where the line was — a main-file line under the same
-///   section of `memory/domains/<W>.md` (created from the skeleton when missing), a page line on W's page of the same
-///   key, an archived line in W's archive; ids and metadata are kept (a fresh id only when W already uses it) and lines
-///   W already has are skipped as duplicates;
-/// - naming several: into the global archive (`## memory`, after a `>` note naming the workspaces), which is never
-///   injected; restoring it into global memory is refused by the domain guard (the owner can write it again in one
-///   workspace's memory).
-pub fn plan_domain_into_global(root: &Path, pool: &str, today: &str, guard: Guard<'_>) -> Result<PoolMergePlan> {
+pub fn plan_domain_into_global(root: &Path, pool: &str, today: &str) -> Result<PoolMergePlan> {
     let pool = pool.to_string();
     let mut plan = PoolMergePlan { pool: pool.clone(), ..Default::default() };
     let read = |rel: &str| -> Option<String> { let p = root.join(rel); p.is_file().then(|| util::read_text(&p).ok()).flatten() };
@@ -930,30 +872,26 @@ pub fn plan_domain_into_global(root: &Path, pool: &str, today: &str, guard: Guar
     let gbefore = read(&grel);
     let mut garch = gbefore.clone().unwrap_or_default();
     let mut archived = Archived::of(&garch);
-    let mut held: Vec<Held> = vec![];
     // Main legacy file: tokens filled first (as `memory-migrate` would), then each line moves under its section.
     let main_rel = domain_rel(&pool);
     if let Some(before) = read(&main_rel) {
-        let (moving, h) = split_legacy(guard, &main_rel, &migrate_domain_file(&before, today))?;
-        for (section, text, meta) in moving {
+        for (section, text, meta) in split_legacy(&migrate_domain_file(&before, today)) {
             if existing.iter().any(|e| facts::near_duplicate(e, &text)) { plan.duplicates += 1; continue; }
             let sec = if section.is_empty() { FactKind::Fact.section().to_string() } else { section };
             mem = append_to_section(&mem, &sec, &settle(&text, meta, &mut used));
             existing.push(text);
             plan.moved += 1;
         }
-        held.extend(h);
         plan.removes.push((main_rel, before));
     }
     if mem_before.as_deref() != Some(mem.as_str()) { plan.changes.push(FileChange { rel: MEMORY.into(), before: mem_before, after: mem }); }
     // Entity pages: same key under the global pages dir; an existing page gains the non-duplicate lines.
     for (key, before) in read_pages(root, &pages_rel(&pool)) {
         let rel = page_rel(&pages_rel(&pool), &key);
-        let (moving, h) = split_legacy(guard, &rel, &before)?;
         let (title, summary) = facts::page_header(&before);
         let title = if title.is_empty() { key.clone() } else { title };
         let mut lines = vec![];
-        for (_, text, meta) in moving {
+        for (_, text, meta) in split_legacy(&before) {
             if existing.iter().any(|e| facts::near_duplicate(e, &text)) { plan.duplicates += 1; continue; }
             lines.push(settle(&text, meta, &mut used));
             existing.push(text);
@@ -972,23 +910,19 @@ pub fn plan_domain_into_global(root: &Path, pool: &str, today: &str, guard: Guar
                 plan.pages_created.push(key.clone());
             }
         }
-        held.extend(h.into_iter().map(|x| Held { page: Some((key.clone(), title.clone(), summary.clone())), ..x }));
         plan.removes.push((rel, before));
     }
     // Archived lines keep their `page:` token (pages keep their keys) and join the global archive's `memory` section.
     let arch_rel = archive_rel(&pool);
-    if let Some(before) = read(&arch_rel) {
-        let (moving, h) = split_legacy(guard, &arch_rel, &before)?;
-        for (_, text, meta) in moving {
+    // A workspace called `global` shares the global archive's path: nothing to move.
+    if arch_rel != grel && let Some(before) = read(&arch_rel) {
+        for (_, text, meta) in split_legacy(&before) {
             if archived.has(meta.id.as_deref(), &text) { plan.duplicates += 1; continue; }
             garch = archive_append(&Target::global(MEMORY), &garch, "memory", &settle(&text, meta, &mut used));
         }
-        held.extend(h.into_iter().map(|x| Held { archived: true, ..x }));
         plan.removes.push((arch_rel, before));
     }
-    route_held(root, today, &held, (&mut garch, &mut archived), &mut used, &mut plan);
     if gbefore.as_deref().unwrap_or("") != garch { plan.changes.push(FileChange { rel: grel, before: gbefore, after: garch }); }
-    plan.held = held.into_iter().map(|h| h.line).collect();
     Ok(plan)
 }
 
@@ -1010,64 +944,9 @@ impl Archived {
     }
 }
 
-/// Gives every held line its home (see [`plan_domain_into_global`]): one change per touched file of each workspace;
-/// lines naming several workspaces are appended to `garch` (the global archive text) unless it has them already.
-fn route_held(root: &Path, today: &str, held: &[Held], (garch, archived): (&mut String, &mut Archived), used: &mut Vec<String>, plan: &mut PoolMergePlan) {
-    let reg = Todos::new(root).registry().ok();
-    let label = |id: &str| reg.as_ref().and_then(|r| r.domains.iter().find(|d| d.id == id)).map_or_else(|| id.to_string(), |d| d.label.clone());
-    let mut dests: BTreeMap<String, Dest> = BTreeMap::new();
-    for h in held {
-        let Some(w) = h.line.workspace() else {
-            if archived.has(h.meta.id.as_deref(), &h.text) { plan.duplicates += 1; continue; }
-            let mut meta = h.meta.clone();
-            if let Some((key, _, _)) = &h.page { meta.page = Some(key.clone()); }
-            let note = format!("> {today} 主池旧记忆迁移：下一条同时含多个隔离工作区（{}）的标识，归档于此，不注入任何会话", h.line.domains.join("、"));
-            let t = Target::global(MEMORY);
-            *garch = archive_append(&t, garch, "memory", &note);
-            *garch = archive_append(&t, garch, "memory", &settle(&h.text, meta, used));
-            continue;
-        };
-        let d = dests.entry(w.to_string()).or_insert_with(|| Dest::read(root, w, &label(w)));
-        let dup = if h.archived { h.meta.id.as_ref().is_some_and(|i| d.ids.contains(i)) } else { d.texts.iter().any(|t| facts::near_duplicate(t, &h.text)) };
-        if dup { plan.duplicates += 1; continue; }
-        let line = settle(&h.text, h.meta.clone(), &mut d.ids);
-        match (&h.page, h.archived) {
-            (_, true) => d.archive.1 = archive_append(&Target::domain(w), &d.archive.1, "domain_memory", &line),
-            (Some((key, title, summary)), false) => {
-                match d.pages.iter_mut().find(|p| p.0 == *key) {
-                    Some(p) => p.2 = format!("{}\n{line}\n", p.2.trim_end()),
-                    None => d.pages.push((key.clone(), None, facts::new_page(title, summary, &[line]))),
-                }
-                // A page W's main file does not link yet gets an index line (as a split writes), so it is not orphaned.
-                let linked = facts::parse(&d.main.1, "", w).iter().any(|f| facts::page_link(&f.text).is_some_and(|(k, _)| k == key));
-                if let (false, Some(entity)) = (linked, Entity::of_key(key)) {
-                    let text = facts::index_text(key, title, summary);
-                    let meta = Meta { id: None, kind: Some(entity.kind()), origin: Some(Origin::Legacy), src: vec![], seen: Some(today.into()), until: None, page: None };
-                    d.main.1 = append_to_section(&d.main.1, entity.kind().section(), &settle(&text, meta, &mut d.ids));
-                }
-            }
-            (None, false) => {
-                let sec = if h.section.is_empty() { FactKind::Fact.section() } else { h.section.as_str() };
-                d.main.1 = append_to_section(&d.main.1, sec, &line);
-            }
-        }
-        if !h.archived { d.texts.push(h.text.clone()); }
-    }
-    for (w, d) in dests {
-        // A skeleton nothing was added to is not written.
-        let main = if d.main.1 == d.main_start { (d.main.0.clone(), d.main.0.unwrap_or_default()) } else { d.main };
-        let files = std::iter::once((domain_rel(&w), main)).chain(d.pages.into_iter().map(|(k, b, a)| (page_rel(&pages_rel(&w), &k), (b, a))))
-            .chain(std::iter::once((archive_rel(&w), d.archive)));
-        for (rel, (before, after)) in files {
-            if before.as_deref().unwrap_or("") != after { plan.changes.push(FileChange { rel, before, after }); }
-        }
-    }
-}
-
-/// Plans merging domain `src`'s memory into another (normal, non-pool) domain `dst`: lines of the main file join
+/// Plans merging domain `src`'s memory into another (non-pool) domain `dst`: lines of the main file join
 /// `memory/domains/<dst>.md` under the same section (exact duplicates skipped), entity pages move to `dst`'s pages
-/// (appended to a page of the same key), archived lines join `dst`'s archive. Nothing is held back (domain memory
-/// is not injected into other domains). Every `src` file is removed.
+/// (appended to a page of the same key), archived lines join `dst`'s archive. Every `src` file is removed.
 pub fn plan_domain_into_domain(root: &Path, src: &str, dst: &str) -> Result<PoolMergePlan> {
     let mut plan = PoolMergePlan { pool: src.into(), into: Some(dst.into()), ..Default::default() };
     let read = |rel: &str| -> Option<String> { let p = root.join(rel); p.is_file().then(|| util::read_text(&p).ok()).flatten() };
@@ -1114,29 +993,17 @@ pub fn plan_domain_into_domain(root: &Path, src: &str, dst: &str) -> Result<Pool
 impl PoolMergePlan {
     pub fn is_empty(&self) -> bool { self.changes.is_empty() && self.removes.is_empty() }
 
-    /// Lines naming strict workspaces: `(moved into one workspace, archived)`.
-    fn held_counts(&self) -> (usize, usize) { let one = self.held.iter().filter(|h| h.workspace().is_some()).count(); (one, self.held.len() - one) }
-
     /// One-line summary (counts only, no memory text): the server-start log line.
     pub fn summary(&self) -> String {
-        let (one, many) = self.held_counts();
         format!(
-            "主池 `{}` → 通用个人记忆层：迁入 {} 条（跳过重复 {} 条）；新建实体页 {}，合并实体页 {}；含隔离工作区标识的行：转入该工作区 {} 条，含多个工作区标识归档 {} 条；移除旧文件 {} 个",
-            self.pool, self.moved, self.duplicates, self.pages_created.len(), self.pages_merged.len(), one, many, self.removes.len(),
+            "主池 `{}` → 通用个人记忆层：迁入 {} 条（跳过重复 {} 条）；新建实体页 {}，合并实体页 {}；移除旧文件 {} 个",
+            self.pool, self.moved, self.duplicates, self.pages_created.len(), self.pages_merged.len(), self.removes.len(),
         )
     }
 
     pub fn render(&self) -> String {
         if self.is_empty() { return format!("memory-merge-pool: 主池 `{}` 没有待合并的旧记忆文件\n", self.pool); }
         let mut out = format!("memory-merge-pool: {}\n\n", self.summary());
-        for h in &self.held {
-            let id = h.id.as_deref().map(|i| format!("mem:{i}")).unwrap_or_default();
-            match h.workspace() {
-                Some(w) => out.push_str(&format!("  转入「{w}」（含域标识「{}」）：{} {id}\n", h.term, h.rel)),
-                None => out.push_str(&format!("  归档（同时含 {} 的标识）：{} {id}\n", h.domains.join("、"), h.rel)),
-            }
-        }
-        if !self.held.is_empty() { out.push('\n'); }
         for (rel, _) in &self.removes { out.push_str(&format!("移除（备份后）：{rel}\n")); }
         if !self.removes.is_empty() { out.push('\n'); }
         for c in &self.changes { out.push_str(&render_diff(c)); out.push('\n'); }
@@ -1145,13 +1012,12 @@ impl PoolMergePlan {
 }
 
 /// Backs up every touched or removed original to `state/backups/memory-merge-pool-<stamp>/` (same relative paths),
-/// then writes and removes under the memory file locks of `MEMORY.md`, the archives, the legacy files and every
-/// workspace file receiving held lines, aborting before any write when a file changed after planning. Returns the
+/// then writes and removes under the memory file locks of `MEMORY.md`, the archives and the legacy files,
+/// aborting before any write when a file changed after planning. Returns the
 /// backup directory.
 pub fn apply_pool_merge(root: &Path, plan: &PoolMergePlan, stamp: &str) -> Result<PathBuf> {
     let mut rels = vec![MEMORY.to_string(), archive_rel(GLOBAL_ARCHIVE), domain_rel(&plan.pool), archive_rel(&plan.pool)];
     if let Some(into) = &plan.into { rels.extend([domain_rel(into), archive_rel(into)]); }
-    for w in plan.held.iter().filter_map(HeldLine::workspace) { rels.extend([domain_rel(w), archive_rel(w)]); }
     // One lock per file (a second open of the same lock file in this process would wait on itself).
     let mut seen = vec![];
     rels.retain(|r| if seen.contains(r) { false } else { seen.push(r.clone()); true });
@@ -1180,10 +1046,10 @@ mod tests {
 
     fn fixture() -> tempfile::TempDir {
         let root = root_with_domains(json!([
-            {"id": "family", "label": "家庭", "isolation": "strict"},
+            {"id": "family", "label": "家庭"},
             {"id": "personal", "label": "个人", "aliases": ["私聊"], "is_default": true},
-            {"id": "company", "label": "Acme", "aliases": ["acme", "公司"], "isolation": "strict", "work": true},
-            {"id": "studio", "label": "Studio", "aliases": ["side", "副业"], "isolation": "strict", "work": true}
+            {"id": "company", "label": "Acme", "aliases": ["acme", "公司"], "work": true},
+            {"id": "studio", "label": "Studio", "aliases": ["side", "副业"], "work": true}
         ]));
         let r = root.path();
         util::atomic_write(&r.join(MEMORY), "# Long-Term Memory\n\n> 说明\n\n## 基本档案\n- **使用者**：测试主人\n- **公司主线（Acme）**：内网 GitLab\n- **副业创业主线（Studio）**：CNB\n\n## 偏好与习惯\n- 汇报采用精炼清单。\n- 严格遵守 Acme / Studio 的隔离\n- [side] 报价走工单（2026-12-01）\n\n## 关键项目与协作人物备忘\n- **Acme · 看板**：协作同事甲、乙。\n- **家庭 · 纪念日**：12 月 20 日\n".as_bytes()).unwrap();
@@ -1296,7 +1162,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_sessions_read_the_global_layer_but_not_the_pools_legacy_files() {
+    fn sessions_read_the_global_layer_but_not_the_pools_legacy_files() {
         let root = fixture();
         let r = root.path();
         let ids: Vec<String> = ["family", "personal", "company", "studio"].map(String::from).to_vec();
@@ -1343,49 +1209,35 @@ mod tests {
         util::atomic_write(&r.join(page_rel(&pages_rel("personal"), "people/lao-wang")), "# 老王\n\n> 邻居\n\n- **老王**：住城东 `mem:0c000003` `kind:person`\n- 老王在 Studio 兼职 `mem:0c000007` `kind:person`\n".as_bytes()).unwrap();
         util::atomic_write(&r.join(page_rel(GLOBAL_PAGES_DIR, "people/lao-wang")), "# 老王\n\n- **老王**：爱下棋 `mem:0d000001` `kind:person`\n".as_bytes()).unwrap();
         util::atomic_write(&r.join(archive_rel("personal")), "# personal 归档记忆\n- 旧的健身卡 `mem:0c000004` `kind:fact`\n- Studio 旧报价单 `mem:0c000008` `kind:fact`\n".as_bytes()).unwrap();
-        util::atomic_write(&r.join(domain_rel("company")), "# Acme 记忆\n\n## 人物\n\n- 已有同事甲 `mem:0e000001` `kind:person`\n".as_bytes()).unwrap();
+        let company = "# Acme 记忆\n\n## 人物\n\n- 已有同事甲 `mem:0e000001` `kind:person`\n";
+        util::atomic_write(&r.join(domain_rel("company")), company.as_bytes()).unwrap();
         let mem_before = read_rel(r, MEMORY);
         let plan = plan_pool_merge(r, "2026-12-20").unwrap();
         // Dry run: nothing written.
         assert_eq!((read_rel(r, MEMORY), read_rel(r, &domain_rel("personal"))), (mem_before.clone(), legacy.to_string()));
-        assert!(!r.join(domain_rel("studio")).exists() && !r.join(archive_rel("studio")).exists());
-        assert_eq!((plan.moved, plan.duplicates, plan.held.len()), (3, 1, 4), "{}", plan.render());
-        let held: Vec<(Option<&str>, Option<&str>)> = plan.held.iter().map(|h| (h.workspace(), h.id.as_deref())).collect();
-        assert_eq!(held, vec![(Some("company"), Some("0c000002")), (None, Some("0c000006")), (Some("studio"), Some("0c000007")), (Some("studio"), Some("0c000008"))]);
-        assert_eq!(plan.held[1].domains, vec!["company".to_string(), "studio".to_string()]);
-        let text = plan.render();
-        assert!(text.contains("转入「company」") && text.contains("归档（同时含 company、studio 的标识）") && plan.removes.len() == 3, "{text}");
+        assert_eq!((plan.moved, plan.duplicates, plan.removes.len()), (6, 1, 3), "{}", plan.render());
         assert!(!plan.summary().contains("Acme") && !plan.summary().contains("老王"), "the summary carries counts only");
 
         let backup = apply_pool_merge(r, &plan, "test").unwrap();
         let mem = read_rel(r, MEMORY);
-        assert!(mem.contains("## 人物\n\n- [[people/lao-wang]] 老王：邻居 `mem:0c000001`") && mem.contains("- 周末不安排工作 `mem:") && !mem.contains("Acme 的同事") && !mem.contains("合办年会"), "{mem}");
+        assert!(mem.contains("## 人物\n\n- [[people/lao-wang]] 老王：邻居 `mem:0c000001`") && mem.contains("- 周末不安排工作 `mem:") && mem.contains("- Acme 的同事周五聚餐 `mem:0c000002`") && mem.contains("- Acme 和 Studio 合办年会 `mem:0c000006`"), "{mem}");
         assert_eq!(mem.matches("汇报采用精炼清单").count(), 1, "near-duplicates of global lines are skipped");
         let page = read_rel(r, &page_rel(GLOBAL_PAGES_DIR, "people/lao-wang"));
-        assert!(page.contains("爱下棋") && page.contains("住城东") && !page.contains("Studio"), "{page}");
-        // One strict workspace named: the line moves into it, where it was, with its id and metadata.
-        assert!(read_rel(r, &domain_rel("company")).contains("## 人物\n\n- 已有同事甲 `mem:0e000001` `kind:person`\n- Acme 的同事周五聚餐 `mem:0c000002` `kind:fact`"));
-        let studio_page = read_rel(r, &page_rel(&pages_rel("studio"), "people/lao-wang"));
-        assert!(studio_page.starts_with("# 老王\n\n> 邻居\n") && studio_page.contains("- 老王在 Studio 兼职 `mem:0c000007` `kind:person`"), "{studio_page}");
-        assert!(read_rel(r, &domain_rel("studio")).contains("## 人物\n\n- [[people/lao-wang]] 老王：邻居 `mem:"), "a new page gets its index line");
+        assert!(page.contains("爱下棋") && page.contains("住城东") && page.contains("- 老王在 Studio 兼职 `mem:0c000007`"), "{page}");
         let ck = crate::memory::checkup::run(r, chrono::NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(), false).unwrap();
         let issues: Vec<&str> = ck.report.scopes.iter().flat_map(|s| s.issues.iter().map(|i| i.kind.as_str())).collect();
         assert!(!issues.iter().any(|k| [crate::memory::checkup::ORPHAN_PAGE, crate::memory::checkup::BROKEN_LINK, crate::memory::checkup::LEGACY_POOL].contains(k)), "{issues:?}");
-        assert!(read_rel(r, &archive_rel("studio")).contains("- Studio 旧报价单 `mem:0c000008` `kind:fact`"), "an archived line stays archived");
-        // Several named: the global archive, with a note; never injected.
         let garch = read_rel(r, &archive_rel(GLOBAL_ARCHIVE));
-        assert!(garch.contains("## memory\n\n- 旧的健身卡 `mem:0c000004`") && garch.contains("company、studio") && garch.contains("- Acme 和 Studio 合办年会 `mem:0c000006`"), "{garch}");
-        assert!(!load_all(r).iter().any(|f| f.text.contains("合办年会")));
+        assert!(garch.contains("## memory\n\n- 旧的健身卡 `mem:0c000004`") && garch.contains("- Studio 旧报价单 `mem:0c000008`"), "an archived line stays archived: {garch}");
         // Every legacy file is gone (backed up first).
         assert!(!r.join(domain_rel("personal")).exists() && !r.join(archive_rel("personal")).exists() && !r.join(pages_rel("personal")).exists());
         assert_eq!(util::read_text(&backup.join(domain_rel("personal"))).unwrap(), legacy);
-        assert!(backup.join(page_rel(&pages_rel("personal"), "people/lao-wang")).is_file() && backup.join(MEMORY).is_file() && backup.join(domain_rel("company")).is_file());
+        assert!(backup.join(page_rel(&pages_rel("personal"), "people/lao-wang")).is_file() && backup.join(MEMORY).is_file());
         assert!(backup.starts_with(r.join("state/backups")));
-        let facts = load_all(r);
-        assert_eq!(facts.iter().find(|f| f.text.contains("周五聚餐")).map(|f| f.domain.as_str()), Some("company"));
+        assert_eq!(read_rel(r, &domain_rel("company")), company, "no other workspace is written");
         // Idempotent: nothing left to plan.
         let again = plan_pool_merge(r, "2026-12-21").unwrap();
-        assert!(again.is_empty() && again.held.is_empty() && !pool_legacy_exists(r, "personal"), "{}", again.render());
+        assert!(again.is_empty() && !pool_legacy_exists(r, "personal"), "{}", again.render());
     }
 
     #[test]
@@ -1399,25 +1251,16 @@ mod tests {
         for (rel, text) in &legacy { util::atomic_write(&r.join(rel), text.as_bytes()).unwrap(); }
         let backup = apply_pool_merge(r, &plan_pool_merge(r, "2026-12-20").unwrap(), "first").unwrap();
         let once = read_rel(r, &archive_rel(GLOBAL_ARCHIVE));
-        assert!(once.contains("旧的健身卡") && once.contains("旧的会员卡") && once.contains("合办年会"), "{once}");
+        assert!(once.contains("旧的健身卡") && once.contains("旧的会员卡"), "{once}");
         // Interrupted after the writes, before the legacy files were removed: they are back, the rerun skips what is there.
         for (rel, _) in &legacy { util::atomic_write(&r.join(rel), &std::fs::read(backup.join(rel)).unwrap()).unwrap(); }
         let again = plan_pool_merge(r, "2026-12-21").unwrap();
         assert!(!again.changes.iter().any(|c| c.rel == archive_rel(GLOBAL_ARCHIVE)), "{}", again.render());
         apply_pool_merge(r, &again, "second").unwrap();
         let garch = read_rel(r, &archive_rel(GLOBAL_ARCHIVE));
-        for text in ["旧的健身卡", "旧的会员卡", "合办年会", "主池旧记忆迁移"] { assert_eq!(garch.matches(text).count(), 1, "{text}: {garch}"); }
-        assert_eq!(read_rel(r, MEMORY).matches("周末不安排工作").count(), 1);
+        for text in ["旧的健身卡", "旧的会员卡"] { assert_eq!(garch.matches(text).count(), 1, "{text}: {garch}"); }
+        for text in ["周末不安排工作", "合办年会"] { assert_eq!(read_rel(r, MEMORY).matches(text).count(), 1, "{text}"); }
         assert!(!pool_legacy_exists(r, "personal"));
-    }
-
-    #[test]
-    fn merge_pool_fails_closed_when_the_guard_cannot_run() {
-        let root = fixture();
-        let r = root.path();
-        util::atomic_write(&r.join(domain_rel("personal")), b"## x\n- a line\n").unwrap();
-        let e = plan_domain_into_global(r, "personal", "2026-12-20", &|_: &str| Err("boom".into())).unwrap_err();
-        assert_eq!(e, "boom");
     }
 
     #[test]
@@ -1436,5 +1279,13 @@ mod tests {
         assert_eq!(count("memory-review-memory-domains-studio.md-"), 20, "{names:?}");
         assert_eq!(count("memory-review-memory-domains-family.md-"), 1, "another file's backup survives nightly writes elsewhere");
         assert_eq!(backup_name("memory-owner", &page_rel(&pages_rel("studio"), "people/zhang-san")), "memory-owner-memory-domains-studio-people-zhang-san.md");
+    }
+
+    #[test]
+    fn a_pool_called_global_keeps_the_global_archive() {
+        let root = crate::testkit::root_with_domains(serde_json::json!([{"id": "global", "label": "Global", "is_default": true}]));
+        util::atomic_write(&root.path().join(archive_rel(GLOBAL_ARCHIVE)), "## memory\n- 旧事实 `mem:0000aaaa` `kind:fact`\n".as_bytes()).unwrap();
+        let plan = plan_pool_merge(root.path(), "2026-12-29").unwrap();
+        assert!(plan.removes.is_empty() && plan.changes.iter().all(|c| c.rel == MEMORY), "{:?}", plan.removes);
     }
 }

@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy to config/notes.json (gitignored) or configure in Console → Settings → Domains & sources → Obsidian. Each domain binds to its own independent local Obsidian vault directory (no overlap or nesting between domains). Paths must stay outside the Zeno data root.",
+  "_comment": "Copy to config/notes.json (gitignored) or configure in Console → Settings → Domains & sources → Obsidian. Each domain names its local Obsidian vault directory; domains may share one. Paths must stay outside the Zeno data root.",
   "version": 1,
   "domains": {
     "work": {

@@ -10,7 +10,6 @@
       "aliases": ["globex", "公司"],
       "color": "#2563eb",
       "inbox_dir": "inbox/company",
-      "isolation": "strict",
       "work": true,
       "is_default": false,
       "description": "Fixture work domain."
@@ -23,7 +22,6 @@
       "aliases": ["side", "副业"],
       "color": "#059669",
       "inbox_dir": "inbox/side",
-      "isolation": "strict",
       "work": true,
       "is_default": false,
       "description": "Fixture side-project domain."
@@ -36,7 +34,6 @@
       "aliases": ["私聊"],
       "color": "#d97706",
       "inbox_dir": "inbox/personal",
-      "isolation": "normal",
       "work": false,
       "is_default": true,
       "description": "Fixture default domain."

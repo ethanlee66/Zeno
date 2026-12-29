@@ -34,7 +34,7 @@ mod tests {
 
     impl Env {
         fn new() -> Self {
-            let root = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "personal", "label": "Personal", "is_default": true}]));
+            let root = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "personal", "label": "Personal", "is_default": true}]));
             let r = root.path();
             let (log, n) = (r.join("prompts.log"), r.join("n"));
             let script = format!("#!/bin/sh\nprintf '%s\\n' \"ARGS $*\" > '{0}'\ncat >> '{0}'\nprintf x >> '{1}'\n\

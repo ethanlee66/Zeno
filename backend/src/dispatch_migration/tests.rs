@@ -41,7 +41,7 @@ fn spawn(run: &str) -> Option<SpawnRef> { Some(SpawnRef { chat_session: "s_mig00
 const TODO: &str = "# Work\n\n## 🟡 进行中\n- [ ] `[P1]` **交付报告** #周报 `status:awaiting_confirmation`\n  - 说明里提到 `status:awaiting_confirmation` 的写法\n- [ ] 第二件 `due:2026-12-30` `status: Awaiting_Confirmation` `id:fixed-one`\n- [ ] 普通待办\n\n## ✅ 已完成\n- [x] 作废 `status:rejected`\n";
 
 fn env() -> Env {
-    let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
+    let tmp = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]));
     Env { root: fs::canonicalize(tmp.path()).unwrap(), _tmp: tmp }
 }
 /// A root as an earlier version left it: `(env, pending card, running spawn, its finished sibling, running card)`.

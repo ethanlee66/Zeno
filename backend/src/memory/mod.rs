@@ -18,13 +18,13 @@ pub use facts::{Entity, EvidenceRef, Fact, FactKind, MemoryOp, Origin, Scope, ne
 pub use checkup::{ArchiveDraft, CheckupReport};
 pub use files::{global_decisions_text, global_memory_text, index_files, read_domain_raw, scoped_read_paths, soul_text, starter_files, target_rel};
 /// Building blocks of `domain_merge` (a workspace merged into another space).
-pub use files::{domain_has_memory, pool_legacy_exists, Guard, HeldLine, PoolMergePlan, apply_pool_merge, domain_memory_rels, plan_domain_into_domain, plan_domain_into_global};
-pub use policy::{check_duplicate, check_focus, is_pool, pool_domain, pool_id, proposal_target, resolve_scope, write_target};
+pub use files::{domain_has_memory, pool_legacy_exists, PoolMergePlan, apply_pool_merge, domain_memory_rels, plan_domain_into_domain, plan_domain_into_global};
+pub use policy::{check_duplicate, is_pool, pool_domain, pool_id, proposal_target, resolve_scope, write_target};
 pub use config::{MemoryConfig, load as load_config};
 pub(crate) use retrieve::{TriageMemory, triage_memory};
-pub use retrieve::{ChatMemory, Scenario, get_for_mcp, inject_chat, inject_draft, inject_patrol, inject_session, inject_triage, pinned_profile, prompt_fragments, relevant, session_agreements, tokens};
+pub use retrieve::{ChatMemory, Scenario, get_for_mcp, inject_chat, inject_draft, inject_patrol, inject_session, inject_triage, pinned_profile, prompt_fragments, query_tokens, relevant, session_agreements, tokens};
 
-use crate::{domain_guard, todos::Todos, util::{Result, s}};
+use crate::{todos::Todos, util::{Result, s}};
 use facts::Meta;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -144,7 +144,7 @@ pub struct OwnerEdit {
 
 /// `id`: the line written / moved (for `Split`, the entity page key).
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct EditOutcome { pub id: String, pub warnings: Vec<String> }
+pub struct EditOutcome { pub id: String }
 
 fn parse_kind(raw: Option<&str>) -> Result<Option<FactKind>> {
     match raw.map(str::trim).filter(|k| !k.is_empty()) {
@@ -159,32 +159,6 @@ fn parse_until(raw: &str) -> Result<Option<String>> {
         u if facts::parse_day(u).is_some() => Ok(Some(u.into())),
         _ => Err("until 必须为 YYYY-MM-DD".into()),
     }
-}
-
-/// Domain-guard hits on owner text become warnings: the owner may write anything, but should know. A guard that
-/// cannot run (e.g. a malformed `config/domain_guard.json`) refuses the edit (fail closed).
-fn guard_warnings(root: &Path, scope: &str, text: &str) -> Result<Vec<String>> {
-    let hits = domain_guard::check(root, scope, &[text])?;
-    let reg = Todos::new(root).registry().ok();
-    Ok(hits.iter().map(|h| {
-        let label = reg.as_ref().and_then(|r| r.domains.iter().find(|d| d.id == h.domain)).map_or(h.domain.as_str(), |d| d.label.as_str());
-        format!("内容含「{label}」域的标识「{}」，已按主人直改写入；请确认没有串域", h.term)
-    }).collect())
-}
-
-/// A line restored into a global file must pass the global guard like any other global write (e.g. a line the pool
-/// merge archived because it names several strict workspaces). `scoped`: it lands in the main `MEMORY.md` /
-/// `DECISIONS.md`, whose readers re-scope a line to the workspace its `[tag]` or bold lead names (`policy::attribute`),
-/// so it is checked as that workspace's; on a global entity page or in the persona it is read by every session and
-/// checked as global. A hit or a guard that cannot run refuses.
-fn guard_restore(root: &Path, line: &review::LineRef, scoped: bool) -> Result<()> {
-    let tag = line.tag.as_deref().map(|t| t.trim().trim_start_matches('[').trim_end_matches(']').to_lowercase());
-    let attributed = scoped.then(|| policy::attribute(&policy::domain_names(root), tag.as_deref(), &line.text)).flatten();
-    let target = attributed.unwrap_or_else(|| "global".into());
-    let hits = domain_guard::check(root, &target, &[&line.text])?;
-    if hits.is_empty() { return Ok(()); }
-    domain_guard::log_refusal(root, "memory_restore", &target, &hits);
-    Err(crate::i18n::t(root, "err.memory_restore_guard", &[("hits", &domain_guard::describe_hits(root, &hits))]))
 }
 
 /// Owner direct edit (W2): no proposal and no origin matrix (the owner is the source, `by:owner`); the file and its
@@ -215,7 +189,7 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> std::result::Result<EditOutcome
     let max = load_config(root).budgets.fact_max_chars;
     let section = e.section.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let need_id = || e.id.as_deref().map(str::trim).filter(|i| !i.is_empty()).map(str::to_lowercase).ok_or_else(|| OwnerEditError::Invalid("id 不能为空".into()));
-    let (today, mut warnings) = (today(), vec![]);
+    let today = today();
     let mut out_id = String::new();
     let missing = |id: &str| format!("条目 mem:{id} 不存在");
     let mut not_found = false;
@@ -225,7 +199,6 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> std::result::Result<EditOutcome
             let kind = parse_kind(e.kind.as_deref())?.unwrap_or(FactKind::Fact);
             let until = parse_until(e.until.as_deref().unwrap_or(""))?;
             check_duplicate(root, &scope, &text)?;
-            warnings = guard_warnings(root, scope_name(&scope), &text)?;
             files::edit_bundle(root, &t, "memory-owner", |b, _| {
                 b.with_ids();
                 out_id = files::unique_id(&text, &b.ids());
@@ -240,7 +213,6 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> std::result::Result<EditOutcome
             let text = e.text.as_deref().map(|x| review::clean_text(x, max)).transpose()?;
             let kind = parse_kind(e.kind.as_deref())?;
             let until = e.until.as_deref().map(parse_until).transpose()?;
-            if let Some(x) = &text { warnings = guard_warnings(root, scope_name(&scope), x)?; }
             files::edit_bundle(root, &t, "memory-owner", |b, _| {
                 b.with_ids();
                 let Some((di, line)) = review::find_in(b, &id) else { not_found = true; return Err(missing(&id)); };
@@ -274,7 +246,6 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> std::result::Result<EditOutcome
                 let Some(mut line) = review::find_line(arch, &id) else { not_found = true; return Err(format!("归档中没有条目 mem:{id}")); };
                 // Lines archived from an entity page go back to that page while it exists, else to the domain file.
                 let page = line.meta.page.take().and_then(|k| b.page(&k));
-                if scope == Scope::Global { guard_restore(root, &line, page.is_none() && target != "soul")?; }
                 match page {
                     Some(pi) => { let d = &mut b.docs[pi]; d.text = format!("{}\n{}\n", d.text.trim_end(), review::render("", &line.tagged(&line.text), &line.meta)); }
                     None => {
@@ -293,7 +264,6 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> std::result::Result<EditOutcome
             let title = review::clean_text(e.title.as_deref().unwrap_or(""), max)?;
             let summary = e.text.as_deref().map(|x| x.trim()).filter(|x| !x.is_empty()).map(|x| review::clean_text(x, max)).transpose()?.unwrap_or_default();
             let ids: Vec<String> = e.ids.iter().map(|i| i.trim().trim_start_matches("mem:").to_lowercase()).filter(|i| !i.is_empty()).collect();
-            warnings = guard_warnings(root, scope_name(&scope), &format!("{title} {summary}"))?;
             files::edit_bundle(root, &t, "memory-owner", |b, _| {
                 b.with_ids();
                 if let Some(id) = ids.iter().find(|id| review::find_in(b, id).is_none()) { not_found = true; return Err(missing(id)); }
@@ -304,7 +274,7 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> std::result::Result<EditOutcome
             }).map_err(|err| if not_found { OwnerEditError::NotFound(err) } else { OwnerEditError::Invalid(err) })?;
         }
     }
-    Ok(EditOutcome { id: out_id, warnings })
+    Ok(EditOutcome { id: out_id })
 }
 
 /// `GET /api/memory/facts?domain=<id|global>&include_archived=1`.
@@ -338,7 +308,7 @@ pub fn edit_api(root: &Path, body: &Value) -> Result<Reply> {
     if action == EditAction::Split && edit.ids.is_empty() { return Ok(reply_err(400, "ids 不能为空")); }
     if !matches!(action, EditAction::Append | EditAction::Split) && edit.id.as_deref().is_none_or(|i| i.trim().is_empty()) { return Ok(reply_err(400, "id 不能为空")); }
     Ok(match owner_edit(root, &edit) {
-        Ok(out) => (200, json!({"ok": true, "id": out.id, "warnings": out.warnings})),
+        Ok(out) => (200, json!({"ok": true, "id": out.id})),
         Err(OwnerEditError::NotFound(e)) => reply_err(404, e),
         Err(OwnerEditError::Invalid(e)) => reply_err(400, e),
     })
@@ -364,9 +334,8 @@ pub fn config_save_api(root: &Path, body: &Value) -> Result<Reply> {
     })
 }
 
-/// `zeno-runtime memory-merge-pool`: merges the default pool's legacy domain memory into the global layer (lines naming
-/// strict workspaces go to that workspace or the archive, see `files::plan_domain_into_global`) and removes the
-/// legacy files. Returns the rendered plan (dry-run by default); writes only when `apply`, after backing up every
+/// `zeno-runtime memory-merge-pool`: merges the default pool's legacy domain memory into the global layer
+/// (`files::plan_domain_into_global`) and removes the legacy files. Returns the rendered plan (dry-run by default); writes only when `apply`, after backing up every
 /// touched file. `zeno-server` runs the same merge at start ([`merge_pool_at_start`]).
 pub fn merge_pool(root: &Path, apply: bool) -> Result<String> {
     let now = chrono::Local::now();
@@ -422,7 +391,7 @@ mod tests {
     #[test]
     fn rewriting_a_global_line_keeps_its_workspace_tag() {
         use review::{Outcome, ReviewOp};
-        let root = crate::testkit::root_with_domains(json!([{"id": "personal", "label": "个人", "is_default": true}, {"id": "lab", "label": "Lab", "isolation": "strict"}]));
+        let root = crate::testkit::root_with_domains(json!([{"id": "personal", "label": "个人", "is_default": true}, {"id": "lab", "label": "Lab"}]));
         let r = root.path();
         let id = "0d000001";
         util::atomic_write(&r.join("memory/MEMORY.md"), format!("# Zeno 长期记忆\n\n## 人物\n\n- [lab] **张三**：负责实验 `mem:{id}` `kind:person` `by:owner` `seen:2026-12-01`\n").as_bytes()).unwrap();
@@ -448,12 +417,11 @@ mod tests {
 
     #[test]
     fn owner_edit_append_replace_archive_restore_with_backups() {
-        let root = domain_guard::tests::guard_root();
+        let root = crate::domain_pick::tests::marker_root();
         let r = root.path();
         util::atomic_write(&r.join("memory/domains/work.md"), "# Acme 记忆\n\n## 人物\n\n- 手写的一行\n".as_bytes()).unwrap();
         let file = || read_domain_raw(r, "work");
         let out = owner_edit(r, &OwnerEdit { kind: Some("person".into()), until: Some("2099-01-31".into()), ..edit("work", "", EditAction::Append, None, Some("张三  负责前端")) }).unwrap();
-        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
         assert!(file().contains(&format!("- 张三 负责前端 `mem:{}` `kind:person` `by:owner` `seen:{}` `until:2099-01-31`", out.id, today())), "{}", file());
         assert!(file().contains(&format!("- 手写的一行 `mem:{}`", facts::mem_id("手写的一行"))), "id-less lines gain ids on write");
         assert_eq!(backups(r), 1, "the first write backs up the original");
@@ -478,17 +446,14 @@ mod tests {
     }
 
     #[test]
-    fn owner_global_edits_warn_on_domain_markers_and_archive_by_file() {
-        let root = domain_guard::tests::guard_root();
+    fn owner_global_edits_archive_by_file() {
+        let root = crate::domain_pick::tests::marker_root();
         let r = root.path();
-        let out = owner_edit(r, &edit("global", "memory", EditAction::Append, None, Some("Acme 发版放在周三晚上"))).unwrap();
-        assert!(out.warnings.len() == 1 && out.warnings[0].contains("Acme"), "{:?}", out.warnings);
+        owner_edit(r, &edit("global", "memory", EditAction::Append, None, Some("Acme 发版放在周三晚上"))).unwrap();
         assert!(util::read_text(&r.join("memory/MEMORY.md")).unwrap().contains("Acme 发版放在周三晚上 `mem:"));
         let soul = owner_edit(r, &OwnerEdit { section: Some("红线".into()), ..edit("global", "soul", EditAction::Append, None, Some("绝不外发凭据")) }).unwrap();
-        assert!(soul.warnings.is_empty());
-        let soul = (soul, soul_text(r).unwrap());
-        assert!(soul.1.contains("## 红线\n\n- 绝不外发凭据\n") && !soul.1.contains("mem:"), "{}", soul.1);
-        let soul = soul.0;
+        let text = soul_text(r).unwrap();
+        assert!(text.contains("## 红线\n\n- 绝不外发凭据\n") && !text.contains("mem:"), "{text}");
         owner_edit(r, &edit("global", "soul", EditAction::Archive, Some(&soul.id), None)).unwrap();
         let arch = util::read_text(&r.join("memory/archive/global.md")).unwrap();
         assert!(arch.contains("## soul\n\n- 绝不外发凭据 `mem:"), "{arch}");
@@ -501,46 +466,8 @@ mod tests {
     }
 
     #[test]
-    fn restoring_into_global_memory_runs_the_domain_guard() {
-        let root = domain_guard::tests::guard_root();
-        let r = root.path();
-        // The pool merge archives a line naming two strict workspaces in the global archive.
-        util::atomic_write(&r.join(domain_memory_rels("personal")[0].as_str()), "## 事实\n\n- Acme 和 Sidekick 合办年会 `mem:0f000001`\n- 周末不安排工作 `mem:0f000002`\n".as_bytes()).unwrap();
-        let plan = files::plan_pool_merge(r, "2026-12-21").unwrap();
-        files::apply_pool_merge(r, &plan, "test").unwrap();
-        let (mem, garch) = (|| util::read_text(&r.join(target_rel(r, "memory", "global").unwrap())).unwrap(), || util::read_text(&r.join("memory/archive/global.md")).unwrap_or_default());
-        assert!(garch().contains("合办年会 `mem:0f000001`") && !mem().contains("合办年会"), "{}", garch());
-        let err = owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000001"), None)).unwrap_err();
-        assert!(err.message().contains("Acme") && err.message().contains("Sidekick"), "{err:?}");
-        assert!(garch().contains("合办年会 `mem:0f000001`") && !mem().contains("合办年会"), "nothing moved");
-        assert_eq!(edit_api(r, &json!({"scope": "global", "action": "restore", "id": "0f000001"})).unwrap().0, 400);
-        // A clean archived line restores; a guard that cannot run refuses.
-        owner_edit(r, &edit("global", "memory", EditAction::Archive, Some("0f000002"), None)).unwrap();
-        std::fs::write(r.join(domain_guard::CONFIG_FILE), "{").unwrap();
-        assert!(owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000002"), None)).unwrap_err().message().contains(domain_guard::CONFIG_FILE));
-        std::fs::remove_file(r.join(domain_guard::CONFIG_FILE)).unwrap();
-        owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000002"), None)).unwrap();
-        assert!(mem().contains("周末不安排工作 `mem:0f000002`"));
-        // A bold lead scopes a line to its workspace only in the main MEMORY.md: restored onto a global entity page or
-        // into the persona it would be read by every session, so it is checked as global there.
-        util::atomic_write(&r.join("memory/people/lao-zhang.md"), "# 老张\n\n- 邻居 `mem:0f000009` `kind:person`\n".as_bytes()).unwrap();
-        let arch = format!("{}\n## memory\n\n- **Acme** 的老张周五值班 `mem:0f000003` `kind:person` `page:people/lao-zhang`\n\n## soul\n\n- **Acme** 内部口径先报结论 `mem:0f000004` `kind:pref`\n", garch().trim_end());
-        util::atomic_write(&r.join("memory/archive/global.md"), arch.as_bytes()).unwrap();
-        assert!(owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000003"), None)).unwrap_err().message().contains("Acme"));
-        assert!(owner_edit(r, &edit("global", "soul", EditAction::Restore, Some("0f000004"), None)).unwrap_err().message().contains("Acme"));
-        assert!(!util::read_text(&r.join("memory/people/lao-zhang.md")).unwrap().contains("值班"));
-        // In the main file the same bold lead scopes the line to `work`, as reads do: checked as work's, so restored.
-        owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000004"), None)).unwrap();
-        assert!(mem().contains("**Acme** 内部口径先报结论"));
-        // Restoring into a workspace's own memory is not a global write: unaffected.
-        let out = owner_edit(r, &edit("work", "", EditAction::Append, None, Some("Sidekick 的人来 Acme 开会"))).unwrap();
-        owner_edit(r, &edit("work", "", EditAction::Archive, Some(&out.id), None)).unwrap();
-        owner_edit(r, &edit("work", "", EditAction::Restore, Some(&out.id), None)).unwrap();
-    }
-
-    #[test]
     fn api_handlers_validate_scope_action_and_id() {
-        let root = domain_guard::tests::guard_root();
+        let root = crate::domain_pick::tests::marker_root();
         let r = root.path();
         assert_eq!(facts_api(r, "", false).unwrap().0, 400);
         assert_eq!(facts_api(r, "mars", false).unwrap().0, 400);
@@ -553,19 +480,15 @@ mod tests {
         assert_eq!(post(json!({"scope": "work", "action": "archive", "id": "0badbad0"})).0, 404);
         assert_eq!(post(json!({"scope": "work", "action": "append", "text": "x", "until": "明天"})).0, 400);
         let (code, out) = post(json!({"scope": "work", "action": "append", "text": "李四负责后端", "kind": "person"}));
-        assert_eq!((code, out["warnings"].as_array().map(Vec::len)), (200, Some(0)));
+        assert_eq!(code, 200, "{out}");
         let (_, listed) = facts_api(r, "work", false).unwrap();
         assert_eq!((listed["facts"][0]["id"].as_str(), listed["facts"][0]["kind"].as_str(), listed["facts"][0]["by"].as_str()), (out["id"].as_str(), Some("person"), Some("owner")));
         assert_eq!(checkup_api(r).unwrap().1["report"], Value::Null);
-        // A malformed guard config refuses the owner's edit (fail closed) instead of dropping the warnings.
-        std::fs::write(r.join(domain_guard::CONFIG_FILE), "{").unwrap();
-        let (code, out) = post(json!({"scope": "work", "action": "append", "text": "王五负责测试", "kind": "person"}));
-        assert!(code == 400 && out["error"].as_str().is_some_and(|e| e.contains(domain_guard::CONFIG_FILE)), "{out}");
     }
 
     #[test]
     fn owner_split_restore_to_page_and_facts_payload() {
-        let root = domain_guard::tests::guard_root();
+        let root = crate::domain_pick::tests::marker_root();
         let r = root.path();
         util::atomic_write(&r.join("memory/domains/work.md"), "# Acme 记忆\n\n## 人物\n\n- **张三**：负责前端\n- **张三**：周三值班\n- 李四负责后端\n\n## 偏好与规则\n\n- 汇报先给结论 `kind:pref`\n".as_bytes()).unwrap();
         let post = |b: Value| edit_api(r, &b).unwrap();

@@ -156,7 +156,7 @@
   },
   {
     "name": "save_note",
-    "description": "把长文档或草稿写入指定域的 Obsidian Vault：mode=create 直接在域收件箱新建不覆盖的 Markdown 文件并返回 obsidian:// 链接；mode=append 或 replace 修改已有笔记时生成带 diff 的待审批提案，批准后才备份写入。内容必须严格属于目标域。",
+    "description": "把长文档或草稿写入指定域的 Obsidian Vault：mode=create 直接在域收件箱新建不覆盖的 Markdown 文件并返回 obsidian:// 链接；mode=append 或 replace 修改已有笔记时生成带 diff 的待审批提案，批准后才备份写入。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -278,7 +278,7 @@
   },
   {
     "name": "configure_domains",
-    "description": "在「全部」视角下新增、更新或删除隔离域（config/domains.json），并可同时设置微信分流规则（哪些会话归哪个工作区，未命中的会话留在默认工作区）。未建域时一切默认归入内置的 personal 主池，仅在主人明确需要隔离（如主业 / 副业）时才新建域。",
+    "description": "新增、更新或删除域（config/domains.json），并可同时设置微信分流规则（哪些会话归哪个工作区，未命中的会话留在默认工作区）。未建域时一切默认归入内置的 personal 主池，仅在主人想把事情分开归类（如主业 / 副业）时才新建域。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -292,7 +292,7 @@
         },
         "domains": {
           "type": "array",
-          "description": "要创建或更新的域数组，每项含 id（小写英文标识，如 work / personal / side）、label（显示名），可选 color、isolation（strict/normal，新建域默认 strict，默认域默认 normal）、work（布尔）、is_default（布尔）、aliases、description、reply_style（写给别人的草稿要照做的要求，300 字以内）",
+          "description": "要创建或更新的域数组，每项含 id（小写英文标识，如 work / personal / side）、label（显示名），可选 color、work（布尔）、is_default（布尔）、aliases、description、reply_style（写给别人的草稿要照做的要求，300 字以内）",
           "items": {
             "type": "object"
           }

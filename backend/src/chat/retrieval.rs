@@ -65,26 +65,15 @@ pub(super) fn search_other_domains(root: &Path, reg: &Domains, wechat: &[Value],
     scored.into_iter().take(limit).map(|(_, v)| v).collect()
 }
 
-const RETRIEVAL_STOPWORDS: &[&str] = &[
-    "今天", "明天", "昨天", "什么", "有什", "怎么", "一下", "这个", "那个", "我们", "你们", "他们",
-    "帮我", "给我", "请问", "是否", "如何", "为什", "哪些", "有哪", "哪个", "有没", "没有", "现在",
-    "可以", "需要", "一些", "情况", "相关", "问题", "处理", "总结", "当前", "最近", "近期", "然后",
-    "还有", "是不", "不是", "一个", "进行", "看看", "告诉", "列出", "梳理", "帮忙", "最新", "这些",
-    "the", "and", "for", "what", "how", "with", "about",
-    "你好", "您好", "好吗", "好呀", "好啊", "在吗", "在不", "谢谢", "谢你", "多谢", "感谢", "好的",
-    "收到", "哈喽", "早安", "晚安", "辛苦", "再见", "hello", "hi", "hey", "thanks", "thank", "you", "ok", "okay",
-];
-
 pub(super) fn retrieval_keywords(message: &str) -> Vec<String> {
-    crate::memory::tokens(message).into_iter()
-        .filter(|k| k.chars().count() >= 2 && !RETRIEVAL_STOPWORDS.contains(&k.as_str()))
-        .take(24).collect()
+    crate::memory::query_tokens(message).into_iter().filter(|k| k.chars().count() >= 2).take(24).collect()
 }
 
 #[cfg(test)]
-pub(super) fn retrieval_block(root: &Path, domain: &str, user_msg: &str) -> String { retrieval_block_capped(root, domain, user_msg, RETRIEVAL_MAX_CHARS) }
+pub(super) fn retrieval_block(root: &Path, domain: &str, user_msg: &str) -> String { retrieval_block_capped(root, domain, user_msg, RETRIEVAL_MAX_CHARS, false) }
 
-pub(super) fn retrieval_block_capped(root: &Path, domain: &str, user_msg: &str, max_chars: usize) -> String {
+/// `own_only`: a conversation started from outside gets nothing of other workspaces.
+pub(super) fn retrieval_block_capped(root: &Path, domain: &str, user_msg: &str, max_chars: usize, own_only: bool) -> String {
     let (max_chars, keywords) = (max_chars.min(RETRIEVAL_MAX_CHARS), retrieval_keywords(user_msg));
     let Ok(reg) = Todos::new(root).registry() else { return String::new() };
     if keywords.is_empty() { return String::new(); }
@@ -93,7 +82,7 @@ pub(super) fn retrieval_block_capped(root: &Path, domain: &str, user_msg: &str, 
     let (min_score, wechat) = (if keywords.len() >= 3 { 2 } else { 1 }, load_recent_wechat(root));
     let mut hits = if domain == "all" { vec![] } else { search_domain_messages(root, &reg, &wechat, domain, &keywords, min_score, RETRIEVAL_MAX_SNIPPETS) };
     let room = RETRIEVAL_MAX_SNIPPETS.saturating_sub(hits.len());
-    if room > 0 { hits.extend(search_other_domains(root, &reg, &wechat, domain, &keywords, min_score, room)); }
+    if room > 0 && !own_only { hits.extend(search_other_domains(root, &reg, &wechat, domain, &keywords, min_score, room)); }
     let (mut lines, mut used) = (vec![], 0);
     for h in hits {
         let dom_id = s(&h["domain"]);

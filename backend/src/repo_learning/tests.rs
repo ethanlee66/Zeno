@@ -7,7 +7,7 @@ const ME: &str = "me@example.invalid";
 
 fn root() -> TempDir {
     root_with_domains(json!([
-        {"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "isolation": "strict"},
+        {"id": "work", "label": "Work"}, {"id": "side", "label": "Side"},
         {"id": "personal", "label": "Personal", "is_default": true},
     ]))
 }

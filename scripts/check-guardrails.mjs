@@ -16,11 +16,10 @@ const BACKEND_MAX_LINES = 1200;
 // Ratchet ceilings for legacy large non-test Rust files (> 1200 lines).
 // Counts may only decrease, never increase. Lower the ceiling in the same PR when shrinking a file.
 const BACKEND_FILE_LINE_RATCHET = {
-  "backend/src/brain/providers.rs": 2243,
-  "backend/src/config_api.rs": 2218,
-  "backend/src/domain_merge.rs": 1710,
-  "backend/src/memory/files.rs": 1441,
-  "backend/src/runners/managed_cli.rs": 1217,
+  "backend/src/brain/providers.rs": 2239,
+  "backend/src/config_api.rs": 2148,
+  "backend/src/domain_merge.rs": 1626,
+  "backend/src/memory/files.rs": 1291,
 };
 
 // Bottom layer of backend/src: top-level modules every other one may use. They may only use each other.
@@ -30,7 +29,7 @@ const BACKEND_FOUNDATION = new Set([
 ]);
 
 // Size of the largest group of top-level backend modules that all depend on each other. May only decrease.
-const BACKEND_CYCLE_RATCHET = 62;
+const BACKEND_CYCLE_RATCHET = 61;
 
 // The project's former name may appear only at explicit compatibility sites (docs/MIGRATING.md): in whole files that
 // exist to accept or migrate it …

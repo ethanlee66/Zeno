@@ -31,7 +31,7 @@ export interface DemoTodoRow {
 export interface DemoTraceStep {
   id: string;
   targetId?: string;
-  kind: "read" | "branch" | "edit" | "test" | "guard" | "note";
+  kind: "read" | "branch" | "edit" | "test" | "note";
   label: string;
   duration?: string;
   status: "running" | "done";
@@ -389,11 +389,11 @@ export function deriveDemoSnapshot(ms: number, locale: Locale): DemoSnapshot {
 
   const obsTrace: DemoTraceStep[] = [
     {
-      id: "guard",
-      kind: "guard",
+      id: "scope",
+      kind: "read",
       label: isEn
-        ? "zeno_mcp single-domain lock verified: [Side]"
-        : "zeno_mcp 单域硬隔离校验通过：锁定工作域 [副业]",
+        ? "Looking in the todo's domain first: [Side]"
+        : "先查待办所属的工作域 [副业]",
       status: "done",
     },
     {

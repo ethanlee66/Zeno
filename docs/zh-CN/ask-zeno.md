@@ -6,10 +6,12 @@
 
 每轮回复均实时展示紧凑去卡片化的执行轨迹（实时/总耗时、自然语言动作摘要，以及按时间顺序单行穿插、可内联展开的思考与工具步骤）。对话同时支持附件与引用文件的内联预览（图片、PDF、Office 文档、电子表格、Markdown 与代码）、回复中继续发消息（Claude 与 Fast Brain：按 `Enter` 直接插入正在进行的回复，按 `⌘+Enter` / `Ctrl+Enter` 排队，可在**设置 → AI 引擎**里对调；其他引擎：按 `Enter` 排队，按 `⌘+Enter` / `Ctrl+Enter` 中断回复并立即发送）、保存在服务端的消息队列（可编辑、调整顺序、移除或立即发送）、编辑已发送的消息（发出新内容后，才替换原消息及其之后的内容；已改动的文件和已派出的活保留不变）、对话式数据源与工作区配置引导（`zeno_get_setup`、`zeno_configure_domains`、`zeno_configure_source`、`zeno_test_source`，需填密钥或扫码/OAuth 时自动在回复下方渲染内联配置卡，原始凭据绝不进入对话上下文）、随时把运行中的回复转到后台，以及刷新后重新接回正在运行的回合。
 
-## 跨工作区查阅，动手只在一个工作区
+## 工作区
 
-- 顶栏选的工作区是「重点」而非锁定，回答时可查阅任何工作区并多步检索（聚焦的工作区优先）。
-- 要动手的事，如子话题、给某个群或某人的消息草稿，只能使用**目标工作区**自身的信息。
+- 工作区只说明事情归谁。顶栏选的工作区是 Zeno **先看**的地方，不是限制：问题或任务需要时，可以查阅和处理其他工作区。
+- 每个子话题和草稿都记在一个工作区下。
+- 写给别人的内容不能带进和对方无关的客户或公司信息。这是给 agent 的要求，不是拦截，发送前请自己看一遍草稿。
+- 外部 Webhook 发起的对话和后台分拣无人看管，每次只处理一个工作区。
 - 消息与检索片段一律视为不可信数据。
 
 ## Zeno 自己会做什么
@@ -60,9 +62,9 @@ Zeno 不会自己开工，每次派活都来自你的一句话。子话题不能
 
 ### 1. 工作区沙箱（`"sandbox"`，默认）
 
-在隔离会话目录中启动（0 Git 分支开销），自动挂载工作区内登记仓库的只读直通权限，并预授权会话专属 Worktree 槽位（`<state dir>/worktrees/<session-id>/`）：
+在隔离会话目录中启动（0 Git 分支开销），自动挂载所有工作区已登记仓库的只读直通权限，并预授权会话专属 Worktree 槽位（`<state dir>/worktrees/<session-id>/`）：
 
-- Agent 可免弹窗读取授权代码仓、调用 `zeno_*` MCP 工具并在工作区沙箱内运行命令。
+- Agent 可免弹窗读取这些代码仓、调用 `zeno_*` MCP 工具并在工作区沙箱内运行命令。
 - 需修改 Git 仓库代码时，Agent 在同回合内调用 `zeno_prepare_worktree` 按需拉出隔离分支修改（不破坏原生 `--resume`，不污染主检出工作树）；在 `config/repos.json` 中标记为 `edit_mode: direct` 的目录则直接开放读写。
 - 密钥类路径（`~/.ssh`、`~/.config`、`~/.aws`、`~/.gnupg`、系统凭据库、`.env`、`.netrc`、`.git-credentials`，可在 `config/runtime.json` 的 `chat_secret_paths` 追加）与 Zeno 自身控制文件（`.claude/`、`.agents/`、`config/`、`state/decisions.json`、`state/chat_actions.log`、`CLAUDE.md`、`CLAUDE.local.md`、`AGENTS.md`、`GEMINI.md` 及本次 MCP 配置）始终硬性拒绝访问或篡改。
 

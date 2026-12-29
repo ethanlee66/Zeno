@@ -56,7 +56,7 @@ impl Drop for Server {
 }
 fn root() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
-    util::write_json(&root.path().join("config/domains.json"), &json!({"domains": [{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "personal", "label": "Personal", "is_default": true}]})).unwrap();
+    util::write_json(&root.path().join("config/domains.json"), &json!({"domains": [{"id": "work", "label": "Work"}, {"id": "personal", "label": "Personal", "is_default": true}]})).unwrap();
     // The server lists models at start: never through a real CLI.
     let missing = json!({"binary": root.path().join("missing/cli")});
     util::write_json(&root.path().join("config/runtime.json"), &json!({"task_runner": {"runners": {"codex": missing, "agy": missing}}})).unwrap();
@@ -217,7 +217,7 @@ fn phase1_artifacts_and_schedules() {
 }
 
 #[test]
-fn phase1_chat_ask_sync_sse_and_domain_lock() {
+fn phase1_chat_ask_sync_sse_and_workspace() {
     let root = root();
     seed_claude_stub(root.path(), "#!/bin/sh\n/usr/bin/head -n 1 >/dev/null\nprintf '{\"is_error\":false,\"result\":\"OK from stub\"}\\n'\n", 30);
     let s = Server::start(root.path());
@@ -231,7 +231,9 @@ fn phase1_chat_ask_sync_sse_and_domain_lock() {
     let fj = first.json::<Value>().unwrap();
     let sid = fj["session_id"].as_str().unwrap().to_string();
     assert!(fj["ok"] == true && !sid.is_empty());
-    assert_eq!(s.post("/api/chat/ask", &json!({"domain": "personal", "message": "cross", "session_id": sid, "stream": false})).status(), 400);
+    // The topic belongs to a workspace, whatever later requests say.
+    assert_eq!(s.post("/api/chat/ask", &json!({"domain": "personal", "message": "more", "session_id": sid, "stream": false})).status(), 200);
+    assert_eq!(s.get_json(&format!("/api/chat/session?id={sid}"))["session"]["domain"], "work");
     let sse = s.post("/api/chat/ask", &json!({"domain": "work", "message": "stream hi", "stream": true}));
     assert_eq!(sse.status(), 200);
     assert!(sse.headers()["content-type"].to_str().unwrap().contains("text/event-stream"));

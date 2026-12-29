@@ -24,6 +24,7 @@ pub(super) fn clip(text: &str, max: usize, marker: &str) -> String {
 
 pub(super) fn one_line(text: &str, max: usize) -> String { clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), max, "…") }
 
+/// `more_hint`: how to see the lines left out; empty when the reader has no tool for it.
 pub(super) fn cap_lines(loc: Locale, lines: Vec<String>, max_lines: usize, max_chars: usize, more_hint: &str) -> String {
     if lines.is_empty() { return prompts::text(loc, "chat.none").into(); }
     let (total, mut kept, mut used) = (lines.len(), vec![], 0);
@@ -33,7 +34,10 @@ pub(super) fn cap_lines(loc: Locale, lines: Vec<String>, max_lines: usize, max_c
         used += len;
         kept.push(line);
     }
-    if kept.len() < total { kept.push(prompts::tr(loc, "chat.more", &[("n", &(total - kept.len()).to_string()), ("hint", more_hint)])); }
+    if kept.len() < total {
+        let key = if more_hint.is_empty() { "chat.more.plain" } else { "chat.more" };
+        kept.push(prompts::tr(loc, key, &[("n", &(total - kept.len()).to_string()), ("hint", more_hint)]));
+    }
     kept.join("\n")
 }
 

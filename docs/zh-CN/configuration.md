@@ -14,7 +14,7 @@
 backend/target/release/zeno-runtime init-root --root ~/ZenoData [--locale en|zh-CN]
 ```
 
-`init-root` 可重复执行：创建 `config/ state/ inbox/wechat/queue/ todos/ memory/`，仅在缺失时写入起步文件（`CLAUDE.local.md`、`todos/README.md`、记忆模板），并写入托管的 agent 手册。它**不会**生成 `config/domains.json`，也不需要：缺少该文件时 Zeno 以内置的单一默认空间 `personal`（isolation `normal`）运行。只有在「设置 → 数据源」或对话中修改该空间、或新增第二个（隔离）工作区时才会写入该文件。可选文件可从检出目录里的模板起步：
+`init-root` 可重复执行：创建 `config/ state/ inbox/wechat/queue/ todos/ memory/`，仅在缺失时写入起步文件（`CLAUDE.local.md`、`todos/README.md`、记忆模板），并写入托管的 agent 手册。它**不会**生成 `config/domains.json`，也不需要：缺少该文件时 Zeno 以内置的单一默认空间 `personal` 运行。只有在「设置 → 数据源」或对话中修改该空间、或新增第二个工作区时才会写入该文件。可选文件可从检出目录里的模板起步：
 
 ```bash
 cp config/sources.example.json  ~/ZenoData/config/sources.json    # 模板里的采集器全部 enabled=false
@@ -34,10 +34,12 @@ cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # �
 
 ## 域（`config/domains.json`）
 
+域（控制台里叫「工作区」）只表示归属：每条待办、消息、仓库与记忆都记在一个域下。问 Zeno 与待办会话先看所属的域，需要时可以查阅和处理其他域；后台分拣和外部 Webhook 发起的对话每次只处理一个域。
+
 每个域一个对象，恰好一个 `is_default: true`（未匹配任何规则的消息归入它）。
 
 - `id` 是待办文件名（`todos/<id>.md`）且参与每条待办的稳定 ID：**一旦投入使用就不要改名**；旧写法、简称一律加到 `aliases`，所有入口（API、MCP、域标签、微信分流规则）都会解析别名。
-- `isolation: "strict"` 的域之间严禁串用内容；`work: true` 的域按工作消息分拣。
+- `work: true` 的域按工作消息分拣。
 - `calendar: true`：绑定该域的 AI 运行可只读查询系统日历（`zeno_calendar_events`，macOS）；没有任何域设置时，只有默认域可读。
 - `inbox_dir` 是该域的快照目录（`inbox/<名称>`，不能是 `inbox/wechat`）；`short_label` 用于控制台；`brief_tag`（沿用历史字段名）是该域在 agent 域地图里的标签（`[<brief_tag> · P0-P3]`）。
 - `reply_style`（可选，最多 300 字，可换行）：对该域回复草稿的要求，例如「对领导正式一点」。不填就按你平时发消息的语气写。控制台入口：工作区设置弹窗里的「回复要求」。
@@ -50,18 +52,17 @@ cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # �
 或下文合并会迁移的任一存储（`repos.json`、笔记、记忆、`events.json`、任务卡等按工作区存放的状态……）仍指向它，删除就会被拒绝，
 并列出这些引用、提示改用合并。
 
-不再需要单独隔离的工作区（例如早年的 `family` 域）可以并入默认空间，或用 `--into` 并入另一个 `normal` 空间：
+不再需要的工作区（例如早年的 `family` 域）可以并入默认空间，或用 `--into` 并入任何其他工作区。默认空间本身不能合并出去，要先把别的工作区设为默认。
 
 ```bash
-zeno-domains merge --from family                # 预演：会移动什么、哪些内容会变得可见、注意事项
+zeno-domains merge --from family                # 预演：会移动什么、注意事项
 zeno-domains merge --from family --apply        # 先备份，再合并
 ```
 
 它的待办按分区追加到目标待办文件，**ID 保持不变**（未完成的自动加 `#<名称>` 标签；可用 `--tag <标签>` 或
-`--no-tag`）；记忆并入通用个人记忆（只提到一个其他隔离工作区的行转入该工作区的记忆，提到多个的行移到记忆归档）；数据源连接、快照与同步游标、
+`--no-tag`）；记忆并入目标工作区的记忆（目标为默认空间时即通用个人记忆）；数据源连接、快照与同步游标、
 微信分流规则、`events.json` / `repos.json` / 笔记 / 角色 / 技能中的引用，以及按域存放的状态（任务卡、草稿、附件、交付物、对话）
-随之迁移；它的所有旧写法（ID、名称、别名、收件目录名）都变成目标空间的别名，历史记录照常解析。合并 `strict` 工作区还需加
-`--allow-strict`：预演会列出合并后对默认空间可见的内容。该工作区仍有进行中的工作（同步、对话、会话、排队项）时会拒绝；
+随之迁移；它的所有旧写法（ID、名称、别名、收件目录名）都变成目标空间的别名，历史记录照常解析。该工作区仍有进行中的工作（同步、对话、会话、排队项）时会拒绝；
 无法自动解决的冲突（第二个飞书 / 企业微信连接、两边都配了 Obsidian Vault、两边有同名邮箱账号或同 ID 待办）同样拒绝。
 所有改动前的文件先复制到 `state/backups/domain-merge-<id>-<时间>/`；中途中断（或因数据在合并期间发生变化而停止）时重新运行同一命令即可续完，也可以用 `zeno-domains merge --from <id> --abandon` 放弃这次合并（不会撤销已完成的部分；需要时先从备份的 `files/` 还原）。飞书连接的
 实时事件随连接一起迁移。命令行合并前请先退出 Zeno（或停止其后台服务）；在控制台合并后请重启后台服务。细节见 `docs/design/phase4-merge-api.md`。
@@ -128,7 +129,7 @@ Linux（无钥匙串）使用配置的 `env_var`。
 
 ## 本地仓库（`config/repos.json`）
 
-每个工作区使用的代码仓库与文件夹。只有你或 Zeno 指明仓库时，任务才会用到它；任务里的文字不会自动绑定仓库。登记在 `strict` 工作区的仓库（及其内部任何路径）只属于该工作区。
+每个工作区使用的代码仓库与文件夹。只有你或 Zeno 指明仓库时，任务才会用到它；任务里的文字不会自动绑定仓库。同一个仓库可以登记在多个工作区，任何工作区的会话都可以使用它。
 
 ```json
 {
@@ -142,7 +143,7 @@ Linux（无钥匙串）使用配置的 `env_var`。
 - `path` 为绝对路径或以 `~/` 开头，目录可以暂时不存在。`workspace` 为域 id 或别名（省略 = 默认域；不存在的会报错）。`name` 默认取目录名；`keywords`、`cnb_repo`、`edit_mode`（默认 `worktree`，或 `direct`）可省略。`keywords` 帮 Zeno 区分各个仓库，写项目名、别名这类专有的词，不要写常用词。
 - `about` 用一句话说明仓库的用途，Zeno 靠它判断该用哪个仓库。夜间记忆整理会自动写上，并登记你做过事的仓库（通过 Zeno 做过，或与已登记仓库同目录、同远程归属且近 30 天有你自己的提交）。你改过或清空的说明、移除的仓库都不会再被改回来，记录在 `state/repo_learning.json`。`config/memory.json` 的 `dreaming.mode` 不是 `propose` 时不做这件事。
 - `verify` 是该仓库的编码闭环策略（见 [coding-loop.md](../coding-loop.md)）。其中含有会在本机执行的命令，因此只能直接编辑文件：控制台只显示是否已配置，每次保存都原样保留，并拒绝修改。
-- 文件无法读取时一律报错，不会当作「没有仓库」（否则隔离工作区的仓库归属会丢失）；此时控制台显示错误，并拒绝保存仓库列表。
+- 文件无法读取时一律报错，不会当作「没有仓库」；此时控制台显示错误，并拒绝保存仓库列表。
 - 旧的 `config/projects.yaml` 不再被读取，`zeno-server` 启动时会一次性转换。见 [MIGRATING.md](../MIGRATING.md)。
 
 ## 微信队列与分流规则（`inbox/wechat/buckets.json`）
@@ -182,8 +183,8 @@ Linux（无钥匙串）使用配置的 `env_var`。
 保存时带版本号检测冲突、写前自动备份到 `state/backups/`、原子写入。
 
 - **数据源**（有多个工作区时名为**数据源与工作区**）：「全部」标签加每个工作区一个标签，集中显示该工作区的数据源、微信分流、Obsidian 库与本地仓库；所有改动进同一份草稿，一次保存（一个请求原子写入 `config/domains.json`、`config/sources.json`、`config/repos.json`、`inbox/wechat/buckets.json` 与微信隐私策略）。
-  - 顶部「共享数据源 · 微信」卡片：微信开关；隐私策略；测试工具（输入会话名 / 正文看归属与跨域重叠，最近会话列表可一键「归到某域」「加入黑名单」）；采集插件。
-  - 每个工作区：名称 / 颜色 / 别名 / 标签 / 隔离级别 / 默认域、飞书 / GitLab / GitHub / CNB / 邮件采集器，以及属于该域的微信分流规则。
+  - 顶部「共享数据源 · 微信」卡片：微信开关；隐私策略；测试工具（输入会话名 / 正文看归属与重叠的规则，最近会话列表可一键「归到某域」「加入黑名单」）；采集插件。
+  - 每个工作区：名称 / 颜色 / 别名 / 标签 / 默认域、飞书 / GitLab / GitHub / CNB / 邮件采集器，以及属于该域的微信分流规则。
   - 保存前会列出归属将改变的会话。域 `id` 与收件目录建好后只读；仍有待办、采集器或近期消息的域不能删；被引用的别名不能删；切换默认域需二次确认。
 - **AI 引擎**：运行模式（本地 CLI / 通用 Webhook / 暂停）、自动探测本机 CLI（Claude Code / Codex / Antigravity / OpenCode 等）、模型、推理深度、权限模式、合并窗口与超时，一键只读连通测试与近期调度日志。
 - **运行状态**：后台任务、新消息分拣、兜底预检、日志；桌面端里还有开机自启、托盘等设置。

@@ -236,7 +236,7 @@ mod tests {
     use std::fs;
 
     fn env() -> (tempfile::TempDir, std::path::PathBuf) {
-        let tmp = crate::testkit::root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
+        let tmp = crate::testkit::root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]));
         let r = fs::canonicalize(tmp.path()).unwrap();
         (tmp, r)
     }

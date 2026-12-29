@@ -8,7 +8,7 @@
 use crate::{
     http::{Http, error, error_code},
     brain::{self, oneshot::{self, Engine, Need}, providers},
-    config::{Domains, Isolation, Pattern},
+    config::{Domains, Pattern},
     config_api,
     i18n::Locale,
     memory::{self, FactKind, Scope},
@@ -253,8 +253,7 @@ fn build_workspace_block(reg: &Domains) -> String {
         let aliases = if d.aliases.is_empty() { String::new() } else { format!(" | aliases={}", d.aliases.join(",")) };
         let desc = util::clean(&d.description);
         let desc_part = if desc.is_empty() { String::new() } else { format!(" | desc={}", util::clip(&desc, 140)) };
-        let iso = match d.isolation { Isolation::Strict => "strict", Isolation::Normal => "normal" };
-        format!("- id={} | label={} | default={} | isolation={iso}{}{}", d.id, d.label, d.is_default, aliases, desc_part)
+        format!("- id={} | label={} | default={}{}{}", d.id, d.label, d.is_default, aliases, desc_part)
     }).collect::<Vec<_>>().join("\n")
 }
 
@@ -516,8 +515,8 @@ mod tests {
 
     fn multi_root() -> tempfile::TempDir {
         let dir = root_with_domains(json!([
-            {"id": "work", "label": "Work", "short_label": "Work", "brief_tag": "Work", "inbox_dir": "inbox/work", "isolation": "strict", "work": true, "description": "Day job at Lumenfield"},
-            {"id": "side", "label": "Side", "short_label": "Side", "brief_tag": "Side", "inbox_dir": "inbox/side", "isolation": "strict", "work": true, "description": "Pebbleboard startup"},
+            {"id": "work", "label": "Work", "short_label": "Work", "brief_tag": "Work", "inbox_dir": "inbox/work", "work": true, "description": "Day job at Lumenfield"},
+            {"id": "side", "label": "Side", "short_label": "Side", "brief_tag": "Side", "inbox_dir": "inbox/side", "work": true, "description": "Pebbleboard startup"},
             {"id": "personal", "label": "Personal", "short_label": "Personal", "brief_tag": "Personal", "inbox_dir": "inbox/personal", "is_default": true, "description": "Personal chats"}
         ]));
         let r = dir.path();

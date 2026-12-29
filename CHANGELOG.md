@@ -11,10 +11,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- **Shorter prompts for external runners**: when T3 Code or another plugin answers in Ask Zeno, it no longer gets pages of instructions for Zeno tools it does not have, followed by a note that they do not apply. It gets one short set of rules and the place of the repository list instead of its text. Follow-ups carry only your message and what was found for it, not the rules again.
+- **Ask Zeno looks up messages by topic words only**: words like "these days", "directly" or "we" no longer pull unrelated chat messages and memories into a question, with every engine.
+- **Files from any topic go along with the work**: Zeno can pass the attachments of any Ask Zeno topic to the work it hands out; before, only those of a topic in the same single workspace.
 - **The theme color and your Zeno are one choice**: the separate accent color in **Settings → General → Appearance** is gone. The background color of your Zeno is now the theme color of the whole console, so any color from the RGB palette works. Buttons, selections, the menu bar panel and the phone app follow it; pale colors are darkened where white text or thin lines need it, and dark ones are lightened in dark mode. An accent you had picked moves into the logo; if the logo already had a color of its own, that color now applies.
 
 ### Removed
 
+- **Workspaces are no longer isolated from each other**: a workspace now only says what a to-do, message, repository or memory belongs to; the choice between strict and normal isolation is gone. Ask Zeno and to-do sessions look in the owning workspace first and may read and work in the others, a conversation is no longer tied to a workspace because it touched its repository, and drafts and memories are no longer blocked by keywords. A repository may be listed in several workspaces, their Obsidian folders may overlap, and any workspace can be merged into any other. As before, every external write needs your confirmation, and background triage and conversations started by a webhook handle one workspace at a time. Zeno converts your settings at the next start and keeps a backup: `isolation` leaves `config/domains.json`, `config/domain_guard.json` is deleted, and a default workspace that was strict joins its memory with the global memory ([details](docs/MIGRATING.md#workspaces-are-no-longer-isolated-from-each-other)).
+- **BREAKING: merge options for strict workspaces**: `zeno-domains merge` has no `--allow-strict` any more, and `POST /api/config/merge` no longer knows `allow_strict`, `strict`, `visibility` and `confirm_required`.
 - **Workspace auto for background triage**: the choice between **Safe triage** and **Workspace auto** in **Settings → AI engine** is gone. It only let triage edit files, which triage never needs, and the name read as if Zeno would do your to-dos by itself. Claude Code, Codex and Antigravity now always triage with reading and Zeno's own tools only. Zeno removes `permission_mode` from `config/brain.json` at the next start and keeps a backup. Ask Zeno permissions stay as they are.
 
 ### Fixed

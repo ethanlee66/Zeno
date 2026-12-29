@@ -1,7 +1,7 @@
 //! Safe Obsidian vault filesystem operations: frontmatter parsing/generation, directory traversal,
 //! symlink-safe reads, non-overwriting inbox writes, unified diffs and backup-protected approved edits.
 use super::config::{self, ALWAYS_EXCLUDED, DomainNotesConfig, MEMORY_VIEW_DIR};
-use crate::{domain_guard, todos::Todos, util::{self, Lock, Result}};
+use crate::{util::{self, Lock, Result}};
 use chrono::{DateTime, Local};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
@@ -56,8 +56,7 @@ pub struct SaveNoteRequest {
     pub source_kind: String,
     pub todo_id: Option<String>,
     pub source_ids: Vec<String>,
-    /// `owner` (console UI) vs `ai` (MCP / chat tool). AI writes are hard-blocked by `domain_guard`
-    /// and restricted to `inbox_subdir` when `allow_ai_write` is true.
+    /// `owner` (console UI) vs `ai` (MCP / chat tool). AI writes are restricted to `inbox_subdir` when `allow_ai_write` is true.
     pub actor: String,
 }
 
@@ -69,8 +68,6 @@ pub struct SaveNoteResult {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub obsidian_uri: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -458,21 +455,9 @@ fn build_note_markdown(req: &SaveNoteRequest, domain: &str, title: &str, body: &
     format!("{}\n\n# {title}\n\n{trimmed_body}\n", fm.join("\n"))
 }
 
-/// Domain-guard hits on owner text become warnings; a guard that cannot run refuses the save (fail closed).
-fn guard_warnings(root: &Path, domain: &str, texts: &[&str]) -> Result<Vec<String>> {
-    let hits = domain_guard::check(root, domain, texts)?;
-    let reg = Todos::new(root).registry().ok();
-    Ok(hits.iter().map(|h| {
-        let label = reg.as_ref()
-            .and_then(|r| r.domains.iter().find(|d| d.id == h.domain))
-            .map_or(h.domain.as_str(), |d| d.label.as_str());
-        format!("内容含「{label}」域的标识「{}」，已按主人保存写入；请确认没有串域", h.term)
-    }).collect())
-}
-
 /// Saves a **new** Markdown note into the domain's vault. Never overwrites an existing file
-/// (appends `-2`, `-3`, ... on collision). AI calls are hard-gated by `allow_ai_write`,
-/// `inbox_subdir` confinement, and `domain_guard::enforce`.
+/// (appends `-2`, `-3`, ... on collision). AI calls are hard-gated by `allow_ai_write`
+/// and `inbox_subdir` confinement.
 pub fn save_new_note(root: &Path, req: SaveNoteRequest) -> Result<SaveNoteResult> {
     let Some((dom, cfg)) = config::for_domain(root, &req.domain)? else {
         return Err(format!("域「{}」未启用 Obsidian 笔记，请先在「设置 → 数据源 → Obsidian 笔记库」中配置 Vault 目录", req.domain));
@@ -485,13 +470,6 @@ pub fn save_new_note(root: &Path, req: SaveNoteRequest) -> Result<SaveNoteResult
     if title.is_empty() { return Err("笔记标题不能为空".into()); }
     let body = util::redact_secret_patterns(&req.content);
     if body.trim().is_empty() { return Err("笔记正文不能为空".into()); }
-
-    let warnings = if is_ai {
-        domain_guard::enforce(root, "notes_save", &dom, &[&title, &body])?;
-        vec![]
-    } else {
-        guard_warnings(root, &dom, &[&title, &body])?
-    };
 
     let inbox = cfg.clean_inbox_subdir();
     let target_dir_rel = match req.subdir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -535,7 +513,6 @@ pub fn save_new_note(root: &Path, req: SaveNoteRequest) -> Result<SaveNoteResult
         path: rel_path,
         abs_path: file_abs.to_string_lossy().into_owned(),
         title,
-        warnings,
     })
 }
 
@@ -610,7 +587,6 @@ pub fn prepare_edit_payload(root: &Path, domain: &str, rel_path: &str, mode: &st
     };
     let clean_content = util::redact_secret_patterns(content);
     if clean_content.trim().is_empty() { return Err("修改内容不能为空".into()); }
-    domain_guard::enforce(root, "notes_edit_propose", &dom, &[&clean_content])?;
 
     let canon_root = require_existing_vault_root(&cfg, &dom)?;
     let rel = validate_rel_path(rel_path, false)?;
@@ -659,7 +635,6 @@ pub fn apply_approved_edit(root: &Path, domain: &str, payload: &Value) -> std::r
         return Err(NoteEditError::Other(format!("域「{domain}」未启用 Obsidian 笔记")));
     };
     let clean_content = util::redact_secret_patterns(&edit.content);
-    domain_guard::enforce(root, "notes_edit_apply", &dom, &[&clean_content])?;
     let canon_root = require_existing_vault_root(&cfg, &dom)?;
     let rel = validate_rel_path(&edit.path, false)?;
 
@@ -714,7 +689,6 @@ pub fn export_task_delivery(
     }
 
     let mut extra_saved = vec![];
-    let mut warnings = vec![];
     let mut main_tags = tags.clone();
     if main_tags.is_empty() { main_tags.push("zeno/delivery".into()); }
 
@@ -742,7 +716,6 @@ pub fn export_task_delivery(
                 })?;
                 let wikilink = res.path.strip_suffix(".md").unwrap_or(&res.path);
                 links.push(format!("- [[{wikilink}]] (`{}`)", f.name));
-                warnings.extend(res.warnings);
                 extra_saved.push(json!({"path": res.path, "obsidian_uri": res.obsidian_uri}));
             }
         }
@@ -762,7 +735,6 @@ pub fn export_task_delivery(
         source_ids,
         actor: "owner".into(),
     })?;
-    warnings.extend(saved.warnings);
 
     Ok(json!({
         "ok": true,
@@ -772,6 +744,5 @@ pub fn export_task_delivery(
         "title": saved.title,
         "obsidian_uri": saved.obsidian_uri,
         "extra_saved": extra_saved,
-        "warnings": warnings,
     }))
 }

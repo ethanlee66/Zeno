@@ -376,9 +376,9 @@ pub struct SessionMeta {
     pub webhook: bool,
 }
 
-/// `None` when the session is neither stored nor has an in-flight turn. A store that cannot be read says nothing about
-/// where the session came from: it counts as webhook-driven then, and without an in-flight turn its domain is `?`,
-/// which matches no workspace.
+/// `None` when the session is neither stored nor has an in-flight turn, unless its id says a webhook started it. A
+/// store that cannot be read says nothing about where the session came from: it counts as webhook-driven then, and
+/// without an in-flight turn its domain is `?`, which matches no workspace.
 pub fn chat_session_meta(root: &Path, session: &str) -> Option<SessionMeta> {
     if !util::valid_store_id(session) { return None; }
     let reg = registry(root)?;
@@ -389,7 +389,7 @@ pub fn chat_session_meta(root: &Path, session: &str) -> Option<SessionMeta> {
         Err(e) => { logged::<()>(root, Err(e)); (Some("?".into()), true) }
     };
     let webhook = session.starts_with("hook-") || relayed || pending.as_ref().is_some_and(|p| p["channel"] == HOOK_CHANNEL);
-    let raw = pending.map(|p| util::s(&p["domain"])).or(stored)?;
+    let raw = pending.map(|p| util::s(&p["domain"])).or(stored).or_else(|| session.starts_with("hook-").then(|| "?".into()))?;
     Some(SessionMeta { domain: chat_domain(&reg, &raw), webhook })
 }
 
@@ -403,20 +403,6 @@ pub fn begin_chat_turn(root: &Path, session: &str, domain: &str, channel: &str, 
     let path = root.join(PENDING_DIR).join(format!("{session}.json"));
     util::write_json(&path, &json!({"domain": domain, "channel": channel, "content": content, "at": util::iso_now()}))?;
     Ok(PendingTurn(path))
-}
-
-/// Narrows the in-flight turn of an `all` session to `domain` (workspace auto-binding, design lightweight-workspaces
-/// §3.3 出口二), so later tool calls of the same turn see the bound focus. No-op without an in-flight turn or when the
-/// turn is already focused. Returns whether the marker changed.
-pub fn bind_pending_turn_domain(root: &Path, session: &str, domain: &str) -> Result<bool> {
-    if !util::valid_store_id(session) { return Ok(false); }
-    let path = root.join(PENDING_DIR).join(format!("{session}.json"));
-    let mut doc = util::read_json(&path);
-    let Some(obj) = doc.as_object_mut().filter(|o| !o.is_empty()) else { return Ok(false) };
-    if !matches!(util::s(&obj["domain"]).trim(), "" | "all") { return Ok(false); }
-    obj.insert("domain".into(), json!(domain));
-    util::write_json(&path, &doc)?;
-    Ok(true)
 }
 
 fn jsonl_files(dir: &Path, prefix: &str, since: Option<NaiveDate>) -> Vec<PathBuf> {
@@ -609,7 +595,7 @@ pub(crate) mod tests {
 
     pub(crate) fn fixture() -> tempfile::TempDir {
         let root = root_with_domains(json!([
-            {"id": "work", "label": "Work", "inbox_dir": "inbox/work", "isolation": "strict"},
+            {"id": "work", "label": "Work", "inbox_dir": "inbox/work"},
             {"id": "personal", "label": "Personal", "aliases": ["me"], "inbox_dir": "inbox/personal", "is_default": true}
         ]));
         let r = root.path();

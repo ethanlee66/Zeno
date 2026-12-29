@@ -19,7 +19,7 @@
 - [ ] New UI strings go through `web/src/i18n` with both zh-CN and en
 - [ ] No real personal data, tokens or deployment-specific config in any commit (`node scripts/check-leaks.mjs`; only `*.example.*` templates)
 - [ ] Collectors stay read-only; any new external write goes through the approval gate
-- [ ] Domain isolation preserved (tools take a single explicit domain)
+- [ ] New data is recorded under the workspace it belongs to; unattended runs still handle one workspace at a time
 - [ ] Docs and `CHANGELOG.md` (*Unreleased*) updated for user-visible changes
 
 ## Notes for reviewers

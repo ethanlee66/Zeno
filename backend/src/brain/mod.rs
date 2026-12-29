@@ -661,7 +661,7 @@ mod tests {
 
         assert!(dispatch(root.path(), &json!({}), "personal", "prescreen_guard", &json!({"candidate_count": 2}), Some("evt-1"), false));
         let prompt = util::read_text(&capture).unwrap();
-        assert!(prompt.contains("本次触发仅针对域 `personal`") && prompt.contains("严禁读取或修改其它严控域的数据"));
+        assert!(prompt.contains("本次触发仅针对域 `personal`"));
         assert_eq!((recent_runs(root.path(), 10).len(), running_status(root.path())["running"].as_bool()), (1, Some(false)));
         let run = &recent_runs(root.path(), 1)[0];
         assert_eq!((&run["usage"]["output_tokens"], &run["usage"]["cache_read_tokens"]), (&json!(22), &json!(33)));
@@ -699,7 +699,7 @@ mod tests {
     #[test]
     fn failed_local_cli_dispatch_records_fast_brain_fallback_usage() {
         use crate::brain::fast::test_support::{canned_server, sse};
-        let root = root_with_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
+        let root = root_with_domains(json!([{"id":"work","label":"Work"},{"id":"personal","label":"Personal","is_default":true}]));
         let fake = write_exec_script(root.path(), "failing-cli.sh", "#!/bin/sh\ncat >/dev/null\necho boom >&2\nexit 1\n");
         let (base, srv) = canned_server(vec![(200, sse(&[
             json!({"model": "fb-1", "choices": [{"delta": {"content": "降级要点"}}]}),
@@ -724,7 +724,7 @@ mod tests {
     #[test]
     fn fast_brain_stands_in_with_a_real_triage_and_keeps_messages_open_when_it_fails() {
         use crate::brain::fast::test_support::{canned_server, sse};
-        let root = root_with_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
+        let root = root_with_domains(json!([{"id":"work","label":"Work"},{"id":"personal","label":"Personal","is_default":true}]));
         let r = root.path();
         let fake = write_exec_script(r, "failing-cli.sh", "#!/bin/sh\ncat >/dev/null\necho boom >&2\nexit 1\n");
         util::atomic_write(&r.join("memory/domains/work.md"), "- 发版前必须走评审 `kind:rule`\n".as_bytes()).unwrap();
@@ -763,7 +763,7 @@ mod tests {
     fn triage_ledger_commits_only_ok_triage_runs_per_id_domain() {
         use crate::triage_ledger as tl;
         use std::collections::HashSet;
-        let tmp = root_with_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
+        let tmp = root_with_domains(json!([{"id":"work","label":"Work"},{"id":"personal","label":"Personal","is_default":true}]));
         let (root, at) = (tmp.path(), util::iso_now());
         let r = root.display();
         let fake = write_exec_script(root, "fake-cli.sh", &format!(
@@ -878,7 +878,7 @@ mod tests {
         assert!(tok.len() >= 32 && file["run_token"] == tok.as_str() && file["domain"] == "all", "all-domain patrols are bound to `all`");
 
         let cfg = BrainConfig { provider: "agy".into(), binary: fake.to_string_lossy().into(), chat_permission_mode: ChatPermissionMode::FullAccess, ..Default::default() };
-        providers::execute_chat(r, &cfg, "hi", &Default::default(), "s_chat1", "all", &Default::default(), &Default::default()).unwrap();
+        providers::execute_chat(r, &cfg, "hi", &Default::default(), "s_chat1", &Default::default(), &Default::default()).unwrap();
         assert_eq!(util::read_text(&env_out).unwrap(), "", "agy chat never carries a run token, so a concurrent patrol binding cannot bind it");
     }
 

@@ -16,7 +16,7 @@ const memory = {
     dreamMode: { off: "Off", shadow: "Shadow (audit only)", propose: "Propose" },
     dreamDrop: {
       invalid_op: "Malformed", no_evidence: "No evidence", foreign_src: "Evidence from another workspace", fake_excerpt: "Excerpt not verbatim", origin_matrix: "Source can't produce this kind",
-      unknown_id: "Line not found", stale_id: "Line changed", domain_guard: "Workspace isolation", duplicate: "Duplicate", low_confidence: "Low confidence",
+      unknown_id: "Line not found", stale_id: "Line changed", duplicate: "Duplicate", low_confidence: "Low confidence",
       over_cap: "Over nightly cap", rejected_before: "Rejected before", invalid: "Failed validation",
     } as Record<string, string>,
     dreamReason: {
@@ -53,7 +53,6 @@ const memory = {
     metaBy: (s: string) => `Source: ${s}`,
     loadFailed: "Failed to load memory",
     historyFailed: "History search failed",
-    withWarnings: (done: string, warnings: string[]) => `${done}; note: ${warnings.join("; ")}`,
     writeFailed: "Failed to write memory",
     updated: "Memory updated",
     restoreTitle: "Restore this memory?",
@@ -74,7 +73,7 @@ const memory = {
     historyTip: "Full-text search across months of WeChat, Feishu, Slack, archived to-dos and past memory",
     history: "Full history",
     showArchived: "Show archived",
-    helpTip: "Your edits apply right away, with a backup made first, and archived lines can be restored anytime. Every workspace uses global memory, so keep secrets of isolated workspaces out of it.",
+    helpTip: "Your edits apply right away, with a backup made first, and archived lines can be restored anytime.",
     collapse: "Collapse",
     new: "New",
     budget: (chars: number, max: number, over: boolean) => `${chars} / ${max} chars${over ? " (over budget — consider splitting into entity pages)" : ""}`,
@@ -82,7 +81,6 @@ const memory = {
     domainPlaceholder: (mod: string) => `Add a fact for this workspace (≤200 chars, ${mod}Enter to save)…`,
     until: "Expires",
     clearUntil: "Clear expiry",
-    globalWarn: "Visible everywhere; keep isolated-workspace secrets out",
     splitPicked: (n: number) => `${n} selected: after splitting to an entity page, workspace memory keeps a single index line and these lines are retrieved only when relevant.`,
     entityName: "Entity name (page title)",
     entityTitleAria: "Entity page title",

@@ -65,11 +65,11 @@ impl Env {
 
 fn topic(title: &str) -> Value { json!({"new": {"title": title, "acceptance": CHECKS}, "message": format!("{title}：调研并给出推荐")}) }
 
-/// `work` (strict) and `side` (default); git repos `svc` (work), `sidesvc` (side), `dup` (both) and the unregistered
+/// `work` and `side` (default); git repos `svc` (work), `sidesvc` (side), `dup` (both) and the unregistered
 /// `loose`. An external runner that takes dispatched work: `start` and `send` leave a file each and the session runs
 /// until `status/<session>` says otherwise; `start` fails while `refuse` exists, `send` while `refuse-send` does.
 fn env() -> Env {
-    let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
+    let tmp = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]));
     let r = fs::canonicalize(tmp.path()).unwrap();
     for d in ["starts", "sends", "status", "repos/svc/.git", "repos/sidesvc/.git", "repos/dup/.git", "repos/loose/.git"] { fs::create_dir_all(r.join(d)).unwrap(); }
     let repo = |ws: &str, name: &str| json!({"workspace": ws, "name": name, "path": r.join("repos").join(name).to_string_lossy()});
@@ -158,20 +158,20 @@ fn the_workspace_follows_the_repository_then_the_model_then_the_texts_and_confli
     assert_eq!(domain(new("svc", "", "整理说明")), "work", "the repository's owner");
     assert_eq!(domain(new("", "work", "整理说明")), "work", "the model's choice");
     assert_eq!(domain(new("dup", "", "整理说明")), "side", "shared by both: the default one of its owners");
-    // Contradictions are listed for the choice panel.
-    let out = e.send("s_disp03", new("svc", "side", "整理说明"));
-    let ids: Vec<String> = out["candidates"].as_array().unwrap().iter().map(|c| s(&c["domain"])).collect();
-    assert!(out["state"] == "refused" && ids == ["side", "work"] && out["candidates"][1]["label"] == "Work", "{out}");
-    // A strict workspace's marks never leave it.
-    util::write_json(&r.join("config/domain_guard.json"), &json!({"extra_terms": {"work": ["蓝鲸项目"]}})).unwrap();
-    let out = e.send("s_disp03", new("sidesvc", "", "照蓝鲸项目的写法整理"));
-    assert!(out["state"] == "refused" && out.get("candidates").is_none(), "{out}");
-    // A focused chat stays in its workspace.
-    let (g, _) = e.turn_of("s_disp03", "side", None);
-    let tid = e.todo("work", "修复登录");
-    for item in [new("svc", "", "整理说明"), json!({"todo_id": tid, "message": "继续"})] {
-        assert_eq!(super::dispatch(r, &g.nonce, &[item]).unwrap()[0].result["state"], "refused");
+    assert_eq!(domain(new("svc", "side", "整理说明")), "side", "work for one workspace may be done in another's repository");
+    // A conversation about a workspace: that one unless the repository or the model says otherwise, and any to-do.
+    let about = |ws: &str, item: Value| { let (g, _) = e.turn_of("s_disp03", ws, None); super::dispatch(r, &g.nonce, &[item]).unwrap().remove(0).result };
+    for (ws, repo, want) in [("work", "", "work"), ("work", "sidesvc", "side"), ("side", "svc", "work"), ("work", "dup", "work"), ("side", "dup", "side")] {
+        let out = about(ws, new(repo, "", "整理说明"));
+        assert_eq!((s(&out["state"]), s(&out["domain"])), ("waiting".into(), want.to_string()), "{ws} {repo}: {out}");
     }
+    let tid = e.todo("work", "修复登录");
+    assert_eq!(about("side", json!({"todo_id": tid, "message": "继续"}))["domain"], "work");
+    // Shared by two workspaces and nothing says which: listed for the choice panel.
+    util::write_json(&r.join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "work", "label": "Work"}, {"id": "side", "label": "Side"}, {"id": "home", "label": "Home", "is_default": true}]})).unwrap();
+    let out = e.send("s_disp03", new("dup", "", "整理说明"));
+    let ids: Vec<String> = out["candidates"].as_array().unwrap().iter().map(|c| s(&c["domain"])).collect();
+    assert!(out["state"] == "refused" && ids == ["work", "side"] && out["candidates"][0]["label"] == "Work", "{out}");
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -553,16 +553,13 @@ fn a_plan_is_only_approved_by_the_button_and_earlier_changes_are_not_blamed_on_i
 }
 
 #[test]
-fn a_reply_moved_to_the_background_goes_to_its_to_do_and_leaves_other_workspaces_marks_behind() {
+fn a_reply_moved_to_the_background_goes_to_its_to_do() {
     let e = env(); let r = e.r();
-    util::write_json(&r.join("config/domain_guard.json"), &json!({"extra_terms": {"work": ["蓝鲸项目"]}})).unwrap();
     let tid = e.todo("side", "比较三家供应商");
     let (_g, turn) = e.turn_of("s_disp15", "all", Some(&tid));
-    let off = |message: &str| hand_off(r, HandOff { turn: &turn, message, context: vec!["- 读了报价表\n- 读了蓝鲸项目的说明".into()], attachments: &[] });
+    let off = |message: &str| hand_off(r, HandOff { turn: &turn, message, context: vec!["- 读了报价表".into(), " ".into()], attachments: &[] });
     let d = off("接着比完").unwrap();
     assert!(d.state == State::Running && d.context == ["- 读了报价表"] && store::child(r, &d.child_id).unwrap().target == store::Target::of(&Scope::todo("side", &tid)), "{d:?}");
-    // In the owner's own request it is refused: the wrong workspace would get it.
-    assert!(off("照蓝鲸项目来").is_err());
 }
 
 #[test]

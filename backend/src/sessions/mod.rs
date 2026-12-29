@@ -318,7 +318,7 @@ mod tests {
 
     fn setup_domains() -> tempfile::TempDir {
         root_with_domains(json!([
-            {"id": "work", "label": "Work", "isolation": "strict"},
+            {"id": "work", "label": "Work"},
             {"id": "personal", "label": "Personal", "is_default": true}
         ]))
     }

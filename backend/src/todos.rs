@@ -1,4 +1,4 @@
-//! Domain-isolated Markdown todo storage, with stable IDs and cross-process atomic writes.
+//! Per-domain Markdown todo storage, with stable IDs and cross-process atomic writes.
 use crate::{chat_rows, config::Domains, i18n::{Locale, tr}, perf_cache, util::{self, Lock, Result, clean, first, matches, replace, s, sha}};
 use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDate, Timelike};
 use serde::Serialize;
@@ -966,7 +966,7 @@ mod tests {
         // New file → English template; sources written as `Source:`; English placeholders are dropped on insert.
         let added = store.add("personal", "triage", "P1", "**Reply to landlord**", &json!({"children": ["Source: WeChat · `Landlord` · `wx3:501`"], "due": "2026-12-20"})).unwrap();
         let md = util::read_text(&store.path("personal")).unwrap();
-        assert!(md.starts_with("# Personal todos\n\n> Domain isolation: only items of the \"Personal\" domain (`personal`).\n> Last updated: "), "{md}");
+        assert!(md.starts_with("# Personal todos\n\n> Only items of the \"Personal\" domain (`personal`).\n> Last updated: "), "{md}");
         assert!(md.contains("## 🔴 Needs decision (Triage — collected by Zeno, awaiting your OK)\n- [ ] `[NEW][P1]` **Reply to landlord** `due:2026-12-20`\n  - Source: WeChat · `Landlord` · `wx3:501`\n"), "{md}");
         assert!(md.contains("## 🟡 In progress / Today") && md.contains("## 🟢 Later") && md.contains("## ✅ Recently done / Auto-filtered") && !md.contains("待"), "{md}");
         assert_eq!((&added["todo"]["section_key"], &added["todo"]["source_ids"]), (&json!("triage"), &json!(["wx3:501"])));

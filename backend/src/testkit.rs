@@ -12,7 +12,7 @@ pub fn root_with_domains(domains: Value) -> TempDir {
 
 pub fn root_work_personal() -> TempDir {
     root_with_domains(json!([
-        {"id": "company", "label": "工作", "color": "#2563eb", "work": true, "isolation": "strict", "inbox_dir": "inbox/company", "brief_tag": "工作"},
+        {"id": "company", "label": "工作", "color": "#2563eb", "work": true, "inbox_dir": "inbox/company", "brief_tag": "工作"},
         {"id": "personal", "label": "个人", "color": "#d97706", "is_default": true, "inbox_dir": "inbox/personal", "brief_tag": "个人"}
     ]))
 }

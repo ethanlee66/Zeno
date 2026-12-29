@@ -1,15 +1,15 @@
 # Phase 4 workspace merge: CLI and `POST /api/config/merge`
 
-Contract for "merge a workspace back into the default space" ([lightweight-workspaces.md](lightweight-workspaces.md)
+Contract for "merge a workspace into another one, by default the default space" ([lightweight-workspaces.md](lightweight-workspaces.md)
 §5.2 / Phase 4). Backend: `backend/src/domain_merge.rs` (one table of steps, `STEPS`); the console wizard is built on
 the HTTP route below.
 
 ## What a merge does
 
-`<from>` disappears from `config/domains.json`; everything keyed by it is rewritten or moved into `<into>` (default: the
-default space; it must be `isolation: normal`). The only thing kept for continuity is that every spelling that resolved
+`<from>` disappears from `config/domains.json`; everything keyed by it is rewritten or moved into `<into>` (any other
+space; default: the default space). The only thing kept for continuity is that every spelling that resolved
 to `<from>` (id, label, short label, brief tag, aliases, inbox basename) becomes an alias of `<into>`, so append-only
-history (usage ledgers, `events.log`, guard log, old WeChat message records, runner event logs) keeps resolving.
+history (usage ledgers, `events.log`, old WeChat message records, runner event logs) keeps resolving.
 
 | Step (`STEPS` order) | Store | Action |
 |---|---|---|
@@ -22,11 +22,10 @@ history (usage ledgers, `events.log`, guard log, old WeChat message records, run
 | `notes` | `config/notes.json` | from's vault becomes into's; both configured → refused. |
 | `personas`, `hooks_bot` | `config/personas.json`, `config/hooks.json`, `config/bot.json` | domain references rewritten. |
 | `skills` | `skills/local/*/SKILL.md` | front-matter `domains:` rewritten. |
-| `guard_terms` | `config/domain_guard.json` | from's `extra_terms` dropped (normal spaces are not guarded). |
 | `repos` | `config/repos.json` | from's entries get `workspace` = into, every other key kept. A path into already registers is folded into that entry: keywords united, into's other fields win (notice). |
 | `todos` | `todos/<from>.md` | Every task appended to the same section of `todos/<into>.md` (🔴🟡🟢✅); each task line gets an explicit `` `id:<old id>` `` so ids never change; open top-level tasks get `#<tag>`. Any id already in into → refused. File removed. |
 | `todo_archives` | `todos/archive/<from>-YYYY-MM.md` | Renamed, or appended to into's month. |
-| `memory` | `memory/domains/<from>.md`, `…/<from>/{people,projects}/`, `memory/archive/<from>.md` | Into the pool: lines join the global layer (`MEMORY.md`, global pages, global archive) judged by the post-merge guard (fails closed: if the guard cannot run, e.g. the registry does not load, the step stops and nothing joins the global layer); lines naming another strict workspace never join it: a line naming exactly one strict workspace W moves into W's memory (same section / page of the same key / archive, id kept), one naming several goes to the global memory archive (`memory::plan_domain_into_global`, shared with `memory-merge-pool`); anything still left under the source's memory paths is preserved under `state/archived-snapshots/<stamp>/<from>/memory/…`. Into another normal space: appended to its domain memory. No `memory/domains/<from>*` left. |
+| `memory` | `memory/domains/<from>.md`, `…/<from>/{people,projects}/`, `memory/archive/<from>.md` | Into the default space: lines join the global layer (`MEMORY.md`, global pages, global archive; `memory::plan_domain_into_global`, shared with `memory-merge-pool`); anything still left under the source's memory paths is preserved under `state/archived-snapshots/<stamp>/<from>/memory/…`. Into any other space: appended to its domain memory. No `memory/domains/<from>*` left. |
 | `state_dirs` | `state/{proposals,verifications,artifacts,outbox,attachments,task_groups,task_lessons,deliverables}/<from>/` | Moved to `/<into>/`, sub-directories (e.g. `verifications/<dom>/logs/`) merged recursively. Fixed-name entries merge by rule: `proposals/<dom>/auto_seen.idx` = union of `todo_ids` / `source_ids` (target first, capped at 500 newest like the writer), `proposals/<dom>/auto_guard.idx` = later `date` wins, OS junk (`.DS_Store`, `._*`, `Thumbs.db`), `*.lock` and byte-identical files = target kept. Only other same-name files are record collisions → refused; `domain` fields rewritten; content hashes of cards whose hash was valid re-derived. |
 | `session_workspaces` | `<Zeno state dir>/session-workspaces/<from>/<card>/` | `<from>/` is shared by every data root on the machine, so only **this root's** card directories move to `…/<into>/` (the ids of from's cards plus directories its records point into, captured at plan time); other entries and loose files stay, and `<from>/` is removed only when empty. Pure renames, **not** copied to the backup. A same-named card dir → refused. Cards pointing at the legacy shared scratch dir `<from>/` itself keep that path (notice). Sending a pre-merge session back for rework may start a fresh CLI session (CLIs that key sessions by working directory). |
 | `session_queues` | `state/sessions/queues/todo__<from>__*.json` | Renamed to `todo__<into>__*`. |
@@ -50,13 +49,13 @@ mail attachment cache (`state/attachments/_cache`, 24 h); paths mentioned inside
 
 ## Refusals (checked before the first write; nothing is written)
 
-`invalid`: from == into (or from is already a spelling of into), from is the default space, into is strict, invalid
+`invalid`: from == into (or from is already a spelling of into), from is the default space, invalid
 `--tag`, an unloadable registry (`inbox_dir` must be `inbox/<name>[/…]`, never `inbox/wechat`). `not_found`: unknown from / into. `refused` (with `reasons[]`): from's `inbox_dir` overlapping (equal, nested or enclosing, case-insensitive) into's or any other workspace's, a second feishu /
 wecom, colliding mail account ids, both spaces have an Obsidian vault, a todo id of from already in into, a state record
 or todo-session queue / task-session directory of the same name in into, a snapshot target that already exists, a
 spelling that would not resolve to into, a `repos.json` the loader refuses (or a `projects.yaml` not migrated yet), an invalid merged sources.json / registry. `busy` (with `reasons[]`): sync running (`sync.lock`), a chat
 session of from running or with queued messages, a running task session or an executing card, a task group of from (or one with a card or its todo in from) being approved or summarized (its `task-group-*` lock held), a full-auto queue entry
-or queued todo-session turns of from. `confirm_required`: from is strict and `allow_strict` is not set (`visibility[]` lists what becomes visible).
+or queued todo-session turns of from.
 
 ## Transaction
 
@@ -71,9 +70,8 @@ the target) stops the merge before the step writes anything, as `write_failed` (
 lists the reasons, the finished steps and the backup directory), and a step is never marked done while it reported a
 refusal. Steps that write one file at once (`notes`, `projects`) refuse even as the `current` step. A rerun (same command, any spelling of from) after a crash or a refusal finds the
 unfinished journal and resumes from it in the same backup directory; steps are idempotent. A resume keeps the frozen
-plan and is checked like a fresh run for every step not done yet: work in flight (`busy`), refusals (only the `current`
-step, which an interrupted run had begun, tolerates collisions with its own partial output) and, for a strict source,
-`allow_strict` (`confirm_required`). A resume with a different `--into` / `--tag` is refused (`invalid`);
+plan and is checked like a fresh run for every step not done yet: work in flight (`busy`) and refusals (only the `current`
+step, which an interrupted run had begun, tolerates collisions with its own partial output). A resume with a different `--into` / `--tag` is refused (`invalid`);
 `domains.json` is rewritten as a transform of the current file, and the planned `sources.json` is written only if the
 file still hashes as planned (else the step fails, nothing overwritten). There is no automatic rollback: on error the
 message lists the finished steps and the backup directory.
@@ -94,12 +92,12 @@ before a CLI merge; after a console merge, restart the background services. The 
 ## CLI
 
 ```bash
-zeno-domains merge --from <id|alias> [--into <id>] [--tag <label> | --no-tag] [--allow-strict] [--apply] [--json]
+zeno-domains merge --from <id|alias> [--into <id>] [--tag <label> | --no-tag] [--apply] [--json]
 zeno-domains merge --from <id|alias> --abandon [--json]
 ```
 
-Dry run by default (prints actions, visibility for a strict source, notices); `--apply` writes; `--json` prints
-`{ok, result}` / `{ok: false, error: {code, message, reasons?, visibility?}}`. Exit code 2 for a refusal, 1 for a failed
+Dry run by default (prints actions, notices); `--apply` writes; `--json` prints
+`{ok, result}` / `{ok: false, error: {code, message, reasons?}}`. Exit code 2 for a refusal, 1 for a failed
 write. `--abandon` gives up the unfinished merge of `<from>` (exit code 2 with `not_found` when there is none) and prints
 the steps it had finished and its backup directory. Bare `zeno-domains` / `zeno-domains --json` still print the domain map.
 
@@ -112,7 +110,6 @@ Request:
   "from": "family",                 // id or any spelling
   "into": "personal",               // optional, default space when omitted
   "tag": "家庭",                     // omitted = default (#<from label> when valid); null = no tag; string = that tag
-  "allow_strict": false,            // required true for a strict source
   "dry_run": true,                  // default true; false applies
   "abandon": false,                 // true: give up the unfinished merge of `from` (every other field ignored)
   "expected_versions": {"domains": "…", "sources": "…", "buckets": "…"}   // from GET /api/config; required to apply
@@ -125,12 +122,11 @@ Responses:
 - Apply `200`: `{ok: true, dry_run: false, result, notices, versions}`; `result` = plan fields + `backup`, `steps_done`.
 - Abandon `200`: `{ok: true, abandoned: {from, into, backup, steps_done}, versions}`; `404` `not_found` when `from` has no
   unfinished merge.
-- `plan` / `result`: `{from, into, from_label, into_label, strict, tag, aliases[], actions[{step, summary, paths[]}],
-  visibility[] (strict only), notices[], resume}` — counts and relative paths, never config values or secrets; text in
+- `plan` / `result`: `{from, into, from_label, into_label, tag, aliases[], actions[{step, summary, paths[]}],
+  notices[], resume}` — counts and relative paths, never config values or secrets; text in
   the data root's locale.
-- Errors: `{ok: false, code, error, reasons?, visibility?, versions}` with status `400` (`invalid`,
-  `confirm_required`), `404` (`not_found`), `409` (`conflict` — a version changed; `refused`; `busy`), `500`
+- Errors: `{ok: false, code, error, reasons?, versions}` with status `400` (`invalid`),
+  `404` (`not_found`), `409` (`conflict` — a version changed; `refused`; `busy`), `500`
   (`write_failed`).
 
-Console flow: GET `/api/config` → dry run → show `actions` / `visibility` / `notices` (strict: explicit confirm sets
-`allow_strict`) → apply with the GET versions → refresh `/api/config`.
+Console flow: GET `/api/config` → dry run → show `actions` / `notices` → apply with the GET versions → refresh `/api/config`.

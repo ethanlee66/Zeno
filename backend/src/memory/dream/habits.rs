@@ -10,7 +10,7 @@
 use super::super::{config::MemoryConfig, facts::{self, EvidenceRef, FactKind, MemoryOp, Scope}, files, habits::{self as store, Change, Habit, State}, policy, review::{self, ReviewOp}};
 use super::validate::{self, Dropped};
 use super::{STATUS_FAILED, STATUS_OK, STATUS_SKIPPED, UNSUPPORTED, ms};
-use crate::{domain_guard, evidence::{self, SessionTurn}, next_input, prompts, todos::Todos, util::{self, Result, s}};
+use crate::{evidence::{self, SessionTurn}, next_input, prompts, todos::Todos, util::{self, Result, s}};
 use fancy_regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -227,11 +227,8 @@ static OWNER_ONLY: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
 /// only means the owner is still asked.
 fn crosses_boundary(text: &str) -> bool { loosens_release(text) || OWNER_ONLY.is_match(text).unwrap_or(true) }
 
-/// The op that proposes a `wide` habit as a global preference; `None` when the global memory has it already or its text
-/// or quotes name a strict workspace.
+/// The op that proposes a `wide` habit as a global preference; `None` when the global memory has it already.
 pub fn promotion(root: &Path, h: &Habit) -> Option<ReviewOp> {
-    let quotes: Vec<&str> = h.evidence.iter().map(|r| r.excerpt.as_str()).collect();
-    domain_guard::enforce(root, "memory", "global", &quotes).ok()?;
     if files::load_all(root).iter().any(|f| f.domain == "all" && facts::near_duplicate(&f.text, &h.text)) { return None; }
     let op = MemoryOp::Append { kind: FactKind::Pref, text: h.text.clone(), until: None, evidence: h.evidence.clone() };
     review::prepare(root, &Scope::Global, "memory", vec![op]).ok()?.pop()

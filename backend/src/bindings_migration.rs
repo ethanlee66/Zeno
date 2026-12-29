@@ -363,7 +363,7 @@ mod tests {
 
     fn root() -> tempfile::TempDir {
         root_with_domains(json!([
-            {"id": "work", "aliases": ["job"], "isolation": "strict"}, {"id": "side"}, {"id": "personal", "is_default": true}
+            {"id": "work", "aliases": ["job"]}, {"id": "side"}, {"id": "personal", "is_default": true}
         ]))
     }
     fn put(r: &Path, rel: &str, v: Value) { util::write_json(&r.join(rel), &v).unwrap(); }

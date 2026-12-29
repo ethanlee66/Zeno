@@ -801,7 +801,7 @@ mod tests {
         assert_eq!(resolve_locale(r, &zh_sys), (Locale::ZhCn, LocaleSource::System));
         assert_eq!(resolve_locale(r, &en_sys), (Locale::En, LocaleSource::System));
         // A freshly generated todo template (CJK only in headings / notes) is not "owner data".
-        write(r, "todos/personal.md", "# 个人 待办\n\n> 域隔离：仅存放\n\n## 🔴 待处理\n- [ ] `P1` Buy milk\n");
+        write(r, "todos/personal.md", "# 个人 待办\n\n> 仅存放\n\n## 🔴 待处理\n- [ ] `P1` Buy milk\n");
         assert_eq!(resolve_locale(r, &en_sys), (Locale::En, LocaleSource::System));
         write(r, "todos/personal.md", "# Personal\n- [ ] `P1` 买牛奶\n");
         assert_eq!(resolve_locale(r, &en_sys), (Locale::ZhCn, LocaleSource::Data));

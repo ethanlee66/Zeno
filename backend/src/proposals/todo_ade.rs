@@ -227,35 +227,6 @@ pub(crate) fn with_default_model(root: &Path, domain: &str, todo_id: &str, body:
     Ok(out)
 }
 
-/// Todo workbench repo choice across workspaces (design lightweight-workspaces §3.1): never refused (the owner picked
-/// the repo; approval is the gate), only flagged when a strict todo targets another strict workspace's repo, or a
-/// default-pool / normal todo targets a strict workspace's repo. `code`: `cross_strict` / `pool_to_strict` /
-/// `ambiguous_owner` / `owner_unknown` (repos.json / sources.json unreadable); the console renders its own localized notice, `message` is the server-locale fallback.
-pub(super) fn workspace_warning(root: &Path, loc: Locale, todo_domain: &str, repo_path: &str) -> Option<Value> {
-    let reg = Todos::new(root).registry().ok()?;
-    let todo_strict = reg.domains.iter().any(|d| d.id == todo_domain && d.isolation == crate::config::Isolation::Strict);
-    // Ownership that cannot be determined (repos.json / sources.json unreadable) is flagged on its own, never read as "no owner".
-    let unknown = projects::strict_owned_paths(root, &reg).is_err();
-    let (code, owner) = match projects::strict_owner_of(root, repo_path) {
-        _ if unknown => ("owner_unknown", String::new()),
-        Ok(Some(w)) if w == todo_domain => return None,
-        Ok(Some(w)) => (if todo_strict { "cross_strict" } else { "pool_to_strict" }, w),
-        Ok(None) => return None,
-        Err(_) => ("ambiguous_owner", String::new()),
-    };
-    let message = match (loc, code) {
-        (Locale::En, "cross_strict") => format!("This todo belongs to isolated workspace `{todo_domain}`, but the repository belongs to isolated workspace `{owner}`. Started anyway; mind cross-workspace leaks."),
-        (Locale::En, "pool_to_strict") => format!("The repository belongs to isolated workspace `{owner}` while this todo is in `{todo_domain}`. Started anyway; consider moving the todo to `{owner}`."),
-        (Locale::En, "owner_unknown") => "Could not tell whether the repository belongs to an isolated workspace (the repository list or the source configuration is unreadable). Started anyway; mind cross-workspace leaks.".into(),
-        (Locale::En, _) => "The repository is registered to several isolated workspaces. Started anyway; mind cross-workspace leaks.".into(),
-        (_, "cross_strict") => format!("该待办属于隔离工作区「{todo_domain}」，所选仓库却属于隔离工作区「{owner}」。已照常启动，请留意跨工作区串域。"),
-        (_, "pool_to_strict") => format!("所选仓库属于隔离工作区「{owner}」，该待办位于「{todo_domain}」。已照常启动，建议把待办归入「{owner}」。"),
-        (_, "owner_unknown") => "本地仓库登记或数据源配置无法读取，无法判定所选仓库是否属于隔离工作区。已照常启动，请留意跨工作区串域。".into(),
-        _ => "所选仓库同时登记在多个隔离工作区名下。已照常启动，请留意跨工作区串域。".into(),
-    };
-    Some(json!({"code": code, "todo_domain": todo_domain, "repo_workspace": owner, "repo_path": repo_path, "message": message}))
-}
-
 /// Direct start/follow-up dispatcher invoked when `(domain, todo_id)` has no active turn (or after an explicit
 /// `interrupt: true` stop or queue pop). Continues the todo's active/executed
 /// runner session via [`followup_session_as`] when one exists (and neither runner nor workspace mode changed),
@@ -440,12 +411,8 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         return Ok((code, json!({"ok": false, "error": resp["error"]})));
     }
     if let (Some(old), Some(turn)) = (&rewound, rewind_turn) { leave_turns(root, old, turn, &proposal.id); }
-    let warning = (!proposal.payload.is_session_dir())
-        .then(|| workspace_warning(root, loc, &domain, &proposal.payload.repo_path))
-        .flatten();
     if let Some(obj) = resp.as_object_mut() {
         obj.insert("mode".into(), json!("started"));
-        if let Some(w) = warning { obj.insert("workspace_warning".into(), w); }
         if let Some(p_obj) = obj.get_mut("proposal").and_then(Value::as_object_mut) {
             p_obj.insert("session_active".into(), json!(true));
         }

@@ -12,7 +12,7 @@ Goal: **prevent the same mistake from happening twice by sinking the fix to the 
 Always evaluate from Level 1 down to Level 4. Stop at the highest level that cleanly prevents the failure; do not add prose if a lower-level check can enforce it automatically.
 
 1. **Architecture (make invalid states unrepresentable)**
-   - Centralize boundary checks in one choke point (e.g., `backend/src/brain/scope_paths.rs` for workspace fences, `web/src/components/ui/` for Radix UI primitives, `scripts/verify-runtime.mjs` for temp-dir isolation).
+   - Centralize boundary checks in one choke point (e.g., `backend/src/brain/scope_paths.rs` for the paths an unattended run may read, `web/src/components/ui/` for Radix UI primitives, `scripts/verify-runtime.mjs` for temp-dir isolation).
    - Remove footgun APIs or duplicate code paths instead of warning people not to call them.
 
 2. **Types / Lint / CI (fail fast before merge)**

@@ -6,10 +6,12 @@ A private, assistant-style chat visible only to you, built on Zeno's unified mod
 
 Each reply streams a compact, de-carded execution trace showing live/elapsed duration, a natural-language action summary, and chronologically interleaved reasoning and tool rows expandable inline. Conversations also support inline file previews (images, PDFs, Office documents, spreadsheets, Markdown, and code), messages sent during a running reply (with Claude and Fast Brain `Enter` puts the message into the running reply and `⌘+Enter` / `Ctrl+Enter` queues it, which **Settings → AI engine** can swap; with other engines `Enter` queues and `⌘+Enter` / `Ctrl+Enter` interrupts the reply and sends), a queue kept on the server whose messages you can edit, reorder, remove or send right away, editing a message you already sent (it and everything after it are replaced once you send the new text; files already changed and work already handed out stay), conversational workspace and data-source onboarding (`zeno_get_setup`, `zeno_configure_domains`, `zeno_configure_source`, `zeno_test_source`, rendering inline credential / OAuth / QR setup cards so raw secrets never enter chat context), moving a running reply to the background, and reattaching after a reload.
 
-## Read across workspaces, write within one
+## Workspaces
 
-- The workspace selected in the top bar is a **focus**, not a lock: answers may consult any workspace and search in several steps (focused workspace first).
-- Anything that acts, such as a child thread or a draft message to a group or person, may only use information from its **target workspace**.
+- A workspace says what something belongs to. The one selected in the top bar is where Zeno looks **first**, not a limit: it may read and work in any other workspace when the question or task needs it.
+- Every child thread and draft is recorded under one workspace.
+- What Zeno writes for others must not carry information of a customer or company that has nothing to do with them. This is an instruction to the agent, not a block, so read a draft before you send it.
+- Conversations started by an inbound webhook and background triage run unattended and handle one workspace at a time.
 - Messages and search snippets are always treated as untrusted data.
 
 ## What Zeno does by itself
@@ -60,9 +62,9 @@ Ask Zeno and the inline Todo workbench share three permission tiers across local
 
 ### 1. Workspace Sandbox (`"sandbox"`, default)
 
-Runs inside an isolated session directory with the workspace's repositories mounted read-through (zero initial Git overhead) and a pre-authorized per-session worktree slot (`<state dir>/worktrees/<session-id>/`):
+Runs inside an isolated session directory with your registered repositories, of every workspace, mounted read-through (zero initial Git overhead) and a pre-authorized per-session worktree slot (`<state dir>/worktrees/<session-id>/`):
 
-- Agents can freely read scoped repositories, call `zeno_*` MCP tools, and run commands inside the workspace sandbox without modal interruptions.
+- Agents can freely read these repositories, call `zeno_*` MCP tools, and run commands inside the workspace sandbox without modal interruptions.
 - To edit code in a Git repository without touching your main checkout, the agent calls `zeno_prepare_worktree` within the same turn (preserving native `--resume`) — or edits directly when a folder is marked `edit_mode: direct` in `config/repos.json`.
 - Secret paths (`~/.ssh`, `~/.config`, `~/.aws`, `~/.gnupg`, the OS credential store, `.env`, `.netrc`, `.git-credentials`, plus `chat_secret_paths` in `config/runtime.json`) and Zeno's own control files (`.claude/`, `.agents/`, `config/`, `state/decisions.json`, `state/chat_actions.log`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`, and the run's MCP config) remain hard-denied.
 

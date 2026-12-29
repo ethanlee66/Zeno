@@ -1,5 +1,5 @@
 use super::*;
-use crate::{testkit::write_repos, verify::git_snap::tests::g, domain_guard::tests::guard_root, draft_compose::tests::{calls, fake_agy, fake_replies}, prompts::{assert_en, assert_zh_snapshot, en_root}};
+use crate::{testkit::write_repos, verify::git_snap::tests::g, domain_pick::tests::marker_root, draft_compose::tests::{calls, fake_agy, fake_replies}, prompts::{assert_en, assert_zh_snapshot, en_root}};
 use chrono::Duration as Ago;
 
 fn at(mins: i64) -> String { (Local::now() - Ago::minutes(mins)).to_rfc3339_opts(chrono::SecondsFormat::Secs, false) }
@@ -42,7 +42,7 @@ fn age(r: &Path, domain: &str) { todo_card::update(r, domain, |d| for e in d.car
 
 #[test]
 fn a_card_is_written_once_and_the_markdown_never_changes() {
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     store_rows(r, &[row("wx3:0", "work", "群一", "甲", 30, "先看下背景"), row("wx3:1", "work", "群一", "乙", 20, "两版方案选哪个"), row("wx3:2", "work", "群一", "甲", 10, "我也想知道")]);
     let id = add(r, "work", "选定方案", "wx3:1");
     let plain = add(r, "work", "没有来源的待办", "");
@@ -72,7 +72,7 @@ fn a_card_is_written_once_and_the_markdown_never_changes() {
 #[test]
 fn failures_are_counted_and_end() {
     for (fail, reply) in [(true, ""), (false, "不是 JSON"), (false, r#"{"cards":[{"n":7,"body":"别的"}]}"#), (false, r#"{"cards":[{"n":1,"body":"  "}]}"#)] {
-        let root = guard_root(); let r = root.path();
+        let root = marker_root(); let r = root.path();
         store_rows(r, &[row("wx3:1", "work", "群一", "乙", 20, "在吗")]);
         let id = add(r, "work", "回复乙", "wx3:1");
         let cfg = fake_agy(r, reply, fail);
@@ -94,7 +94,7 @@ fn failures_are_counted_and_end() {
 
 #[test]
 fn a_pass_writes_the_newest_first_and_stops_at_its_limit() {
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     store_rows(r, &(0..12).map(|i| row(&format!("wx3:{i}"), "work", "群一", "乙", 200 - i, "问题")).collect::<Vec<_>>());
     for i in 0..12 { Todos::new(r).add("work", "triage", "P1", &format!("事项{i}"), &json!({"children": [format!("来源：微信 · 2026-12-{:02} 09:00 · `wx3:{i}`", i + 1)]})).unwrap(); }
     let cards: Vec<Value> = (1..=PER_CALL).map(|n| json!({"n": n, "body": "问问题。"})).collect();
@@ -109,26 +109,21 @@ fn a_pass_writes_the_newest_first_and_stops_at_its_limit() {
 }
 
 #[test]
-fn strict_workspaces_never_see_each_other() {
-    let root = guard_root(); let r = root.path();
-    store_rows(r, &[row("wx3:1", "work", "群一", "乙", 20, "工作绝密内容"), row("wx3:2", "side", "群二", "丙", 20, "侧业务绝密内容")]);
-    util::atomic_write(&r.join("memory/domains/work.md"), "- 工作绝密内容的记忆\n".as_bytes()).unwrap();
+fn a_card_is_written_from_the_messages_of_its_own_to_do() {
+    let root = marker_root(); let r = root.path();
+    store_rows(r, &[row("wx3:1", "work", "群一", "乙", 20, "工作的新内容"), row("wx3:2", "side", "群二", "丙", 20, "侧业务的新内容")]);
     let (work, side) = (add(r, "work", "工作待办", "wx3:1"), add(r, "side", "侧业务待办", "wx3:2"));
-    // A to-do that names a message of another workspace gets nothing from it.
-    let crossed = add(r, "side", "串域待办", "wx3:1");
-    // The second answer names a chat of the other workspace.
+    // The second answer names a chat of the other workspace: said is said.
     let cfg = fake_replies(r, &[&answer("问进度。", &[], ""), &answer("王大锤问报价。", &[], "")]);
     pass(r, Some(&cfg)).unwrap();
     let p = log(r);
     let prompts: Vec<&str> = p.split("你是 Zeno，主人的 AI 同事").skip(1).collect();
     assert_eq!(prompts.len(), 2);
     for (p, own, other) in [(prompts[0], "工作", "侧业务"), (prompts[1], "侧业务", "工作")] {
-        assert!(p.contains(&format!("{own}绝密内容")) && !p.contains(&format!("{other}绝密")) && !p.contains(&format!("{other}待办")), "{p}");
+        assert!(p.contains(&format!("{own}的新内容")) && !p.contains(&format!("{other}的新内容")) && !p.contains(&format!("{other}待办")), "{p}");
     }
     assert!(!p.contains("acme-portal") && !p.contains("side-api"), "a repository that is not on this computer is not offered");
-    assert_eq!(card(r, "work", &work).body, "问进度。");
-    assert!(entry(r, "side", &side).card.is_none(), "a card that names another workspace is dropped");
-    assert!(entry(r, "side", &crossed).card.is_none());
+    assert_eq!((card(r, "work", &work).body.as_str(), card(r, "side", &side).body.as_str()), ("问进度。", "王大锤问报价。"));
 }
 
 #[test]
@@ -147,7 +142,7 @@ fn actions_are_cleaned() {
 
 #[test]
 fn an_action_about_code_names_its_repository_and_real_files() {
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     let repo = r.join("repo");
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::create_dir_all(repo.join("dist")).unwrap();
@@ -189,7 +184,7 @@ fn an_action_about_code_names_its_repository_and_real_files() {
 
 #[test]
 fn a_card_waits_until_its_session_has_been_quiet() {
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     store_rows(r, &[row("wx3:1", "work", "群一", "乙", 60, "选哪个"), row("wx3:2", "work", "群一", "丙", 50, "几点开会")]);
     let id = add(r, "work", "选定方案", "wx3:1");
     let cfg = fake_replies(r, &[&answer("问选哪个。", &["对比两版方案"], ""), &answer("问几点开会。", &["查日程"], ""), &answer("已对比完。", &["起草结论"], "")]);
@@ -218,7 +213,7 @@ fn a_pass_comes_after_a_change_once_more_when_it_is_quiet_and_for_retries() {
 
 #[test]
 fn files_are_fetched_before_anyone_clicks() {
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     store_rows(r, &[row("wx3:1", "work", "群一", "乙", 60, "看下这个文件"), row("wx3:2", "work", "群一", "乙", 59, "[文件] 报价.xlsx")]);
     let id = add(r, "work", "核对报价文件", "wx3:1");
     let noted = |id: &str| attachments::list(r, "work", id).unavailable.len();
@@ -235,7 +230,7 @@ fn files_are_fetched_before_anyone_clicks() {
 
 #[test]
 fn a_card_follows_new_messages_and_finished_turns() {
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     store_rows(r, &[row("wx3:1", "work", "群一", "乙", 60, "两版方案选哪个")]);
     let id = add(r, "work", "选定方案", "wx3:1");
     let replies = ["问选哪个。", "催今天定。", "已对比完，差你拍板。"].map(|b| answer(b, &["对比两版方案"], ""));
@@ -267,7 +262,7 @@ fn a_card_follows_new_messages_and_finished_turns() {
 
 #[test]
 fn a_new_to_do_always_has_something_to_click() {
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     store_rows(r, &[row("wx3:1", "work", "群一", "乙", 60, "明天三点开会")]);
     let id = add(r, "work", "参加会议", "wx3:1");
     let cfg = fake_replies(r, &[&answer("通知明天三点开会。", &[], "")]);
@@ -282,7 +277,7 @@ fn a_new_to_do_always_has_something_to_click() {
 
 #[test]
 fn a_click_during_the_writing_keeps_the_old_card() {
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     store_rows(r, &[row("wx3:1", "work", "群一", "乙", 60, "选哪个")]);
     let id = add(r, "work", "选定方案", "wx3:1");
     pass(r, Some(&fake_replies(r, &[&answer("问选哪个。", &["对比两版方案"], "")]))).unwrap();
@@ -302,7 +297,7 @@ fn a_click_during_the_writing_keeps_the_old_card() {
 
 #[test]
 fn cards_of_another_format_are_written_again() {
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     util::write_json(&todo_card::path(r, "work"), &json!({"cards": {"t": {"card": {"todo_id": "t", "body": "旧", "actions": [{"id": "a1", "text": "旧动作"}]}, "rev": 3}}, "rated": []})).unwrap();
     assert!(todo_card::load(r, "work").unwrap().cards.is_empty());
     todo_card::update(r, "work", |d| { d.cards.insert("n".into(), Entry::default()); }).unwrap();
@@ -320,7 +315,7 @@ fn a_draft_needs_reply_points_the_setting_and_no_earlier_reply() {
         ("has one", "文档周五给", true, false, true, false),
         ("made-up number", "文档 88 号给", true, false, false, false),
     ] {
-        let root = guard_root(); let r = root.path();
+        let root = marker_root(); let r = root.path();
         util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"auto_draft_reply": on}})).unwrap();
         store_rows(r, &[row("wx3:1", "work", "乙", "乙", 20, "文档周五能给吗")]);
         let id = add(r, "work", "给乙文档", "wx3:1");
@@ -342,7 +337,7 @@ fn a_draft_needs_reply_points_the_setting_and_no_earlier_reply() {
         }
     }
     // A draft that cannot be written leaves the card, and nothing else.
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     store_rows(r, &[row("wx3:1", "work", "乙", "乙", 20, "文档周五能给吗")]);
     let id = add(r, "work", "给乙文档", "wx3:1");
     pass(r, Some(&fake_replies(r, &[&answer("问文档。", &[], "文档周五给"), "77 号给", "78 号给"]))).unwrap();
@@ -352,7 +347,7 @@ fn a_draft_needs_reply_points_the_setting_and_no_earlier_reply() {
 #[test]
 fn an_untouched_draft_follows_the_card() {
     for touched in [false, true] {
-        let root = guard_root(); let r = root.path();
+        let root = marker_root(); let r = root.path();
         store_rows(r, &[row("wx3:1", "work", "乙", "乙", 60, "文档哪天给")]);
         let id = add(r, "work", "给乙文档", "wx3:1");
         let cfg = fake_replies(r, &[&answer("问文档。", &[], "文档周五给"), "周五给你哈", &answer("问评审。", &[], "评审下周一开"), "评审下周一开哈"]);
@@ -374,7 +369,7 @@ fn an_untouched_draft_follows_the_card() {
 
 #[test]
 fn only_an_answer_to_the_to_do_counts_as_replied() {
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     store_rows(r, &[row("wx3:1", "work", "乙", "乙", 60, "文档能给吗"), row("wx3:2", "work", "群一", "甲", 60, "谁来定方案")]);
     let (direct, group) = (add(r, "work", "给乙文档", "wx3:1"), add(r, "work", "定方案", "wx3:2"));
     let both = json!({"cards": [{"n": 1, "body": "问。"}, {"n": 2, "body": "问。"}]}).to_string();
@@ -401,7 +396,7 @@ fn only_an_answer_to_the_to_do_counts_as_replied() {
 
 #[test]
 fn a_quote_or_thread_reply_counts_in_any_chat() {
-    let root = guard_root(); let r = root.path();
+    let root = marker_root(); let r = root.path();
     let id = add(r, "work", "定方案", "om_a1");
     let todo = Todos::new(r).get("work", &id).unwrap().unwrap();
     let e = Entry { chat: "oc_1".into(), asked: "2026-12-24 10:00".into(), ..Default::default() };

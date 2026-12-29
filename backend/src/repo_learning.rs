@@ -4,12 +4,11 @@
 //! or cleared is never written again, and a repository they removed is never added again (`state/repo_learning.json`
 //! remembers both).
 //!
-//! Being listed under a `strict` workspace closes a repository to every other one, so its workspace is never a guess:
-//! it is where its remote or its neighbours already belong, and only without either the one workspace it was used in
+//! The workspace a repository is listed under is never a guess: it is where its remote or its neighbours already belong, and only without either the one workspace it was used in
 //! (more than once when it has no remote: one task in a local folder may have been an experiment or a copy).
 use crate::{
     brain::providers::redact_secrets,
-    config::{Domains, Isolation},
+    config::Domains,
     events::log,
     merge_watch::git_out,
     projects::{self, RepoEntry},
@@ -106,12 +105,11 @@ impl Map {
     /// The workspace of the repository's remote owner; `None` when no or several workspaces work with that owner.
     fn by_owner(&self, root: &Path, path: &Path) -> Option<String> { only(self.owners.get(&owner_of(&remote(root, path))?)) }
 
-    /// The strict workspace all its neighbours belong to.
+    /// The workspace all its neighbours belong to. The default one also holds what belongs nowhere: it proves nothing.
     fn by_folder(&self, reg: &Domains, path: &Path) -> Option<String> {
         let near = self.folders.get(path.parent()?)?;
         let ws = near.first()?;
-        let strict = reg.domains.iter().any(|d| d.id == *ws && d.isolation == Isolation::Strict);
-        (strict && near.len() >= MIN_NEIGHBOURS && near.iter().all(|w| w == ws)).then(|| ws.clone())
+        (*ws != reg.default_domain().id && near.len() >= MIN_NEIGHBOURS && near.iter().all(|w| w == ws)).then(|| ws.clone())
     }
 }
 
@@ -156,10 +154,9 @@ pub fn register(root: &Path) -> Result<usize> {
     for path in neighbours(root, &map, &known) { used.entry(path).or_default(); }
     let mut found: BTreeMap<PathBuf, String> = BTreeMap::new();
     for (path, (tasks, domains)) in used {
-        let ws = match projects::strict_owner_of(root, &path.to_string_lossy()) {
-            Ok(Some(owner)) => Some(owner),
-            Ok(None) => map.by_owner(root, &path).or_else(|| map.by_folder(&reg, &path)).or_else(|| only(Some(&domains)).filter(|_| tasks > 1 || !remote(root, &path).is_empty())),
-            // Claimed by two strict workspaces: the owner's to settle.
+        let ws = match projects::owners_of(root, &path.to_string_lossy()).as_deref() {
+            Ok([owner]) => Some(owner.clone()),
+            Ok(_) => map.by_owner(root, &path).or_else(|| map.by_folder(&reg, &path)).or_else(|| only(Some(&domains)).filter(|_| tasks > 1 || !remote(root, &path).is_empty())),
             Err(_) => None,
         };
         if let Some(ws) = ws { found.insert(path, ws); }

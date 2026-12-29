@@ -286,7 +286,7 @@ mod tests {
     fn fixture() -> tempfile::TempDir {
         let root = root_with_domains(json!([
             {"id": "personal", "label": "个人", "is_default": true},
-            {"id": "work", "label": "Acme", "isolation": "strict"}
+            {"id": "work", "label": "Acme"}
         ]));
         let r = root.path();
         util::atomic_write(&r.join("memory/domains/work.md"), "# Acme 记忆\n\n## 人物\n\n\
@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn entity_page_issues_and_split_proposals_bring_the_file_back_within_budget() {
-        let root = root_with_domains(json!([{"id": "personal", "label": "个人", "is_default": true}, {"id": "work", "label": "Acme", "isolation": "strict"}]));
+        let root = root_with_domains(json!([{"id": "personal", "label": "个人", "is_default": true}, {"id": "work", "label": "Acme"}]));
         let r = root.path();
         util::atomic_write(&r.join("config/memory.json"), br#"{"budgets": {"domain_file_max_chars": 680, "entity_page_max_chars": 60}}"#).unwrap();
         let long = "细节".repeat(30);
@@ -417,8 +417,8 @@ mod tests {
     }
 
     #[test]
-    fn global_split_never_moves_lines_attributed_to_a_strict_workspace() {
-        let root = root_with_domains(json!([{"id": "personal", "label": "个人", "is_default": true}, {"id": "lab", "label": "Lab", "isolation": "strict"}]));
+    fn global_split_never_moves_lines_attributed_to_another_workspace() {
+        let root = root_with_domains(json!([{"id": "personal", "label": "个人", "is_default": true}, {"id": "lab", "label": "Lab"}]));
         let r = root.path();
         util::atomic_write(&r.join("config/memory.json"), br#"{"budgets": {"domain_file_max_chars": 100}}"#).unwrap();
         let long = "细节".repeat(30);

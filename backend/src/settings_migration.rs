@@ -1,7 +1,7 @@
 //! Idempotent startup migration of WeChat settings into one place:
 //! legacy `ignore_chats` → policy `deny_chats`, and buckets.json sorted by domain order when that changes no chat's
 //! domain. `run` first migrates sources.json to the connections layout (`sources_migration`), moves the WeChat policy to
-//! its own file (`wechat_policy::migration`), then projects.yaml and `feishu_streams` (`bindings_migration`).
+//! its own file (`wechat_policy::migration`), then projects.yaml and `feishu_streams` (`bindings_migration`), and drops the former isolation setting.
 use crate::{
     config::{Domains, Rules}, rules, todos::Todos,
     util::{self, Lock, Result, s},
@@ -106,7 +106,7 @@ pub fn plan(root: &Path) -> Result<Plan> {
                 buckets = sorted; b_chg = true;
                 plan.log.push(format!("buckets.json 已按域顺序排序（检查了 {} 个会话，无归属变化）", chats.len()));
             } else {
-                plan.warnings.push(format!("buckets.json 未按域顺序排序：以下会话的归属域会改变，请在「设置 → 数据源 → 微信 → 隔离工作区分流规则」中手动确认后保存：{}", changes.join("；")));
+                plan.warnings.push(format!("buckets.json 未按域顺序排序：以下会话的归属域会改变，请在「设置 → 数据源 → 微信 → 工作区分流规则」中手动确认后保存：{}", changes.join("；")));
             }
         }
     }
@@ -133,6 +133,29 @@ fn drop_removed_brain_keys(root: &Path) -> Result<Vec<&'static str>> {
     Ok(found)
 }
 
+/// Workspaces are no longer walled off from each other: drops `isolation` from `config/domains.json` and retires
+/// `config/domain_guard.json` (its own marker terms), both backed up. Returns one line per change.
+fn drop_isolation(root: &Path) -> Result<Vec<String>> {
+    let mut lines = vec![];
+    let path = root.join("config/domains.json");
+    let prev = util::read(&path)?;
+    let mut doc = object(&prev, "config/domains.json")?;
+    let dropped = doc["domains"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut)
+        .filter(|d| d.contains_key("isolation")).map(|d| d.shift_remove("isolation")).count();
+    if dropped > 0 {
+        util::backup(root, "domains", &prev)?;
+        util::atomic_write(&path, &dump(&doc))?;
+        lines.push(format!("domains.json 已移除 {dropped} 个工作区的隔离设置：工作区只表示归属"));
+    }
+    let guard = root.join("config/domain_guard.json");
+    if guard.is_file() {
+        util::backup(root, "domain_guard", &util::read(&guard)?)?;
+        std::fs::remove_file(&guard).map_err(|e| format!("config/domain_guard.json: {e}"))?;
+        lines.push("domain_guard.json 已停用并移除：不再按关键词拦截草稿与记忆".into());
+    }
+    Ok(lines)
+}
+
 /// Runs at `zeno-server` start: first migrates sources.json to the connections layout (`sources_migration`; a
 /// failure is a warning and leaves the file untouched), moves the WeChat policy to its own file
 /// (`wechat_policy::migration`; a failure is a warning, and WeChat stays paused until it succeeded), then merges the default pool's legacy memory files into the
@@ -154,6 +177,10 @@ pub fn run(root: &Path) -> Result<Plan> {
     let bindings = crate::bindings_migration::migrate_locked(root);
     lines.extend(bindings.lines);
     warnings.extend(bindings.warnings);
+    match drop_isolation(root) {
+        Ok(l) => lines.extend(l),
+        Err(e) => warnings.push(format!("旧的隔离设置未移除（已不生效）：{e}")),
+    }
     match crate::memory::merge_pool_at_start(root) {
         Ok(l) => lines.extend(l.into_iter().map(|x| format!("memory: {x}"))),
         Err(e) => warnings.push(format!("主池旧记忆未合并（这些文件不会被读取；运行 zeno-runtime memory-merge-pool 查看）：{e}")),
@@ -256,6 +283,25 @@ mod tests {
         let p = run(r).unwrap();
         assert!(p.log.first().is_some_and(|l| l.contains("connections")) && p.warnings.iter().any(|w| w.contains("跳过")), "{:?} {:?}", p.log, p.warnings);
         assert_eq!(util::read_json(&r.join("config/sources.json"))["connections"][0]["id"], "work-cnb");
+    }
+
+    #[test]
+    fn run_drops_the_isolation_setting_once() {
+        let dir = setup();
+        let r = dir.path();
+        let path = r.join("config/domains.json");
+        let mut doc = util::read_json(&path);
+        let want = doc.clone();
+        for (d, v) in doc["domains"].as_array_mut().unwrap().iter_mut().zip(["strict", "normal"]) { d["isolation"] = json!(v); }
+        util::write_json(&path, &doc).unwrap();
+        util::write_json(&r.join("config/domain_guard.json"), &json!({"extra_terms": {"work": ["x"]}})).unwrap();
+        let p = run(r).unwrap();
+        assert!(p.warnings.is_empty() && p.log.len() == 2 && p.log[0].contains("domains.json") && p.log[1].contains("domain_guard.json"), "{:?} {:?}", p.log, p.warnings);
+        assert_eq!(util::read_json(&path), want, "nothing else changes");
+        assert!(!r.join("config/domain_guard.json").exists());
+        let saved: Vec<Value> = std::fs::read_dir(r.join("state/backups")).unwrap().flatten().map(|e| util::read_json(&e.path())).collect();
+        assert!(saved.contains(&doc) && saved.contains(&json!({"extra_terms": {"work": ["x"]}})), "{saved:?}");
+        assert!(run(r).unwrap().log.is_empty() && backups(r) == 2);
     }
 
     #[test]

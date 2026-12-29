@@ -29,7 +29,7 @@ describe("desktop i18n", () => {
       assert.deepEqual(resolveDesktopLocale(null, "zh-CN"), { locale: "zh-CN", source: "system" });
       assert.deepEqual(resolveDesktopLocale(root, "en-US"), { locale: "en", source: "system" });
       // Template headings / notes in Chinese are not owner data.
-      write(root, "todos/personal.md", "# 个人 待办\n\n> 域隔离：仅存放\n\n## 🔴 待处理\n- [ ] `P1` Buy milk\n");
+      write(root, "todos/personal.md", "# 个人 待办\n\n> 仅存放\n\n## 🔴 待处理\n- [ ] `P1` Buy milk\n");
       assert.deepEqual(resolveDesktopLocale(root, "en-US"), { locale: "en", source: "system" });
       write(root, "todos/personal.md", "# Personal\n- [ ] `P1` 买牛奶\n");
       assert.deepEqual(resolveDesktopLocale(root, "en-US"), { locale: "zh-CN", source: "data" });

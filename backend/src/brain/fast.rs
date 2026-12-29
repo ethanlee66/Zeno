@@ -509,7 +509,7 @@ pub(super) fn fallback_digest(root: &Path, cfg: &BrainConfig, domain: &str, sour
             .rev().take(15)
             .map(|r| json!({"id": r["id"], "chat": r["chat_name"], "sender": r["sender"], "content": s(&r["content"]).chars().take(160).collect::<String>()}))
             .collect();
-        context_blocks.push(json!({"domain": d.id, "label": d.label, "isolation": d.isolation, "open_todos": open_todos, "recent_wechat": wechat_rows}));
+        context_blocks.push(json!({"domain": d.id, "label": d.label, "open_todos": open_todos, "recent_wechat": wechat_rows}));
     }
     let (sys, user_msg) = fallback_messages(root, source, domain, summary, &context_blocks)?;
     let res = complete_chat(root, fb, &sys, &[ChatTurnMessage::user(user_msg)], &[])?;

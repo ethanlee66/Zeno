@@ -37,7 +37,7 @@ pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker test
 
 ## Non-Mechanizable Red Lines
 
-- **Domain isolation & HITL**: strictly isolate `strict` domains and require human approval for every external write (see `templates/root/`).
+- **HITL & attribution**: require human approval for every external write, and record every todo, repository, message and memory under the one workspace (config: domain) it belongs to (see `templates/root/`).
 - **Secrets hygiene**: never print, log, or persist raw tokens, cookies, or key material anywhere (backend/desktop/config); configs store only Keychain service or env var names.
 - **Output contracts**: never translate JSON field names, `due:`/`snooze:`/`status:` tokens, `[NEW]`, P0–P3, or source-id formats; keep both `zh-CN` and `en` todo headings parseable.
 - **Developed in public**: a pushed commit is public at once and for good, including its message, author and everything a later commit removes. Never push with `--no-verify`; write commit messages, code and docs without names, paths, accounts or details of real deployments.

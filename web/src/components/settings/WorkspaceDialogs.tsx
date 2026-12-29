@@ -6,12 +6,12 @@ import type { DomainConfig, DomainUsage } from "../../types";
 import { FieldError, StatusDot } from "../FormBits";
 import {
   Badge, Button, COLOR_SWATCHES, ColorPicker, Dialog, DialogContent, DialogDescription, DialogTitle,
-  Input, SegmentedControl, Switch, Textarea, Tooltip,
+  Input, Switch, Textarea, Tooltip,
 } from "../ui";
 import { ErrorAlert, LabelRow, TextField } from "./formBits";
 import type { SaveError } from "./ConfigDraftProvider";
 
-// Workspaces on the Sources page: workspace card, basic edit dialog, alias chips and the "new isolated workspace" dialog.
+// Workspaces on the Sources page: workspace card, basic edit dialog, alias chips and the "new workspace" dialog.
 
 export const EMPTY_USAGE: DomainUsage = { todo_items: 0, todo_open: 0, buckets: [], recent_messages: 0, spellings_in_use: [] };
 const norm = (s: string) => s.trim().toLowerCase();
@@ -65,7 +65,6 @@ export function WorkspaceCard({ domain: d, index, total, isNew, isDirty, usage, 
             {isNew && <Badge tone="indigo">{tc.isNew}</Badge>}
             {!isNew && isDirty && <Badge tone="warn">{tc.unsaved}</Badge>}
             {d.is_default && <Badge tone="dark">{tc.defaultDomain}</Badge>}
-            {d.isolation === "strict" && <Badge tone="neutral"><Lock className="h-3 w-3" />{tc.strict}</Badge>}
             {d.work && <Badge tone="neutral">{tc.work}</Badge>}
           </div>
           {d.description && <p className="truncate text-xs leading-relaxed text-stone-500">{d.description}</p>}
@@ -101,7 +100,6 @@ export function WorkspaceEditDialog({ domain: d, isNew, isDirty, anyDirty, savin
     ? (["label", "short_label", "brief_tag"] as const).map((k) => baseline[k]).filter((old, i, arr) => old && arr.indexOf(old) === i && inUse.has(norm(old)) && !spellingsOf(d).some((s) => norm(s) === norm(old)))
     : [];
   const toggleCards = [
-    { key: "isolation", title: tg.isolation, desc: d.isolation === "strict" ? tg.isolationStrictDesc : tg.isolationNormalDesc, control: <SegmentedControl value={d.isolation} onChange={(v) => onPatch({ isolation: v })} options={[{ value: "strict", label: tg.strict }, { value: "normal", label: tg.normal }]} /> },
     { key: "work", title: tg.work, desc: d.work ? tg.workOnDesc : tg.workOffDesc, control: <Switch checked={d.work} onCheckedChange={(v) => onPatch({ work: v })} label={d.work ? tg.on : tg.off} /> },
     { key: "calendar", title: tg.calendar, desc: d.calendar ? tg.calendarOnDesc : tg.calendarOffDesc, control: <Switch checked={Boolean(d.calendar)} onCheckedChange={(v) => onPatch({ calendar: v })} label={d.calendar ? tg.on : tg.off} /> },
   ];
@@ -281,7 +279,7 @@ export function AddWorkspaceDialog({ domains, reserved, idPattern, idPatternText
     if (labelError) return;
     if (idError || inboxError) { setShowAdvanced(true); return; }
     const l = label.trim();
-    onAdd({ id: effectiveId.trim(), label: l, short_label: l, brief_tag: l, aliases: [], color, inbox_dir: effectiveInbox.trim(), isolation: "strict", work: false, is_default: false, description: "" });
+    onAdd({ id: effectiveId.trim(), label: l, short_label: l, brief_tag: l, aliases: [], color, inbox_dir: effectiveInbox.trim(), work: false, is_default: false, description: "" });
   }
 
   return (

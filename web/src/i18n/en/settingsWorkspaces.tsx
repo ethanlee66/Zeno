@@ -2,8 +2,7 @@ import type { ReactNode } from "react";
 import type { Messages } from "../zh-CN";
 
 const workspaces = {
-  singleIntro: "Right now all to-dos and memory are shared. If you juggle a day job and a side business, create an isolated workspace to turn on the cross-workspace firewall.",
-  create: "New isolated workspace",
+  create: "New workspace",
   tabs: {
     aria: "View by workspace",
     all: "All",
@@ -58,7 +57,6 @@ const workspaces = {
     remove: "Remove",
     removeTitle: (name: string) => `Remove local repository "${name}"?`,
     removeDesc: (verify: boolean) => `It is only unregistered; the folder is not deleted. Applies on save.${verify ? "\nIts verification settings are removed too." : ""}`,
-    moveDesc: (from: string, to: string) => `After saving, "${from}" can no longer use this repository and "${to}" can. A strictly isolated workspace is involved, so check that "${to}" may see its contents.`,
     fieldLabels: { path: "Folder", stored_path: "Folder", name: "Name", keywords: "Keywords", about: "What it is for", cnb_repo: "Remote repository", edit_mode: "How agents edit it", workspace: "Workspace" } as Record<string, string>,
   },
   merge: {
@@ -66,7 +64,7 @@ const workspaces = {
     actionTip: "Move its to-dos, memory, sources and WeChat routing into the default space, then remove this workspace",
     actionAria: (label: string) => `Merge ${label} into the default space`,
     title: (label: string) => `Merge “${label}”`,
-    description: "Preview and run the merge of a workspace into a normal space",
+    description: "Preview and run the merge of a workspace into another one",
     close: "Close",
     dirtyTitle: "Unsaved changes first",
     dirtyDesc: "The merge rewrites the saved configuration directly. Save or discard the unsaved changes in the draft first.",
@@ -84,8 +82,6 @@ const workspaces = {
     tagPlaceholder: "e.g. side",
     tagUntaggable: "The name can't become a tag, so none by default",
     tagEmpty: "Enter a tag",
-    visibilityTitle: "Strict isolation ends. After the merge the following becomes visible to the default space (memory to every session):",
-    confirmStrict: "I understand it will no longer be isolated from the default space",
     planTitle: "What will happen",
     paths: (n: number) => `${n} ${n === 1 ? "path" : "paths"}`,
     aliases: (into: string, list: string) => `The old names (${list}) become aliases of “${into}”, so history keeps resolving`,
@@ -117,7 +113,6 @@ const workspaces = {
       personas: "Personas",
       skills: "Skills",
       hooks_bot: "Hooks and bot",
-      guard_terms: "Isolation terms",
       projects: "Projects",
       todos: "To-dos",
       todo_archives: "To-do archives",

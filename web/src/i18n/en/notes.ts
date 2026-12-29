@@ -14,8 +14,7 @@ const notes = {
   fields: {
     rootDir: "Vault folder path",
     rootDirPlaceholder: (win: boolean) => (win ? "C:\\Users\\you\\Vaults\\Work or ~/Vaults/Work" : "/Users/you/Vaults/Work or ~/Vaults/Work"),
-    rootDirHintSingle: "Must not be inside the Zeno data root.",
-    rootDirHint: "Ordinary spaces may share one vault. An isolated (strict) workspace needs its own folder — a separate vault or its own subfolder — that never overlaps another space; never inside the Zeno data root.",
+    rootDirHint: "Must not be inside the Zeno data root.",
     browseDir: "Browse…",
     pickPrompt: (label: string) => `Choose Obsidian vault folder for "${label}"`,
     pickFailed: "Failed to open folder picker",

@@ -2,12 +2,12 @@
 use super::{
     CANCELLED_MARKER, ChatRecord, ChatSession, ChatThoughtRecord, ChatTicket, ChatToolRecord, EnginePref,
     FollowupTurn, HANDOFF_NOTE, MAIN_SESSION_ID, ROLE_SUBAGENT_REPORT, RunCancel, SESSION_SEQ, SpawnItem,
-    bound_workspace, engine_pref::{default_pref, follows_default, requested_pref, validate_pref},
+    engine_pref::{default_pref, follows_default, requested_pref, validate_pref},
     history::{
         SystemParts, join_system_text, main_context_block, main_record_in_scope, persona_block, relevant_memory_block,
     },
     read_session, records::NativeHandle, rewind::{self, Rewind}, runs::{DeliveredSteer, SteerMode, SteerSlot},
-    sessions::{new_main_session, persist_main_turn, persist_turn, sweep_main_attachments, sweep_session_attachments},
+    sessions::{new_main_session, persist_main_turn, persist_turn, sweep_main_attachments, sweep_session_attachments, topic_domain},
     system_context::build_system_context, valid_session_id,
 };
 use crate::{
@@ -225,13 +225,14 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     let mut domain = if raw_domain.is_empty() || raw_domain == "all" { "all".into() } else {
         Todos::new(root).lookup(&raw_domain).map_err(TurnError::msg)?.ok_or_else(|| TurnError::coded("invalid_domain", format!("unknown domain: {raw_domain}")))?
     };
+    let req_sid = s(&body["session_id"]).trim().to_string();
+    if valid_session_id(&req_sid) && let Some(own) = topic_domain(root, &req_sid).map_err(TurnError::msg)? { domain = own; }
     let todo_id = first_str(body, &["todo_id"]).map(str::to_string);
     if let Some(tid) = todo_id.as_deref() {
         if domain == "all" { return Err(TurnError::coded("invalid_domain", "传入 todo_id 时必须指定明确的单域")); }
         Todos::new(root).get(&domain, tid).map_err(TurnError::msg)?.ok_or_else(|| TurnError::coded("invalid_todo_id", format!("todo_id {tid} 不属于域 {domain}")))?;
     }
 
-    let req_sid = s(&body["session_id"]).trim().to_string();
     let session_id = if req_sid.is_empty() {
         format!("s_{}", util::sha256(format!("{domain}|{}|{}|{user_msg}", iso_now(), SESSION_SEQ.fetch_add(1, Ordering::Relaxed)), 12))
     } else if valid_session_id(&req_sid) { req_sid } else { return Err(TurnError::coded("invalid_session_id", "session_id 格式无效")); };
@@ -251,24 +252,15 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     let (origin_channel, is_main, now_iso) = (first_str(body, &["channel"]).unwrap_or("desktop").to_string(), session_id == MAIN_SESSION_ID, iso_now());
     let from_owner = origin_channel == "desktop";
     let is_external_channel = !from_owner && followup.is_none();
-    // A topic auto-bound to a strict workspace (`bound_workspace`) or focused on a domain runs as that domain when the
-    // client still sends the overview (`all`); asking for a different concrete domain stays refused.
-    let bound = if is_main { None } else { bound_workspace(root, &session_id) };
     let mut session = match read_session(root, &session_id).map_err(TurnError::msg)? {
-        Some(mut existing) if !is_main => {
-            if existing.domain == "all" && let Some(w) = &bound { existing.domain = w.clone(); }
-            if existing.domain != domain {
-                if domain != "all" { return Err(TurnError::coded("domain_locked", format!("该会话已锁定域「{}」，不能跨域切换至「{domain}」", existing.domain))); }
-                domain = existing.domain.clone();
-            }
+        // A topic keeps the workspace it belongs to, whatever the client sends.
+        Some(existing) if !is_main => {
+            domain = existing.domain.clone();
             existing
         }
         Some(existing) => existing,
         None if is_main => new_main_session(&now_iso),
-        None => {
-            if domain == "all" && let Some(w) = bound { domain = w; }
-            ChatSession { id: session_id.clone(), domain: domain.clone(), todo_id: todo_id.clone(), created_at: now_iso.clone(), updated_at: now_iso.clone(), ..Default::default() }
-        }
+        None => ChatSession { id: session_id.clone(), domain: domain.clone(), todo_id: todo_id.clone(), created_at: now_iso.clone(), updated_at: now_iso.clone(), ..Default::default() },
     };
     if let Some(rw) = &rewind {
         if !from_owner { return Err(rewind::refusal(root, "rewind_unsupported")); }
@@ -295,13 +287,6 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     // is a server template: no memory retrieval or skill matching keyed on it.
     let query = if followup.is_some() { "" } else { user_msg.as_str() };
     let mem = crate::memory::inject_chat(root, &domain, query);
-    let ctx = build_system_context(root, &domain, effective_todo_id.as_deref(), &mem).map_err(TurnError::msg)?;
-    let system = join_system_text(SystemParts {
-        stable: ctx.stable, dynamic: ctx.dynamic, persona: persona_extra,
-        main_context: main_context_block(loc, &session, history_scope.as_deref()),
-        relevant_memory: relevant_memory_block(loc, &mem),
-        skills: if followup.is_some() { String::new() } else { crate::skills::render_matched_skills_block(root, &domain, "chat", &user_msg, 2) },
-    });
     let convo_messages = session.messages.iter().filter(|m| m.role != "system_event" && main_record_in_scope(m, history_scope.as_deref())).cloned().collect();
 
     let (_, cfg) = brain::load(root, &util::read_json(&root.join("config/events.json"))).map_err(|e| TurnError::msg(redact(&e, 200)))?;
@@ -318,7 +303,14 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
             None => default(),
         },
     };
-    let pref = pref.ok_or_else(|| TurnError::msg(format!("没有可用于对话的 AI 引擎：请在「设置 → AI 引擎」配置 Fast Brain，或安装并选择支持隔离对话的本地 CLI（{}）", providers::CHAT_PROVIDERS.join(" / "))))?;
+    let pref = pref.ok_or_else(|| TurnError::msg(format!("没有可用于对话的 AI 引擎：请在「设置 → AI 引擎」配置 Fast Brain，或安装并选择支持对话的本地 CLI（{}）", providers::CHAT_PROVIDERS.join(" / "))))?;
+    let ctx = build_system_context(root, &domain, effective_todo_id.as_deref(), &mem, crate::runners::is_external(&pref.provider)).map_err(TurnError::msg)?;
+    let system = join_system_text(SystemParts {
+        stable: ctx.stable, dynamic: ctx.dynamic, persona: persona_extra,
+        main_context: main_context_block(loc, &session, history_scope.as_deref()),
+        relevant_memory: relevant_memory_block(loc, &mem),
+        skills: if followup.is_some() { String::new() } else { crate::skills::render_matched_skills_block(root, &domain, "chat", &user_msg, 2) },
+    });
     {
         let mut slot = run_cancel.flags.steer();
         slot.started_iso = now_iso.clone();
@@ -552,9 +544,6 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
         sweep_main_attachments(root);
         result
     } else {
-        // Workspace auto-bound mid-turn (`zeno_prepare_worktree` on a strict repo): the in-memory session still says
-        // `all`, so fold the binding in before the save instead of overwriting it back to the overview.
-        if ctx.session.domain == "all" && let Some(w) = bound_workspace(root, &ctx.session_id) { ctx.session.domain = w; }
         ctx.session.updated_at = ts;
         if let Some(nh) = &effective_native { nh.store_in(&mut ctx.session); }
         let saved = persist_turn(root, &ctx.session, &records, || ctx.run_cancel.is_deleted()).unwrap_or_else(|e| {
@@ -564,14 +553,6 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
         if saved.is_some() { sweep_session_attachments(root); }
         (false, saved)
     };
-    // Topic auto-bound to a strict workspace during this turn: the console switches its focus and shows a notice.
-    let bound_domain = (!ctx.is_main && ctx.session.domain != ctx.domain).then(|| {
-        let label = Todos::new(root).registry().ok().and_then(|r| r.domains.iter().find(|d| d.id == ctx.session.domain).map(|d| d.label.clone()));
-        json!({"domain": ctx.session.domain, "bound_domain": ctx.session.domain, "bound_domain_label": label.unwrap_or_else(|| ctx.session.domain.clone())})
-    });
-    let add_bound = |frame: &mut Value| if let (Some(b), Some(obj)) = (bound_domain.as_ref().and_then(Value::as_object), frame.as_object_mut()) {
-        obj.extend(b.clone());
-    };
     // The stored user message, so that the client can edit it without reading the session again.
     let add_user = |frame: &mut Value| if let Some(seq) = saved_seq {
         frame["user_seq"] = json!(seq);
@@ -580,7 +561,6 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
     if let Some(err) = st.error {
         let code = st.error_code.as_deref().unwrap_or("turn_interrupted");
         let mut frame = json!({"ok": false, "code": code, "error": err, "session_id": ctx.session_id, "persisted": saved_seq.is_some()});
-        add_bound(&mut frame);
         add_user(&mut frame);
         if !images.is_empty() { frame["images"] = json!(images); }
         if !st.spawns.is_empty() { (frame["run_id"], frame["spawns"]) = (json!(st.run_id), json!(st.spawns)); }
@@ -592,7 +572,6 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
         "full_text": reply_text, "drafts": st.drafts_created,
         "duration_seconds": duration_seconds, "engine_notice": ctx.engine_notice, "persona": ctx.persona_json,
     });
-    add_bound(&mut done);
     add_user(&mut done);
     if !ctx.attachments.is_empty() { done["user_attachments"] = json!(ctx.attachments.iter().map(|a| &a.meta).collect::<Vec<_>>()); }
     if !images.is_empty() { done["images"] = json!(images); }

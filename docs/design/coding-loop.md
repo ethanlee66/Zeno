@@ -2,6 +2,8 @@
 
 > **English summary:** Design of the verification-first coding loop (implemented, off by default): after an approved task session finishes, Zeno snapshots the real worktree, assigns a risk tier, runs deterministic gates, shows the session's own summary (the zero-context read-only review was removed on 2026-12-15, see §9), optionally sends bounded rework back to the session (only for `verify.mode: active` repos), and assembles an evidence-based delivery pack — never pushing or sending anything itself. English overview: [../coding-loop.md](../coding-loop.md). The document below is in Chinese.
 
+> **2026-12-29：严格隔离已移除，工作区只表示归属。** 下文关于严格隔离工作区、域守卫（`domain_guard`）和话题绑定工作区的内容是历史记录。
+
 > **部分内容已被 [zeno-dispatcher.md](zeno-dispatcher.md) 取代（2026-12-26）**：任务卡片、卡片上的操作与全自动已删除；先出方案的审批改在子话题和来源话题里进行，批准必须带 `expected_hash`。当前的检查方式见 [../coding-loop.md](../coding-loop.md)。
 >
 > 状态：已落地（2026-12-10）—— 2026-12-09 拍板（方案 C，默认配置见 §8），M1–M4 均已实现并合入主干；默认关闭（`events.json` 的 `coding_loop.enabled=false`），自动返工仅对 `verify.mode: active` 的仓库生效。

@@ -89,7 +89,6 @@ pub fn try_execute_chat_acp(
     prompt: &str,
     images: &providers::ChatImages,
     session_id: &str,
-    domain: &str,
     channels: &providers::ChatChannels,
     cancel: Option<&(dyn Fn() -> bool + Sync)>,
     on_event: &mut dyn FnMut(providers::ChatStreamEvent),
@@ -101,7 +100,7 @@ pub fn try_execute_chat_acp(
         Some(b) => b,
         None => return Some(Err("未找到 CLI 可执行文件：agy（请确认已安装并在 PATH / 自定义路径中可用）".into())),
     };
-    let mut access = match providers::chat_turn_access_with_extra(root, domain, images, &channels.extra_read_dirs) {
+    let mut access = match providers::chat_turn_access_with_extra(root, session_id, images, &channels.extra_read_dirs) {
         Ok(a) => a,
         Err(e) => return Some(Err(e)),
     };

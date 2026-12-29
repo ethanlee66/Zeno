@@ -16,7 +16,7 @@ const memory = {
     dreamMode: { off: "关闭", shadow: "影子（只记审计）", propose: "出提案" },
     dreamDrop: {
       invalid_op: "格式无效", no_evidence: "无证据", foreign_src: "证据不属于本工作区", fake_excerpt: "引文非原文", origin_matrix: "来源不可生成该类型",
-      unknown_id: "条目不存在", stale_id: "条目已变化", domain_guard: "触发工作区隔离", duplicate: "重复", low_confidence: "置信度不足",
+      unknown_id: "条目不存在", stale_id: "条目已变化", duplicate: "重复", low_confidence: "置信度不足",
       over_cap: "超出每晚上限", rejected_before: "曾被驳回", invalid: "校验未通过",
     } as Record<string, string>,
     dreamReason: {
@@ -54,7 +54,6 @@ const memory = {
     metaBy: (s: string) => `来源：${s}`,
     loadFailed: "加载记忆失败",
     historyFailed: "历史检索失败",
-    withWarnings: (done: string, warnings: string[]) => `${done}；注意：${warnings.join("；")}`,
     writeFailed: "记忆写入失败",
     updated: "已更新该条记忆",
     restoreTitle: "恢复这条记忆？",
@@ -75,7 +74,7 @@ const memory = {
     historyTip: "跨月全文检索微信、飞书、Slack、归档待办与历史记忆",
     history: "全库历史",
     showArchived: "显示已归档",
-    helpTip: "你的修改直接生效，改之前会自动备份，归档的随时能恢复。全局记忆在所有工作区都会用到，别写只属于某个隔离工作区的敏感信息。",
+    helpTip: "你的修改直接生效，改之前会自动备份，归档的随时能恢复。",
     collapse: "收起",
     new: "新增",
     budget: (chars: number, max: number, over: boolean) => `${chars} / ${max} 字${over ? "（已超预算，建议拆分实体页）" : ""}`,
@@ -83,7 +82,6 @@ const memory = {
     domainPlaceholder: (mod: string) => `输入一条本工作区事实记忆（≤200 字，${mod}Enter 保存）…`,
     until: "到期日",
     clearUntil: "清除到期日",
-    globalWarn: "全局可见，勿含隔离工作区的敏感信息",
     splitPicked: (n: number) => `已选 ${n} 条：拆分到实体页后，工作区记忆只留一条索引，这些条目只在相关时按需检索。`,
     entityName: "实体名（页标题）",
     entityTitleAria: "实体页标题",

@@ -7,7 +7,7 @@ Status: phase 1–3 (backend config, IMAP and EWS providers, normalization, pipe
 ## Goals
 
 - Read-only ingestion of email into the existing per-domain pipeline (prescreen → single-shot triage → todos /
-  brief), with **several accounts per domain** and strict domain isolation.
+  brief), with **several accounts per domain**; every message belongs to one domain.
 - Keep only what triage needs: metadata plus a short cleaned snippet. Never raw messages, full bodies or
   attachment contents.
 - Never send, move, flag, delete or mark mail as read.
@@ -175,7 +175,7 @@ own domains), `attachments[{name, size}]`, `invites[{method, summary, start, end
   notification style senders.
 - Retention: records older than 30 days are dropped from `latest.json` (cap 1000).
 
-## Privacy and isolation
+## Privacy and attribution
 
 - Snapshots live under the domain's own `inbox_dir`, are 0600, gitignored (`inbox/*`) and
   rejected by `scripts/check-leaks.mjs` before a push.

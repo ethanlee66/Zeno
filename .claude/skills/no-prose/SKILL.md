@@ -21,7 +21,7 @@ Core principle: **every line of prose in an agent instruction file consumes cont
    | **Mechanizable now** (grep/AST script, type constraint, clippy rule, unit or runtime test) | Convert into a deterministic check (or open a focused follow-up), then delete the prose. |
    | **Stale or contradicted by code** | Verify against real source files and delete immediately. |
    | **Duplicated across files** | Keep one canonical source of truth; replace copies with a link. |
-   | **Irreducible judgment** (domain-isolation red lines, UX taste not yet lintable) | Rewrite as a crisp bullet with concrete file/symbol anchors. |
+   | **Irreducible judgment** (human-approval red lines, UX taste not yet lintable) | Rewrite as a crisp bullet with concrete file/symbol anchors. |
 
 3. **Trim without losing clarity**
    - Remove historical narratives ("we used to…"), apologetic hedging, and long examples that duplicate code.

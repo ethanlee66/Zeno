@@ -59,7 +59,6 @@ export interface SaveNoteResponse {
   title: string;
   obsidian_uri?: string;
   extra_saved?: Array<{ path: string; obsidian_uri?: string }>;
-  warnings?: string[];
   error?: string;
 }
 

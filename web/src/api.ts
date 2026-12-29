@@ -160,7 +160,7 @@ export async function saveConfig(payload: {
   throw new ApiError(apiErrorText(data, tr().errors.http(res.status)), res.status, data);
 }
 
-/** Merge a workspace into a normal space (dry run or apply). Refusals come back as `{ok: false, code, reasons?}`. */
+/** Merge a workspace into another one (dry run or apply). Refusals come back as `{ok: false, code, reasons?}`. */
 export async function mergeWorkspace(payload: MergeRequest): Promise<MergeResponse> {
   const { res, data } = await rawPost("/api/config/merge", payload);
   if (data && typeof data === "object" && typeof data.ok === "boolean" && (data.ok || typeof data.code === "string")) return data as MergeResponse;
@@ -517,8 +517,6 @@ export const sendSessionMessage = ({ scope, ...fields }: SessionModelFields & {
   proposal?: ActionProposal | null;
   queue?: SessionQueueView;
   todo_moved?: boolean;
-  /** Repo picked across workspaces: started anyway, flagged for the owner. */
-  workspace_warning?: { code: "cross_strict" | "pool_to_strict" | "ambiguous_owner" | "owner_unknown"; todo_domain: DomainId; repo_workspace: string; message: string };
 }>("/api/sessions/send", { ...scopeFields(scope), ...fields }, "todoAdeSend");
 
 /** How often the owner sent exactly the predicted next input, per workspace. */

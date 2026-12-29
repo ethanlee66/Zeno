@@ -136,15 +136,7 @@ pub fn hand_off(root: &Path, h: HandOff) -> Result<Dispatch> {
             (store::Target { domain, ..Default::default() }, clip(&crate::util::clean(&request), validate::TITLE_MAX_CHARS - 1))
         }
     };
-    crate::domain_guard::enforce(root, "zeno_dispatch", &target.domain, &[&request])?;
-    // Tool output of an "all" reply may touch any workspace: what belongs to another one stays behind.
-    let mut context = h.context;
-    for c in &mut context {
-        let mut kept = vec![];
-        for line in c.lines() { if crate::domain_guard::check(root, &target.domain, &[line])?.is_empty() { kept.push(line); } }
-        *c = kept.join("\n");
-    }
-    context.retain(|c| !c.trim().is_empty());
+    let context: Vec<String> = h.context.into_iter().filter(|c| !c.trim().is_empty()).collect();
     let inputs: Vec<InputRef> = crate::task_session::chat_refs(root, &h.turn.session_id, h.attachments)
         .and_then(|refs| crate::task_session::resolve_inputs(root, &target.domain, &refs))?;
     let d = insert(root, &target, &title, Dispatch {

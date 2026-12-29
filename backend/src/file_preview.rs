@@ -2,7 +2,7 @@
 //! Ask Zeno chat attachments, and harvested task-session deliverables.
 //!
 //! Security invariants:
-//! - Strict domain / session isolation: targets resolve only through [`attachments::lookup`],
+//! - Targets resolve only through [`attachments::lookup`],
 //!   [`chat_attachments::lookup`], or [`task_session::serve`], never arbitrary filesystem paths.
 //! - Regular-file + content-hash checks on every read.
 //! - Inline HTTP serving (`inline=1`) is permitted **only** when magic bytes match a raster image

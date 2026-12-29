@@ -1,6 +1,6 @@
 # Contributing to Zeno
 
-Thanks for your interest! Zeno handles private messages and can trigger agents with write access, so changes are reviewed with security and domain isolation in mind. Please read [SECURITY.md](SECURITY.md) and the agent rules in [templates/root/en/CLAUDE.md](templates/root/en/CLAUDE.md) first ([CLAUDE.md](CLAUDE.md) is the guide for coding agents working on this repository).
+Thanks for your interest! Zeno handles private messages and can trigger agents with write access, so changes are reviewed with security in mind. Please read [SECURITY.md](SECURITY.md) and the agent rules in [templates/root/en/CLAUDE.md](templates/root/en/CLAUDE.md) first ([CLAUDE.md](CLAUDE.md) is the guide for coding agents working on this repository).
 
 ## Development setup
 
@@ -37,7 +37,7 @@ cargo test --locked --manifest-path backend/Cargo.toml
 
 - **i18n**: every user-visible console string goes through `web/src/i18n` with both `zh-CN` and `en` entries (the `en` messages are type-checked against `zh-CN`). Don't add literal UI text in components; `pnpm check:i18n` must not report new hits. Backend user-facing messages use `backend/src/i18n.rs`.
 - **Console UI**: follow [`web/AGENTS.md`](web/AGENTS.md) (type scale, colors, components from `web/src/components/ui/`, no native form controls).
-- **Domain isolation and human-in-the-loop are invariants**: new tools or collectors must require a single explicit domain, stay read-only towards external services, and route every external write through an approval.
+- **Human-in-the-loop and attribution are invariants**: new collectors stay read-only towards external services, every external write goes through an approval, every record names the workspace it belongs to, and unattended runs stay bound to one workspace.
 - **Secrets**: only Keychain service names or environment variable names in config; never log token values.
 - **Stable formats**: todo task lines, inline tokens (`due:` / `snooze:` / `status:`) and source IDs are parsed by the console — keep backward compatibility, including both zh-CN and en headings.
 - **Names**: MCP tools are `zeno_*`; legacy names are accepted only at the compatibility sites listed in [docs/MIGRATING.md](docs/MIGRATING.md).

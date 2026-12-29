@@ -2,6 +2,8 @@
 
 > **English summary:** How Zeno learns to need less steering in Todo / task sessions. (1) Merging, pushing and publishing happen only when the owner names them in the current message; agreement such as "OK" or "continue" never counts, and `git push` is locked in every other turn. (2) Agents end each reply with a `zeno-next` block, which the console shows as a one-click button for the owner's most likely next line; the hit rate is counted per workspace. (3) A nightly habits pass reads what the owner typed after an agent stopped. The same kind of answer in at least three messages over at least two sessions becomes a habit of that workspace and reaches its new sessions without asking. A habit the owner still has to ask for is reworded once, then stopped; one the owner contradicts is stopped at once; the owner can undo any of them. Only extending a habit to every workspace needs approval, and no habit can permit a release, a production change, an outbound message or a price. Sending the predicted line automatically is a later step and not implemented. The document below is in Chinese; the code is authoritative.
 
+> **2026-12-29：严格隔离已移除，工作区只表示归属。** 下文关于严格隔离工作区、域守卫（`domain_guard`）和话题绑定工作区的内容是历史记录。
+
 > 状态：第 1–3 步已实现（2026-12-23）；第 4 步（自动发送）未实现。
 > 本文件不含任何凭据或个人数据；示例中的话术与 ID 均为占位。
 

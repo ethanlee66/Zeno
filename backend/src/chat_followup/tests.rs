@@ -70,7 +70,7 @@ fn answer(text: &str) -> String { sse(&[json!({"model": "mock-1", "choices": [{"
 /// Domain `work` (manual); a fake external runner that allows sub-agents, records starts and reports a session as
 /// running until `status/<session id>` holds its final snapshot. The follow-up channel is on.
 fn env() -> Env {
-    let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
+    let tmp = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]));
     let r = fs::canonicalize(tmp.path()).unwrap();
     for d in ["starts", "status"] { fs::create_dir_all(r.join(d)).unwrap(); }
     crate::testkit::set_external_runner(&r, "stub", "bin/runner", &format!(

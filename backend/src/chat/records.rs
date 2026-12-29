@@ -185,7 +185,7 @@ pub struct NativeResumeContext {
 
 /// Raised when the chat rules change what Zeno may do: a resumed native session only knows the rules it was started
 /// with, so older ones start afresh (with the conversation's history).
-pub(super) const RULES_REV: u32 = 1;
+pub(super) const RULES_REV: u32 = 2;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct NativeHandle {

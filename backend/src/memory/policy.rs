@@ -1,15 +1,15 @@
-//! Memory scope & write policy: scope resolution (registry aliases; the default normal pool is the global layer),
+//! Memory scope & write policy: scope resolution (registry aliases; the default pool is the global layer),
 //! domain attribution of legacy global lines, proposal target gating, same-scope near-duplicate checks that never echo
 //! text, and the code-computed origin (§4.2 / §4.3): evidence scope, origin derivation and the origin → kind matrix.
 use super::facts::{self, Fact, FactKind, Origin, Scope};
-use crate::{config::{Domains, Isolation}, evidence::{Direction, Evidence, Source}, todos::Todos, util::Result};
+use crate::{config::Domains, evidence::{Direction, Evidence, Source}, todos::Todos, util::Result};
 use std::path::Path;
 
-/// The default pool (lightweight workspaces, owner decision 2026-12-20): the registry's default domain when its
-/// isolation is `normal`. It has no memory layer of its own — its facts, people, projects and preferences live in the
-/// global ("通用个人") layer. A strict default domain, and every other domain, keep their own domain file.
+/// The default pool (lightweight workspaces, owner decision 2026-12-20): the registry's default domain. It has no memory
+/// layer of its own — its facts, people, projects and preferences live in the global ("通用个人") layer. Every other
+/// domain keeps its own domain file.
 pub fn pool_domain(reg: &Domains) -> Option<String> {
-    reg.domains.iter().find(|d| d.is_default && d.isolation == Isolation::Normal).map(|d| d.id.clone())
+    reg.domains.iter().find(|d| d.is_default).map(|d| d.id.clone())
 }
 
 /// [`pool_domain`] of the data root's registry (`None` when the registry cannot be read).
@@ -150,18 +150,11 @@ pub fn check_duplicate(root: &Path, scope: &Scope, text: &str) -> Result<()> {
     }
 }
 
-/// Evidence a proposal in `scope` may cite. A domain accepts its own raw records plus the owner's all-view chat
-/// turns (owner words are not another domain's data; the text itself still passes domain_guard). Global accepts the
-/// owner's own words from any view — owner-typed chat and session turns and decisions (by code-decided direction) — plus the
-/// `pool`'s own raw records (WeChat / Feishu / mail / task cards of the default pool, whose memory is the global
-/// layer). Webhook-relayed chat turns (inbound) and any other domain's raw records are never global evidence.
-pub fn evidence_in_scope(scope: &Scope, ev: &Evidence, pool: Option<&str>) -> bool {
-    match scope {
-        Scope::Global if ev.source == Source::Chat && ev.direction == Direction::Inbound => false,
-        Scope::Global => (matches!(ev.source, Source::Chat | Source::Decision | Source::Session) && matches!(ev.direction, Direction::Owner | Direction::Decision))
-            || pool.is_some_and(|p| ev.domain == p),
-        Scope::Domain(d) => ev.domain == *d || (ev.source == Source::Chat && ev.domain == "all"),
-    }
+/// Evidence a proposal in `scope` may cite: anything the owner can read, except that words relayed into a chat by a
+/// webhook never back global memory. Which workspace a record came from does not matter here; the nightly runs cite only
+/// their own workspace's corpus (`dream::corpus`), and `check_global_evidence` asks for the owner's own words where needed.
+pub fn evidence_in_scope(scope: &Scope, ev: &Evidence) -> bool {
+    !(*scope == Scope::Global && ev.source == Source::Chat && ev.direction == Direction::Inbound)
 }
 
 /// Origin from code-decided directions (unresolvable evidence counts as inbound). The weakest evidence wins, so one
@@ -191,14 +184,6 @@ pub fn quotes(text: &str, excerpt: &str) -> bool {
 pub fn check_global_evidence(target: &str, dirs: &[Direction]) -> Result<()> {
     if target == "memory" || (dirs.contains(&Direction::Owner) && derive_origin(dirs) != Origin::Inbound) { Ok(()) }
     else { Err("人格与全局决策只能依据主人本人的发言（可附拍板），不接受他人消息或无法核实的证据".into()) }
-}
-
-/// A chat focused on one domain may only propose into that domain or global (`focus` canonical id or `all`).
-pub fn check_focus(scope: &Scope, focus: Option<&str>) -> Result<()> {
-    match (scope, focus.map(str::trim)) {
-        (Scope::Domain(d), Some(f)) if f != "all" && f != d => Err(format!("本会话聚焦域 `{f}`，不能提议写入域 `{d}`（严禁串域）")),
-        _ => Ok(()),
-    }
 }
 
 /// §4.2 origin → kind matrix. `decisions` = distinct decision evidences backing the op. Conflicts only flag a
@@ -281,13 +266,13 @@ mod tests {
     fn pool_is_the_global_layer_for_scope_attribution_and_evidence() {
         let root = crate::testkit::root_with_domains(serde_json::json!([
             {"id": "personal", "label": "个人", "aliases": ["私聊"], "is_default": true},
-            {"id": "company", "label": "Acme", "aliases": ["acme"], "isolation": "strict"},
-            {"id": "side", "label": "Side", "isolation": "normal"}
+            {"id": "company", "label": "Acme", "aliases": ["acme"]},
+            {"id": "side", "label": "Side"}
         ]));
         let r = root.path();
         assert_eq!(pool_id(r).as_deref(), Some("personal"));
         assert_eq!(resolve_scope(r, "私聊").unwrap(), Scope::Global);
-        assert_eq!(resolve_scope(r, "side").unwrap(), Scope::Domain("side".into()), "other normal domains keep their own file");
+        assert_eq!(resolve_scope(r, "side").unwrap(), Scope::Domain("side".into()), "other domains keep their own file");
         assert_eq!(lookup_domain(r, "私聊").unwrap().as_deref(), Some("personal"));
         assert!(is_pool(r, "personal") && !is_pool(r, "global") && !is_pool(r, "company"));
         assert_eq!(write_target(r, "personal"), ("global".into(), "memory"));
@@ -298,20 +283,9 @@ mod tests {
         assert_eq!(attribute(&n, None, "**Acme · 看板**").as_deref(), Some("company"));
         assert_eq!(decision_row_scope(&n, "个人"), RowScope::Global);
         assert!(names_pool(&n, "personal") && !names_pool(&n, "company"));
-        // A strict default domain is not a pool.
-        let strict = crate::testkit::root_with_domains(serde_json::json!([{"id": "work", "label": "Work", "is_default": true, "isolation": "strict"}]));
-        assert_eq!((pool_id(strict.path()), resolve_scope(strict.path(), "work").unwrap()), (None, Scope::Domain("work".into())));
-        // Global evidence: owner words from any view + the pool's own raw records; never strict raw records.
-        let ev = |source, domain: &str, direction| Evidence { id: "x".into(), source, domain: domain.into(), direction, ts: String::new(), text: String::new() };
-        let pool = Some("personal");
-        assert!(evidence_in_scope(&Scope::Global, &ev(Source::Wechat, "personal", Direction::Inbound), pool));
-        assert!(evidence_in_scope(&Scope::Global, &ev(Source::Mail, "personal", Direction::Inbound), pool));
-        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Wechat, "company", Direction::Owner), pool));
-        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Feishu, "side", Direction::Owner), pool));
-        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Wechat, "personal", Direction::Inbound), None));
-        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Task, "company", Direction::Owner), pool), "a strict domain's task card is its own record");
-        assert!(evidence_in_scope(&Scope::Global, &ev(Source::Task, "personal", Direction::Inbound), pool));
-        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Chat, "personal", Direction::Inbound), pool), "webhook-relayed turns never");
+        // Every default workspace is the pool, whatever its name.
+        let other = crate::testkit::root_with_domains(serde_json::json!([{"id": "work", "label": "Work", "is_default": true}]));
+        assert_eq!((pool_id(other.path()).as_deref(), resolve_scope(other.path(), "work").unwrap()), (Some("work"), Scope::Global));
     }
 
     #[test]
@@ -323,18 +297,16 @@ mod tests {
         for k in FactKind::ALL { assert!(check_origin(k, Origin::Owner, 0, min).is_ok()); }
         assert!(check_origin(Rule, Origin::Decision, 2, min).is_ok() && check_origin(Rule, Origin::Decision, 1, min).is_err());
         assert!(check_origin(Person, Origin::Decision, 5, min).is_err() && check_origin(Rule, Origin::Legacy, 9, min).is_err());
-        let ev = |source, domain: &str| Evidence { id: "x".into(), source, domain: domain.into(), direction: Direction::Owner, ts: String::new(), text: String::new() };
-        let sw = Scope::Domain("studio".into());
-        assert!(evidence_in_scope(&sw, &ev(Source::Wechat, "studio"), None) && !evidence_in_scope(&sw, &ev(Source::Wechat, "company"), None));
-        assert!(evidence_in_scope(&sw, &ev(Source::Chat, "all"), None) && !evidence_in_scope(&sw, &ev(Source::Chat, "company"), None));
-        assert!(!evidence_in_scope(&sw, &ev(Source::Wechat, "all"), None) && !evidence_in_scope(&sw, &ev(Source::Wechat, "personal"), Some("personal")));
-        assert!(evidence_in_scope(&Scope::Global, &ev(Source::Chat, "company"), None) && evidence_in_scope(&Scope::Global, &ev(Source::Decision, "studio"), None));
-        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Feishu, "studio"), None) && !evidence_in_scope(&Scope::Global, &ev(Source::Wechat, "personal"), None));
-        assert!(evidence_in_scope(&Scope::Global, &ev(Source::Session, "company"), None) && evidence_in_scope(&Scope::Domain("company".into()), &ev(Source::Session, "company"), None));
-        assert!(!evidence_in_scope(&sw, &ev(Source::Session, "company"), None) && !evidence_in_scope(&sw, &ev(Source::Session, "all"), None), "a session's turns stay in its domain");
-        assert!(!evidence_in_scope(&Scope::Global, &Evidence { direction: Direction::Inbound, ..ev(Source::Session, "company") }, None));
-        let hook_turn = Evidence { direction: Direction::Inbound, ..ev(Source::Chat, "studio") };
-        assert!(!evidence_in_scope(&Scope::Global, &hook_turn, None), "webhook-relayed chat turns are inbound: never global evidence");
+        let ev = |source, domain: &str, direction| Evidence { id: "x".into(), source, domain: domain.into(), direction, ts: String::new(), text: String::new() };
+        // Any record the owner can read may be cited, whichever workspace it came from …
+        for scope in [Scope::Global, Scope::Domain("studio".into())] {
+            for source in [Source::Wechat, Source::Feishu, Source::Mail, Source::Task, Source::Session, Source::Decision, Source::Chat] {
+                for domain in ["studio", "company", "all"] { assert!(evidence_in_scope(&scope, &ev(source, domain, Direction::Owner)), "{scope:?} {source:?} {domain}"); }
+            }
+        }
+        // … except words a webhook relayed into a chat, which never back global memory.
+        let relayed = ev(Source::Chat, "studio", Direction::Inbound);
+        assert!(!evidence_in_scope(&Scope::Global, &relayed) && evidence_in_scope(&Scope::Domain("studio".into()), &relayed));
     }
 
     #[test]
@@ -366,10 +338,6 @@ mod tests {
             assert!(check_change(k, Origin::Decision, 1, 2).is_err() && check_change(k, Origin::Decision, 2, 2).is_ok(), "{k:?}");
         }
         for k in [Person, Project, Fact, Conflict] { assert!(check_change(k, Origin::Inbound, 0, 2).is_ok(), "{k:?}"); }
-        // A focused chat proposes into its own domain or global only.
-        let sw = Scope::Domain("studio".into());
-        assert!(check_focus(&sw, Some("company")).is_err() && check_focus(&sw, Some("studio")).is_ok() && check_focus(&sw, Some("all")).is_ok() && check_focus(&sw, None).is_ok());
-        assert!(check_focus(&Scope::Global, Some("company")).is_ok());
     }
 
     #[test]

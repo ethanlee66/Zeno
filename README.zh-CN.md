@@ -6,7 +6,7 @@
 
 **本地优先的个人 Agent —— 不只是收拢待办，在每一条 Todo 里直接把活干完。**
 
-把飞书、企微、Slack、微信、邮件与 Git 信号采集到本机——默认一个零配置空间，只在需要防火墙时才建隔离工作区——经本地规则预筛沉淀为待办；点开任意 Todo 就能直接让本机 AI 查上下文、按需拉分支改代码、跑测试、审文档并按你自己的语气拟好回复草稿，所有对外写操作都由你明确拍板，无论在电脑端还是通过私网配对的安卓手机。
+把飞书、企微、Slack、微信、邮件与 Git 信号采集到本机——默认一个零配置空间，想分清事情归谁时再建工作区——经本地规则预筛沉淀为待办；点开任意 Todo 就能直接让本机 AI 查上下文、按需拉分支改代码、跑测试、审文档并按你自己的语气拟好回复草稿，所有对外写操作都由你明确拍板，无论在电脑端还是通过私网配对的安卓手机。
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0 许可证" /></a>
@@ -45,7 +45,7 @@
 
 ## 待办即工作台
 
-在传统待办工具里，记下 Todo 只是开始——你还得切回聊天软件翻上下文、打开终端或 IDE 查文档改代码、再手写回复。在 Zeno 里，**每一条待办本身就是一个绑定了所在工作区安全边界的 Agent 工作台**：
+在传统待办工具里，记下 Todo 只是开始——你还得切回聊天软件翻上下文、打开终端或 IDE 查文档改代码、再手写回复。在 Zeno 里，**每一条待办本身就是一个能直接动手的 Agent 工作台**：
 
 1. **按 Agent 状态分组、带全量上下文与可视化附件进场**：待办按当前状态自动归入 **轮到你 / Zeno 正在处理 / 待办** 并附带运行与完成动效；原消息前后对话窗口与飞书 / 企微 / 微信 / 邮件附件以图片缩略图与分类文件卡片挂在待办下，图片、PDF、Office 文档、电子表格、Markdown 与代码均支持内联预览。
 2. **无模式直接动手干活**：直接在待办底部发指令（配备统一模型选择器与镜头光圈推理深度旋钮）——默认零 Git 开销只读直通已登记的代码仓（也可手选本机任意文件夹）；排查问题、核对文档直接答复，需要改代码时 Agent 在同回合内按需拉出隔离 Git Worktree 分支（`zeno_prepare_worktree`）修改并跑通测试，不污染主分支、不断原生 `--resume`。
@@ -60,7 +60,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>🗂️ 本地优先 &amp; 轻量工作区</h3>
-      <p>全部状态落在本地纯文件（<code>todos/*.md</code>、<code>inbox/</code>、<code>memory/</code>）。开箱即用一个零配置的默认空间，只在需要时新建<strong>隔离工作区</strong>：隔离工作区之间、以及与默认空间之间互不可见（代码仓、收件箱、待办、记忆、笔记），普通空间则互通；绑定到工作区的运行与对话中，本地 MCP 拒绝跨工作区调用。不再需要隔离时，可随时把工作区合并回默认空间（合并向导或 <code>zeno-domains merge</code>）。</p>
+      <p>全部状态落在本地纯文件（<code>todos/*.md</code>、<code>inbox/</code>、<code>memory/</code>）。开箱即用一个零配置的默认空间，需要时再新建<strong>工作区</strong>，让每条待办、消息、代码仓与记忆都标明归属。Agent 先看所属的工作区，任务需要时也能使用其他工作区。不再需要时，可随时把工作区合并回默认空间（合并向导或 <code>zeno-domains merge</code>）。</p>
     </td>
     <td width="50%" valign="top">
       <h3>✅ 默认人在回路、可控沙箱与发布锁</h3>
@@ -91,7 +91,7 @@
   <tr>
     <td width="50%" valign="top">
       <h3>📓 个人记忆、自学习习惯与 Obsidian 库</h3>
-      <p>记忆按语义分组（待裁决、约定、承诺与已知事实），并能从你在待办会话中的反馈自动学习<a href="docs/design/owner-habits.md">协作习惯</a>——附带你的原话依据、支持自我纠偏与一键撤销。普通空间可共用一个本地 Obsidian 库，隔离工作区使用独立文件夹（<code>config/notes.json</code>），支持增量全文索引、MCP 笔记工具、一键导出、修改已有笔记走审批提案与可选只读记忆镜像。</p>
+      <p>记忆按语义分组（待裁决、约定、承诺与已知事实），并能从你在待办会话中的反馈自动学习<a href="docs/design/owner-habits.md">协作习惯</a>——附带你的原话依据、支持自我纠偏与一键撤销。各工作区可以共用一个本地 Obsidian 库，也可以各用各的（<code>config/notes.json</code>），支持增量全文索引、MCP 笔记工具、一键导出、修改已有笔记走审批提案与可选只读记忆镜像。</p>
     </td>
     <td width="50%" valign="top">
       <h3>📱 可选远程访问与安卓伴侣 App</h3>
@@ -137,7 +137,7 @@
   .\bin\zeno-server.exe --demo
   ```
 
-首次启动后确认[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`），在欢迎向导中一步选好已检测到的本机 AI CLI（如 Claude Code / `agy`）或直接内联配置 **Fast Brain**（内置 DeepSeek、OpenRouter、OpenAI、Anthropic、Gemini 与本地 Ollama 预设，API Key 直存系统凭据库；详见 [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md)）。无需先配置工作区，所有内容默认进入同一个默认空间。完成后将直接进入**问 Zeno**，通过自然对话即可接入数据源、设置微信分流规则，并按需创建隔离工作区（需填密钥或扫码/OAuth 授权时自动弹出内联配置卡片，原始凭据绝不进入对话上下文）；你也可以随时在**设置 → 数据源**（数据源与隔离工作区）与**设置 → AI 引擎**中手动配置。仅在接入飞书或企业微信时才分别需要安装 `lark-cli` 或 `wecom-cli`。
+首次启动后确认[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`），在欢迎向导中一步选好已检测到的本机 AI CLI（如 Claude Code / `agy`）或直接内联配置 **Fast Brain**（内置 DeepSeek、OpenRouter、OpenAI、Anthropic、Gemini 与本地 Ollama 预设，API Key 直存系统凭据库；详见 [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md)）。无需先配置工作区，所有内容默认进入同一个默认空间。完成后将直接进入**问 Zeno**，通过自然对话即可接入数据源、设置微信分流规则，并按需创建工作区（需填密钥或扫码/OAuth 授权时自动弹出内联配置卡片，原始凭据绝不进入对话上下文）；你也可以随时在**设置 → 数据源**（数据源与工作区）与**设置 → AI 引擎**中手动配置。仅在接入飞书或企业微信时才分别需要安装 `lark-cli` 或 `wecom-cli`。
 
 ### 2. 从源码构建
 
@@ -214,7 +214,7 @@ flowchart LR
 
     subgraph Local["你的本机（本地优先）"]
         C["zeno-sync & 事件路由<br/>（本地预筛 · 2–5 分钟分拣）"]
-        D[("隔离数据目录<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
+        D[("独立数据目录<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
         V[("本地 Obsidian 库<br/>（可共用或按工作区独立 · 可选）")]
         M["本地 MCP 服务<br/>（zeno-mcp · 工作区校验）"]
         UI["React 控制台 (:3721)<br/>待办工作台 · 问 Zeno · 桌面端"]
@@ -255,7 +255,7 @@ flowchart LR
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/console-settings-zh.png" alt="设置" width="100%" />
-      <p align="center"><strong>设置</strong> —— 通用偏好（深浅主题、免打扰、代理时区、快捷键与导出）、数据源连接、微信群聊勾选与 AI 自动归类、隔离工作区、远程访问与 Obsidian 本地库配置。</p>
+      <p align="center"><strong>设置</strong> —— 通用偏好（深浅主题、免打扰、代理时区、快捷键与导出）、数据源连接、微信群聊勾选与 AI 自动归类、工作区、远程访问与 Obsidian 本地库配置。</p>
     </td>
   </tr>
 </table>

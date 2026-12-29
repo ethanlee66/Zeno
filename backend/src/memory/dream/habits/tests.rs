@@ -1,7 +1,7 @@
 use super::*;
 use crate::{evidence::tests::{fixture, runner_session}, session_store::runner};
 
-/// `work` (strict): the owner asks for a plain conclusion three times in two sessions, and once what a change affects.
+/// `work`: the owner asks for a plain conclusion three times in two sessions, and once what a change affects.
 fn habits_root() -> tempfile::TempDir {
     let root = fixture();
     let reply = |text: &str, turn: u64| json!({"role": "assistant", "text": text, "turn": turn});
@@ -147,21 +147,14 @@ fn a_habit_never_loosens_the_release_boundary() {
 }
 
 #[test]
-fn only_a_habit_free_of_strict_words_can_be_offered_to_every_workspace() {
+fn a_habit_shown_often_enough_can_be_offered_to_every_workspace() {
     let root = habits_root();
     let r = root.path();
-    util::write_json(&r.join(domain_guard::CONFIG_FILE), &json!({"extra_terms": {"work": ["蓝鲸"]}})).unwrap();
     let refs = |e: Value| serde_json::from_value::<Vec<EvidenceRef>>(e).unwrap();
-    runner_session(r, "rs-agy-3", "work", json!({}), &[say("蓝鲸那边先告诉我结论", 1, "2026-12-08T12:00:00+08:00")]);
     let h = |text: &str, evidence: Value| Habit { text: text.into(), evidence: refs(evidence), wide: true, ..Default::default() };
-    let leaky = json!([ev("sess:rs-agy-1:2", ONE), ev("sess:rs-agy-3:1", "蓝鲸那边先告诉我结论")]);
-    assert!(promotion(r, &h("蓝鲸的问题先说结论", three())).is_none() && promotion(r, &h("先说结论", leaky.clone())).is_none());
     assert!(promotion(r, &h("先说结论", three())).is_some());
     util::atomic_write(&r.join("memory/MEMORY.md"), "# M\n\n## 偏好与规则\n- 先说结论 `kind:pref` `by:owner`\n".as_bytes()).unwrap();
     assert!(promotion(r, &h("先说结论", three())).is_none(), "already global");
-    // In its own workspace the same words are fine.
-    let own = json!([ev("sess:rs-agy-1:2", ONE), ev("sess:rs-agy-2:2", TWO), ev("sess:rs-agy-3:1", "蓝鲸那边先告诉我结论")]);
-    assert_eq!(learned(&run_ops(r, &Known::default(), vec![habit(json!({"text": "蓝鲸的改动都要说明影响范围", "evidence": own}))])), ["蓝鲸的改动都要说明影响范围"]);
 }
 
 #[test]

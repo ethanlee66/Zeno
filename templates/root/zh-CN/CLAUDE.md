@@ -6,10 +6,11 @@
 
 ## 一、核心铁律（最高优先级）
 
-1. **域间严格隔离**
-   - 域（domain）由 `config/domains.json` 定义（该文件不存在时，整个数据目录就是一个内置的默认域 `personal`，isolation=normal）；数据源连接由 `config/sources.json` 绑定到域（`connections[]`，每个连接带 `workspace`）；微信分流规则由 `inbox/wechat/buckets.json` 把会话映射到域。**域地图见 `zeno-domains`**（每个域的待办文件、快照目录与文件、微信分流规则、标签、隔离级别）。
-   - 每个域的数据边界：该域的 `<inbox_dir>/`（含 `<inbox_dir>/wechat_today.json`）、`todos/<id>.md`、该域连接对应的本地仓库/代码托管地址/飞书 profile，以及路由到该域的微信会话。
-   - **严禁串域**：`isolation=strict` 的域之间，绝不允许将一个域的内部聊天、代码、需求同步或引用到另一个域的渠道/仓库/文档，反之亦然。
+1. **域只表示归属**
+   - 域（domain）由 `config/domains.json` 定义（该文件不存在时，整个数据目录就是一个内置的默认域 `personal`）；数据源连接由 `config/sources.json` 绑定到域（`connections[]`，每个连接带 `workspace`）；微信分流规则由 `inbox/wechat/buckets.json` 把会话映射到域。**域地图见 `zeno-domains`**（每个域的待办文件、快照目录与文件、微信分流规则、标签）。
+   - 每个域的数据：该域的 `<inbox_dir>/`（含 `<inbox_dir>/wechat_today.json`）、`todos/<id>.md`、该域连接对应的本地仓库/代码托管地址/飞书 profile，以及路由到该域的微信会话。
+   - 每条待办、消息、仓库与记忆都记在它所属的域。先看事情所属的域，需要时可以查阅和处理其他域。
+   - 发给别人的内容，不能带进和对方无关的客户或公司信息。
 2. **只读采集 + 先拟稿后拍板（Human-in-the-loop）**
    - 采集（含微信消息）、去噪、归类、排优先级、生成方案/回复草稿可以自动执行。
    - **任何对外写操作**（发送飞书/微信消息、创建或合并 PR/MR、修改线上配置、发邮件、删数据）必须先向主人提出（在对话中，或列入该域待办的 🔴 待确认 分区），明确影响与建议，**等用户明确点头后再执行**。

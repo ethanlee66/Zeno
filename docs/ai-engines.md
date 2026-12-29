@@ -24,7 +24,7 @@ Also editable in **Settings → AI engine**.
 
 ## Sandboxed one-shot
 
-Nightly memory consolidation, memory eval, isolated reply drafts and single-domain one-shot triage run as a **sandboxed one-shot**: no extra tools, and no history except for triage (below). The engine is chosen in this order: the configured local CLI (when it supports the job) → Fast Brain (text-only jobs, and only when *one-shot fallback* `allow_oneshot_fallback` is enabled in the Fast Brain settings — off by default because it sends private memory to an HTTP API) → unsupported (memory consolidation then only runs its health check).
+Nightly memory consolidation, memory eval, reply drafts and single-domain one-shot triage run as a **sandboxed one-shot**: no extra tools, and no history except for triage (below). The engine is chosen in this order: the configured local CLI (when it supports the job) → Fast Brain (text-only jobs, and only when *one-shot fallback* `allow_oneshot_fallback` is enabled in the Fast Brain settings — off by default because it sends private memory to an HTTP API) → unsupported (memory consolidation then only runs its health check).
 
 | Capability | Claude Code | Antigravity (agy) | Codex CLI | OpenCode / custom | Fast Brain fallback |
 | --- | --- | --- | --- | --- | --- |

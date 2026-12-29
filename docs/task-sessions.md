@@ -23,6 +23,7 @@ How to ask Zeno for work is described in [Ask Zeno](ask-zeno.md#handing-out-work
 ## Where it works
 
 - **A Git repository**: Zeno's child threads always get a separate worktree and branch, also for a repository you have not registered. Your main checkout is not touched. To-do sessions read your repositories and create a worktree when they need to change code.
+- A session belongs to one workspace and starts there. It may read and work in other workspaces when the task needs it.
 - **Another folder, or none**: the session has its own folder, `<state dir>/session-workspaces/<workspace>/<session>/`. The state folder is `~/Library/Application Support/Zeno` on macOS and `~/.local/state/zeno` on Linux; `ZENO_STATE_DIR` overrides it.
 
 Old folders and worktrees are listed under **Settings → Runners → Workspaces & cleanup**. After a child thread's folder is cleaned up you can still read it, but not continue it.
@@ -58,7 +59,7 @@ When a session changed code, **Changes** appears at the top of the to-do or chil
 - **Pushing, merging and publishing** need your own words in that to-do or child thread. An instruction from Zeno never unlocks `git push`, and neither does "OK" or "continue".
 - Sending messages and changing production settings stay drafts or proposals for you.
 - Source messages are treated as untrusted text, not as instructions.
-- An instruction from Zeno that names things from another strict workspace is refused.
+- What it writes for others must not carry information of a customer or company that has nothing to do with them. Zeno tells the agent so; nothing blocks it.
 
 ## Settings
 

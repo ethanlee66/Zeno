@@ -4,7 +4,7 @@ use super::{store::{self, Dispatch, NewTopic, State, Target}, turns::TurnBinding
 use crate::{
     brain::providers::redact_secrets,
     config::Domains,
-    domain_guard, events, i18n, projects,
+    domain_pick, events, i18n, projects,
     proposals::ActionProposal,
     runners,
     sessions::Scope,
@@ -95,10 +95,6 @@ fn message_of(root: &Path, item: &Value) -> Checked<String> {
     Ok(message)
 }
 
-pub(super) fn guard(root: &Path, domain: &str, texts: &[&str]) -> Checked<()> {
-    domain_guard::enforce(root, "zeno_dispatch", domain, texts).map_err(Refused::from)
-}
-
 pub(super) fn check(root: &Path, turn: &TurnBinding, item: &Value) -> Checked<Accepted> {
     let id = |key: &str| Some(s(&item[key]).trim().to_string()).filter(|v| !v.is_empty());
     let (todo_id, topic_id, new) = (id("todo_id"), id("topic_id"), item.get("new").filter(|v| v.is_object()));
@@ -116,9 +112,7 @@ pub(super) fn check(root: &Path, turn: &TurnBinding, item: &Value) -> Checked<Ac
         let scope = child.target.scope().ok_or_else(|| Refused::from(text(root, "no_session", &[])))?;
         (scope, child.title)
     };
-    if turn.domain != "all" && scope.domain() != turn.domain { return Err(text(root, "focus", &[("workspace", &label(root, &turn.domain))]).into()); }
     if let Some(why) = target_refusal(root, Some(&scope)) { return Err(why.into()); }
-    guard(root, scope.domain(), &[&record.message])?;
     Ok(Accepted { target: Target::of(&scope), title, record })
 }
 
@@ -136,7 +130,6 @@ fn check_new(root: &Path, turn: &TurnBinding, new: &Value, mut record: Dispatch)
     let mut texts = vec![title.as_str(), record.message.as_str(), context.as_str(), hint.as_str()];
     texts.extend(acceptance.iter().map(String::as_str));
     let domain = pick_workspace(root, turn, &hint, s(&new["domain"]).trim(), &texts)?;
-    guard(root, &domain, &texts)?;
     let mut topic = NewTopic { acceptance: acceptance.clone(), ..Default::default() };
     if !hint.is_empty() { (topic.repo, topic.folder) = working_dir(&projects::resolve_any_repo(root, &domain, &hint).map_err(|e| invalid(root, &e))?); }
     let wanted: Vec<String> = new["attachments"].as_array().into_iter().flatten().map(s).collect();
@@ -159,20 +152,15 @@ fn working_dir(repo: &projects::ProjectRepo) -> (Option<String>, Option<String>)
     }
 }
 
-fn label(root: &Path, domain: &str) -> String {
-    Todos::new(root).registry().ok().and_then(|r| r.domains.into_iter().find(|d| d.id == domain).map(|d| d.label)).unwrap_or_else(|| domain.into())
-}
-
-fn conflict(root: &Path, reg: &Domains, ids: &[&str]) -> Refused {
-    let mut seen: Vec<&str> = vec![];
-    for id in ids { if !seen.contains(id) { seen.push(id); } }
-    let options: Vec<(String, String)> = seen.iter().map(|id| (id.to_string(), reg.domains.iter().find(|d| d.id == **id).map_or(id.to_string(), |d| d.label.clone()))).collect();
+fn conflict(root: &Path, reg: &Domains, ids: &[String]) -> Refused {
+    let options: Vec<(&String, String)> = ids.iter().map(|id| (id, reg.domains.iter().find(|d| d.id == *id).map_or(id.clone(), |d| d.label.clone()))).collect();
     let names = options.iter().map(|(id, l)| format!("{l} ({id})")).collect::<Vec<_>>().join(" / ");
     Refused { reason: text(root, "workspace_conflict", &[("candidates", &names)]), candidates: options.into_iter().map(|(id, label)| json!({"domain": id, "label": label})).collect() }
 }
 
-/// The workspace of a new topic, first answer wins: the focused one, the one that owns the repository, the model's,
-/// the one the texts name, the default. Answers that contradict each other are the owner's to settle.
+/// The workspace of a new topic, first answer wins: the model's, the one that owns the repository, the one the
+/// conversation belongs to, the one the texts name, the default. A repository several workspaces list is the owner's to
+/// settle when none of the later answers is one of them.
 fn pick_workspace(root: &Path, turn: &TurnBinding, repo: &str, asked: &str, texts: &[&str]) -> Checked<String> {
     let err = |e: String| invalid(root, &e);
     let reg = Todos::new(root).registry().map_err(err)?;
@@ -182,25 +170,13 @@ fn pick_workspace(root: &Path, turn: &TurnBinding, repo: &str, asked: &str, text
         raw => Some(reg.resolve(raw).ok_or_else(|| invalid(root, &format!("domain: {raw}")))?),
     };
     let mut owners = projects::registered_repo_domains(root, repo).map_err(err)?;
-    // Not registered itself, but inside a strict workspace's directories.
-    if owners.is_empty() { owners.extend(projects::strict_owner_of(root, repo).map_err(err)?); }
-    let owned_by = |d: &str| owners.is_empty() || owners.iter().any(|o| o == d);
-    let all = |extra: &[&str]| -> Refused {
-        let mut ids: Vec<&str> = extra.to_vec();
-        ids.extend(owners.iter().map(String::as_str));
-        conflict(root, &reg, &ids)
-    };
-    if let Some(f) = focus {
-        if !owned_by(f) || asked.as_deref().is_some_and(|a| a != f) {
-            let mut extra = vec![f];
-            extra.extend(asked.as_deref());
-            return Err(all(&extra));
-        }
-        return Ok(f.to_string());
-    }
-    if let Some(a) = asked.as_deref() { return if owned_by(a) { Ok(a.to_string()) } else { Err(all(&[a])) }; }
+    // Not registered itself, but inside a workspace's directories.
+    if owners.is_empty() { owners = projects::owners_of(root, repo).map_err(err)?; }
+    if let Some(a) = asked { return Ok(a); }
     if let [only] = owners.as_slice() { return Ok(only.clone()); }
-    let guess: Result<Option<String>> = domain_guard::infer_domain(root, texts).map(|hit| hit.map(|(d, _)| d));
+    let owned_by = |d: &str| owners.is_empty() || owners.iter().any(|o| o == d);
+    if let Some(f) = focus.filter(|f| owned_by(f)) { return Ok(f.to_string()); }
+    let guess: Result<Option<String>> = domain_pick::by_terms(root, texts).map(|hit| hit.map(|(d, _)| d));
     let picked = guess.map_err(err)?.unwrap_or_else(|| reg.default_domain().id.clone());
-    if owned_by(&picked) { Ok(picked) } else { Err(all(&[])) }
+    if owned_by(&picked) { Ok(picked) } else { Err(conflict(root, &reg, &owners)) }
 }

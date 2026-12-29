@@ -1,5 +1,5 @@
 // Settings → 数据源 (SourcesConfigPanel): connection cards, add menu, connection dialog. Single-space copy never
-// mentions workspaces; the workspace strings are only rendered once isolated workspaces exist.
+// mentions workspaces; the workspace strings are only rendered once there are several workspaces.
 const sources = {
   total: (n: number) => (n > 0 ? `已接入 ${n} 个数据源` : ""),
   add: "添加数据源",

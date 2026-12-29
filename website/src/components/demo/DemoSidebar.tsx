@@ -70,7 +70,7 @@ export function DemoSidebar({
 
         <div className="pt-1">
           <div className="px-2.5 pb-1.5 text-xs font-medium text-ink-subtle">
-            {isEn ? "Domains" : "隔离工作域"}
+            {isEn ? "Domains" : "工作域"}
           </div>
           <div className="space-y-0.5 text-sub text-ink-secondary">
             <div className="flex h-7 items-center justify-between rounded-lg px-2.5">

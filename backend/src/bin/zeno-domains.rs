@@ -22,13 +22,11 @@ enum Cmd {
         #[arg(long, conflicts_with = "no_tag")] tag: Option<String>,
         /// Do not tag moved todos.
         #[arg(long)] no_tag: bool,
-        /// Required to merge an `isolation: strict` workspace (its data becomes visible to the default space).
-        #[arg(long)] allow_strict: bool,
         /// Write the changes (after backing up every touched file).
         #[arg(long)] apply: bool,
         /// Give up the unfinished merge of <from> so it is never resumed (its journal is kept; nothing is rolled back:
         /// restore the backup's files/ first if needed).
-        #[arg(long, conflicts_with_all = ["into", "tag", "no_tag", "allow_strict", "apply"])] abandon: bool,
+        #[arg(long, conflicts_with_all = ["into", "tag", "no_tag", "apply"])] abandon: bool,
     },
 }
 
@@ -40,10 +38,6 @@ fn render_plan(p: &domain_merge::MergePlan, apply: bool, en: bool) -> String {
         for path in a.paths.iter().take(8) { out.push_str(&format!("      {path}\n")); }
         if a.paths.len() > 8 { out.push_str(&format!("      … +{}\n", a.paths.len() - 8)); }
     }
-    if !p.visibility.is_empty() {
-        out.push_str(t("合并后可见：\n", "visible after the merge:\n"));
-        for v in &p.visibility { out.push_str(&format!("  - {v}\n")); }
-    }
     for n in &p.notices { out.push_str(&format!("{}{n}\n", t("注意：", "note: "))); }
     if !apply { out.push_str(t("（预演：未写入任何文件；确认后加 --apply 执行）\n", "(dry run: nothing written; add --apply to merge)\n")); }
     out
@@ -51,7 +45,7 @@ fn render_plan(p: &domain_merge::MergePlan, apply: bool, en: bool) -> String {
 
 fn main() {
     let a = Args::parse();
-    let Some(Cmd::Merge { from, into, tag, no_tag, allow_strict, apply, abandon }) = a.cmd else {
+    let Some(Cmd::Merge { from, into, tag, no_tag, apply, abandon }) = a.cmd else {
         let result = if a.json {
             domain_map::build(&a.root).map(|v| serde_json::to_string_pretty(&v).unwrap())
         } else {
@@ -64,7 +58,7 @@ fn main() {
         return;
     };
     let tag = if no_tag { TagChoice::None } else { tag.map_or(TagChoice::Default, TagChoice::Label) };
-    let args = MergeArgs { from, into, tag, allow_strict };
+    let args = MergeArgs { from, into, tag };
     let en = zeno::runtime::locale(&a.root) == zeno::i18n::Locale::En;
     let res = if abandon {
         domain_merge::abandon(&a.root, &args.from).map(|r| {
@@ -90,7 +84,6 @@ fn main() {
             else {
                 eprintln!("zeno-domains merge: {}", e.message);
                 for r in &e.reasons { eprintln!("  - {r}"); }
-                for v in &e.visibility { eprintln!("  {} {v}", if en { "visible:" } else { "可见：" }); }
             }
             std::process::exit(if e.code == "write_failed" { 1 } else { 2 });
         }

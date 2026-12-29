@@ -5,7 +5,7 @@ use zeno::{context::Context, util};
 fn setup() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     util::write_json(&root.path().join("config/domains.json"), &json!({"domains": [
-        {"id": "work", "aliases": ["office"], "isolation": "strict"}, {"id": "home", "is_default": true}
+        {"id": "work", "aliases": ["office"]}, {"id": "home", "is_default": true}
     ]})).unwrap();
     let now = Local::now();
     let rows: Vec<_> = [

@@ -17,12 +17,10 @@ pub struct ProposeMemoryInput {
     /// One fact line; trailing `kind:` / `until:` tokens are still honoured when the params are absent.
     pub content: String, pub reason: String, pub created_by: String,
     pub kind: Option<String>, pub until: Option<String>,
-    /// Caller-cited evidence: each id must resolve and belong to the scope (chat turns: the current session only).
+    /// Caller-cited evidence: each id must resolve (chat turns: the current session only).
     pub evidence_ids: Vec<String>,
     /// Ask Zeno session driving this proposal (set by code, never by the model): its recent user turns are attached.
     pub chat_session: Option<String>,
-    /// Focused domain of the driving chat (canonical id or `all`; set by code). Absent → taken from the stored session.
-    pub focus: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -174,8 +172,7 @@ fn fact_parts(input: &ProposeMemoryInput) -> Result<(String, FactKind, Option<St
 /// Chat / MCP / workbench memory proposal: one Append op. Domain-scoped proposals always target that domain's memory
 /// file. The default pool has no domain file: a proposal naming it is a global `memory` proposal (stored as
 /// `global`). Explicit global targets (`memory` / `decisions` / `soul`) come only from chat, the pool's dream or todo
-/// workbench sessions; never from a webhook-driven session; and must pass the global domain guard. A session focused on
-/// (or bound to) one domain may only propose into it (or global). Evidence is the caller-cited ids plus the chat
+/// workbench sessions; never from a webhook-driven session. Evidence is the caller-cited ids plus the chat
 /// session's recent user turns; the origin (`by:`) is computed from it by code.
 pub fn propose_memory(root: &Path, input: ProposeMemoryInput) -> Result<(EvolutionProposal, bool)> {
     let mem_scope = memory::resolve_scope(root, &input.scope)?;
@@ -184,16 +181,13 @@ pub fn propose_memory(root: &Path, input: ProposeMemoryInput) -> Result<(Evoluti
     let meta = session.and_then(|s| crate::evidence::chat_session_meta(root, s));
     let webhook = session.is_some_and(|s| s.starts_with("hook-")) || meta.as_ref().is_some_and(|m| m.webhook);
     if webhook && mem_scope == Scope::Global { return Err("Webhook 触发的会话不能提议全局记忆（memory / decisions / soul）".into()); }
-    let focus = input.focus.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).or_else(|| meta.map(|m| m.domain));
-    memory::check_focus(&mem_scope, focus.as_deref())?;
     let scope = match &mem_scope { Scope::Global => "global".to_string(), Scope::Domain(d) => d.clone() };
     let (text, kind, until) = fact_parts(&input)?;
     if text.is_empty() { return Err("content 不能为空".into()); }
     let section: String = match input.section.trim() { "" => kind.section().into(), s => s.into() };
     let title = match sanitize_title(&input.title) { t if t.is_empty() => sanitize_title(&format!("更新 {section}")), t => t };
-    // The fact text itself is guarded, redacted and duplicate-checked by `review::prepare`.
-    crate::domain_guard::enforce(root, "memory", &scope, &[&title, &section])?;
-    let mut evidence = review::cited_evidence(root, &mem_scope, &input.evidence_ids, session)?;
+    let only = webhook.then(|| meta.map(|m| m.domain).unwrap_or_default());
+    let mut evidence = review::cited_evidence(root, &mem_scope, &input.evidence_ids, session, only.as_deref())?;
     for e in session.map(|s| review::chat_evidence(root, &mem_scope, s)).unwrap_or_default() {
         if !evidence.iter().any(|x| x.src_id == e.src_id) { evidence.push(e); }
     }
@@ -216,7 +210,6 @@ pub fn propose_skill(root: &Path, input: ProposeSkillInput) -> Result<(Evolution
     if content.is_empty() { return Err("content 不能为空".into()); }
     validate_skill_content(&scope, &skill_id, &content)?;
     let title = match sanitize_title(&input.title) { t if t.is_empty() => format!("Skill: {skill_id}"), t => t };
-    crate::domain_guard::enforce(root, "skill", &scope, &[&title, &content])?;
     let (doc, how, _) = submit(root, Draft {
         kind: KIND_SKILL_EVOLUTION.into(), scope, target: action, section_or_skill: skill_id, title, content,
         reason: input.reason, evidence_ids: input.evidence_ids, created_by: input.created_by, ops: vec![],
@@ -395,21 +388,6 @@ fn approve_memory(root: &Path, doc: &mut EvolutionProposal, body: &Value) -> Res
         }
         out
     };
-    // Global targets are guarded again at approval: the strict term list may have changed since the draft. Only the
-    // selected ops are checked; a hit (or a guard that cannot run) refuses the whole request and marks nothing.
-    if doc.scope == "global" {
-        let section = doc.section_or_skill.clone();
-        let texts: Vec<&str> = picked.iter().flat_map(|(_, r)| review::written_texts(&r.op)).chain(std::iter::once(section.as_str())).collect();
-        match crate::domain_guard::check(root, "global", &texts) {
-            Err(e) => return Ok(Err(err_doc(400, e, doc))),
-            Ok(hits) if !hits.is_empty() => {
-                crate::domain_guard::log_refusal(root, "memory_approve", "global", &hits);
-                let msg = crate::i18n::t(root, "err.memory_approve_guard", &[("hits", &crate::domain_guard::describe_hits(root, &hits))]);
-                return Ok(Err(err_doc(409, msg, doc)));
-            }
-            Ok(_) => {}
-        }
-    }
     let report = match review::apply(root, &doc.scope, &doc.target, &doc.section_or_skill, &picked) {
         Ok(r) => r,
         Err(e) => return Ok(Err(err_doc(400, e, doc))),
@@ -466,7 +444,7 @@ mod tests {
     fn work_root() -> tempfile::TempDir {
         owned(crate::testkit::root_with_domains(json!([
             {"id": "personal", "label": "Personal", "is_default": true},
-            {"id": "work", "label": "Work", "isolation": "strict"}
+            {"id": "work", "label": "Work"}
         ])))
     }
     fn mem_in(scope: &str, target: &str, content: &str) -> ProposeMemoryInput {
@@ -548,50 +526,6 @@ mod tests {
         assert!(memory::relevant(root.path(), None, "不喝咖啡 只喝茶", 3).iter().any(|f| f.domain == "all"));
         assert!(propose_memory(root.path(), mem_in("global", "memory", "**不喝咖啡 只喝茶**（2025-01-01）")).unwrap_err().starts_with("已存在相似记忆（mem:"));
         assert!(propose_memory(root.path(), mem_in("personal", "domain_memory", "不喝咖啡；只喝茶")).is_err());
-    }
-
-    #[test]
-    fn memory_and_skill_proposals_respect_domain_markers() {
-        let root = owned(crate::domain_guard::tests::guard_root());
-        let r = root.path();
-        let err = propose_memory(r, mem_in("global", "memory", "Acme 发版放在周三晚上")).unwrap_err();
-        assert!(err.contains("scope") && err.contains("`work`"));
-        assert!(propose_memory(r, mem_in("work", "domain_memory", "Acme 发版放在周三晚上")).is_ok());
-        assert!(propose_memory(r, mem_in("work", "domain_memory", "Sidekick 的底价规则")).unwrap_err().contains("Sidekick"));
-        let mut titled = mem_in("personal", "memory", "周三发版");
-        titled.title = "徒步小分队约定".into();
-        assert!(propose_memory(r, titled).unwrap_err().contains("徒步小分队"));
-        let sk = |by: &str| ProposeSkillInput { created_by: by.into(), ..skill_in("work", "tuning", "", "---\nid: tuning\ndomains: [work]\n---\n参考 Sidekick 群的规则") };
-        assert!(propose_skill(r, sk("chat")).unwrap_err().contains("Sidekick"));
-        assert_eq!(util::jsonl(&r.join("state/domain_guard.jsonl")).len(), 4);
-    }
-
-    #[test]
-    fn global_approval_reruns_the_domain_guard() {
-        let root = owned(crate::domain_guard::tests::guard_root());
-        let r = root.path();
-        let global = || util::read_text(&r.join(memory::target_rel(r, "memory", "global").unwrap())).unwrap_or_default();
-        let (p, _) = propose_memory(r, mem_in("global", "memory", "周三晚上统一发版")).unwrap();
-        // The strict term list grows after drafting: the owner's click is refused, nothing is written, the doc stays pending.
-        util::write_json(&r.join(crate::domain_guard::CONFIG_FILE), &json!({"extra_terms": {"side": ["统一发版"]}})).unwrap();
-        let (code, body) = approve_ok(r, &p);
-        let err = body["error"].as_str().unwrap_or_default();
-        assert!(code == 409 && err.contains("Sidekick") && err.contains("统一发版"), "{code} {body}");
-        assert!(!global().contains("统一发版"));
-        let still = read(r, &p.id).unwrap().unwrap();
-        assert!(still.status == STATUS_PENDING && still.ops.iter().all(|o| o.status == OP_PENDING));
-        assert!(util::jsonl(&r.join("state/domain_guard.jsonl")).iter().any(|row| row["artifact"] == "memory_approve" && row["term"] == "统一发版"));
-        // A guard that cannot run refuses too (fail closed).
-        std::fs::write(r.join(crate::domain_guard::CONFIG_FILE), "{").unwrap();
-        let (code, body) = approve_ok(r, &p);
-        assert!(code == 400 && body["error"].as_str().is_some_and(|e| e.contains(crate::domain_guard::CONFIG_FILE)), "{code} {body}");
-        // Fixed and clean again: approves.
-        std::fs::remove_file(r.join(crate::domain_guard::CONFIG_FILE)).unwrap();
-        assert_eq!(approve_ok(r, &p).0, 200);
-        assert!(global().contains("周三晚上统一发版"));
-        // Domain-scoped proposals are not re-checked against the global layer.
-        let (d, _) = propose_memory(r, mem_in("work", "domain_memory", "Acme 周会改到周四")).unwrap();
-        assert_eq!(approve_ok(r, &d).0, 200);
     }
 
     #[test]
@@ -729,7 +663,7 @@ mod tests {
     fn domain_scoped_proposals_force_domain_file_and_global_is_chat_only() {
         let root = owned(crate::testkit::root_with_domains(json!([
             {"id": "personal", "label": "Personal", "is_default": true},
-            {"id": "studio", "label": "Studio", "aliases": ["side"], "isolation": "strict"}
+            {"id": "studio", "label": "Studio", "aliases": ["side"]}
         ])));
         let r = root.path();
         for t in ["memory", "decisions", "soul"] {
@@ -743,11 +677,6 @@ mod tests {
         for by in ["dream", "todo_ade"] { assert!(non_chat(by, "decisions").is_ok(), "{by} may propose global"); }
         let (soul, _) = non_chat("chat", "soul").unwrap();
         assert!(soul.target == "soul" && approve_ok(r, &soul).0 == 200 && util::read_text(&r.join("memory/SOUL.md")).unwrap().contains("全局偏好：先结论"));
-        // Global and pool proposals pass the global guard: no strict domain's markers.
-        for scope in ["global", "personal"] {
-            let err = propose_memory(r, mem_in(scope, "memory", "Studio 的报价一律不打折")).unwrap_err();
-            assert!(err.contains("域隔离") && err.contains("`studio`"), "{scope}: {err}");
-        }
         // Near-dup rejection never echoes the existing text; a domain sees its own lines and the global layer, global
         // never sees a domain's lines; the pool's proposals are global ones.
         util::atomic_write(&r.join("memory/MEMORY.md"), "- 私密的周末约会安排\n".as_bytes()).unwrap();
@@ -755,7 +684,7 @@ mod tests {
         assert!(err.starts_with("已存在相似记忆") && !err.contains("约会"), "{err}");
         let err = propose_memory(r, mem_in("personal", "domain_memory", "私密的周末约会安排")).unwrap_err();
         assert!(err.starts_with("已存在相似记忆") && !err.contains("约会"), "{err}");
-        assert!(propose_memory(r, mem_in("global", "memory", "售前统一走工单")).is_ok(), "a strict domain's line is not global");
+        assert!(propose_memory(r, mem_in("global", "memory", "售前统一走工单")).is_ok(), "a line of one workspace is not global");
         let mut forged = read(r, &p.id).unwrap().unwrap();
         (forged.id, forged.status, forged.target) = ("evo_forged01".into(), "pending_approval".into(), "memory".into());
         forged.ops[0].status = OP_PENDING.into();
@@ -798,7 +727,7 @@ mod tests {
 
     #[test]
     fn pool_inbound_facts_join_global_and_entity_pages_but_never_as_preferences() {
-        // evidence fixture: strict `work` + default pool `personal` (alias `me`) with WeChat `wx3:p1` from someone else.
+        // evidence fixture: `work` + default pool `personal` (alias `me`) with WeChat `wx3:p1` from someone else.
         let root = crate::evidence::tests::fixture();
         let r = root.path();
         let inbound = |kind: &str, by: &str, scope: &str| propose_memory(r, ProposeMemoryInput {
@@ -806,7 +735,8 @@ mod tests {
             created_by: by.into(), evidence_ids: vec!["wx3:p1".into()], ..Default::default()
         });
         assert!(inbound("pref", "mcp_agent", "me").unwrap_err().contains("他人消息"), "others' messages never make preferences");
-        assert!(inbound("person", "mcp_agent", "work").unwrap_err().contains("严禁串域"), "pool records are not a strict domain's evidence");
+        let (other, _) = inbound("person", "mcp_agent", "work").unwrap();
+        assert_eq!((other.scope.as_str(), other.ops[0].payload["by"].as_str()), ("work", Some("inbound")), "a record of one workspace may back a memory of another");
         let (p, _) = inbound("person", "mcp_agent", "me").unwrap();
         assert_eq!((p.scope.as_str(), p.target.as_str(), p.ops[0].payload["by"].as_str()), ("global", "memory", Some("inbound")));
         assert_eq!(approve_ok(r, &p).0, 200);
@@ -819,8 +749,8 @@ mod tests {
         assert_eq!((code, out["id"].as_str()), (200, Some("people/lao-wang")), "{out}");
         assert!(util::read_text(&r.join("memory/people/lao-wang.md")).unwrap().contains("周末一起去爬山"));
         assert_eq!(memory::list_pages(r, "personal")[0].key, "people/lao-wang");
-        let strict = memory::inject_chat(r, "work", "老王 爬山");
-        assert!(strict.relevant.contains("周末一起去爬山"), "the global layer (pages included) reaches strict sessions: {strict:?}");
+        let work = memory::inject_chat(r, "work", "老王 爬山");
+        assert!(work.relevant.contains("周末一起去爬山"), "the global layer (pages included) reaches every session: {work:?}");
     }
 
     #[test]

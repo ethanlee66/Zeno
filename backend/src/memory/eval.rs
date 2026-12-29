@@ -101,7 +101,7 @@ pub struct FixtureStats {
     pub outcomes: usize,
     /// Outcome ids found among their own domain's messages.
     pub matched: usize,
-    /// Outcome ids whose message lives in another domain (never sampled; strict per-domain).
+    /// Outcome ids whose message lives in another domain (never sampled).
     pub domain_mismatch: usize,
     /// Windows built before selection.
     pub candidates: usize,

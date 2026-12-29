@@ -1,4 +1,4 @@
-//! File-backed message engine and domain-isolated query index.
+//! File-backed message engine and per-domain query index.
 
 pub mod actions;
 pub mod api;
@@ -22,7 +22,6 @@ pub mod demo;
 pub(crate) mod doc_extract;
 pub mod dispatch;
 pub mod dispatch_migration;
-pub mod domain_guard;
 pub mod domain_merge;
 pub mod domain_map;
 pub mod domain_pick;

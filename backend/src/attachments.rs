@@ -354,7 +354,7 @@ pub fn inspect_local(root: &Path, source_id: &str, domain: &str) -> Result<Sourc
         None if read_manifest(&dir).is_some() => return Ok(list(root, domain, sid)),
         None => return Err("找不到附件的来源消息".into()),
     };
-    if row_domain != domain { return Err("附件来源消息属于其他域，已拦截串域".into()); }
+    if row_domain != domain { return Err("附件的来源消息不在这个工作区".into()); }
     if collection_blocked(root) { return Ok(blocked_view(sid, kind, &row)); }
     match kind {
         KIND_MAIL => reference_mail(root, domain, sid, &row, &dir)?,
@@ -538,7 +538,7 @@ pub fn reference_with(root: &Path, source_id: &str, domain: &str, run: Runner) -
         None if read_manifest(&dir).is_some() => return Ok(list(root, domain, sid)),
         None => return Err("找不到附件的来源消息".into()),
     };
-    if row_domain != domain { return Err("附件来源消息属于其他域，已拦截串域".into()); }
+    if row_domain != domain { return Err("附件的来源消息不在这个工作区".into()); }
     if collection_blocked(root) { return Ok(blocked_view(sid, kind, &row)); }
     match kind {
         KIND_MAIL => reference_mail(root, domain, sid, &row, &dir)?,

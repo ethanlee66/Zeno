@@ -78,7 +78,7 @@
   --cta-bg-hover: #30282a;
   --cta-ink: #fffdfa;
 
-  /* Isolated Domain Accents */
+  /* Domain Accents */
   --dom-work: #2563eb;
   --dom-work-bg: #eff5ff;
   --dom-side: #0d9468;
@@ -86,7 +86,7 @@
   --dom-personal: #d97706;
   --dom-personal-bg: #fef7e8;
 
-  /* Isolated Status Semantics */
+  /* Status Semantics */
   --status-ok: #15803d;
   --status-ok-bg: #eefbf2;
   --status-ok-border: #c8ebd5;

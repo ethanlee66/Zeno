@@ -586,24 +586,6 @@ pub fn attach_session_worktree(
     }).map(|_| ())
 }
 
-/// Binds a `chat-*` session's meta to `domain` when it is still unbound (`None` / empty / `all`): the in-turn carrier of
-/// an Ask Zeno topic's workspace auto-binding (design lightweight-workspaces §3.3 出口二), merged into the chat session
-/// at the end of the turn. `Ok(true)` when the meta now carries `domain`; `Err` when it is bound to another domain.
-pub fn bind_chat_session_domain(root: &Path, session_id: &str, domain: &str) -> Result<bool> {
-    if !valid_session_id(session_id) { return Err("session_id 格式无效".into()); }
-    let bound = store::update_meta(root, session_id, |meta| {
-        match meta.domain.as_deref().map(str::trim).filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("all")) {
-            Some(d) if d == domain => return Ok(true),
-            Some(d) => return Err(format!("当前会话已绑定域 `{d}`，不能改绑到 `{domain}`（严禁串域）")),
-            None => {}
-        }
-        meta.domain = Some(domain.to_string());
-        meta.updated_at = iso_now();
-        Ok(true)
-    })?;
-    Ok(bound.unwrap_or(false))
-}
-
 /// Clears one reclaimed worktree (or all worktree tracking when `reclaimed_worktree` is `None`) on a `chat-*` session.
 pub fn clear_chat_session_worktree(root: &Path, session_id: &str, reclaimed_worktree: Option<&Path>) {
     if !valid_session_id(session_id) { return; }

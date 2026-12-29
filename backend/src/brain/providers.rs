@@ -88,7 +88,8 @@ pub fn chat_binary(root: &Path, cfg: &BrainConfig, provider: &str) -> Option<Pat
     }
 }
 
-/// `scope` is set for focused-domain chats (design §10A).
+/// `scope` is set only for a conversation an outside webhook started (unattended, about what others wrote): its own
+/// workspace. Every other chat reads all of them.
 #[derive(Clone, Debug, Default)]
 pub struct ChatAccess {
     pub read_dirs: Vec<PathBuf>,
@@ -105,18 +106,17 @@ pub fn chat_secret_paths(root: &Path) -> Vec<String> {
     out
 }
 
-pub fn chat_access(root: &Path, domain: &str) -> Result<ChatAccess> {
-    let scope = scope_paths::for_run(root, domain)?;
-    // A focused chat only gets its own domain's repos as extra workspace dirs.
-    let ids: Vec<String> = match &scope {
-        Some(sc) => vec![sc.domain.clone()],
-        None => crate::todos::Todos::new(root).registry().map(|r| r.domains.into_iter().map(|d| d.id).collect()).unwrap_or_default(),
+pub fn chat_access(root: &Path, session: &str) -> Result<ChatAccess> {
+    let scope = match crate::evidence::chat_session_meta(root, session) {
+        Some(m) if m.webhook => scope_paths::for_run(root, &m.domain)?,
+        _ => None,
     };
     let mut read_dirs = vec![root.to_path_buf()];
     let mut writable_dirs = vec![];
     let mut readonly_repos = vec![];
-    for id in &ids {
-        for repo in crate::projects::list_for_domain(root, id).unwrap_or_default() {
+    for (id, repos) in crate::projects::list_by_domain(root).unwrap_or_default() {
+        if scope.as_ref().is_some_and(|sc| sc.domain != id) { continue; }
+        for repo in repos {
             let path = PathBuf::from(&repo.path);
             if repo.exists && path.is_dir() {
                 if !read_dirs.contains(&path) { read_dirs.push(path.clone()); }
@@ -142,17 +142,10 @@ pub struct ChatImages { pub dir: Option<PathBuf>, pub files: Vec<ChatImageFile> 
 #[derive(Clone, Debug)]
 pub struct ChatImageFile { pub path: PathBuf, pub mime: String }
 
-/// `chat_access` plus read access to this turn's staged image dir (an extra workspace dir, and an allowed read
-/// path for focused-domain scopes).
-#[cfg(test)]
-pub fn chat_turn_access(root: &Path, domain: &str, images: &ChatImages) -> Result<ChatAccess> {
-    chat_turn_access_with_extra(root, domain, images, &[])
-}
-
-/// `chat_turn_access` plus extra read-only dirs scoped to this turn (e.g. a sub-agent follow-up's child repo,
-/// worktree, or session dir). Paths inside `root` or inside a focused domain's `deny_read` are never added.
-pub fn chat_turn_access_with_extra(root: &Path, domain: &str, images: &ChatImages, extra_read_dirs: &[PathBuf]) -> Result<ChatAccess> {
-    let mut access = chat_access(root, domain)?;
+/// `chat_access` plus read access to this turn's staged image dir and extra read-only dirs (e.g. a sub-agent
+/// follow-up's child repo, worktree, or session dir). Paths inside `root` or a scoped chat's `deny_read` are never added.
+pub fn chat_turn_access_with_extra(root: &Path, session: &str, images: &ChatImages, extra_read_dirs: &[PathBuf]) -> Result<ChatAccess> {
+    let mut access = chat_access(root, session)?;
     if let Some(dir) = &images.dir {
         if !access.read_dirs.contains(dir) { access.read_dirs.push(dir.clone()); }
         if let Some(sc) = access.scope.as_mut() && !sc.allow_read.contains(dir) { sc.allow_read.push(dir.clone()); }
@@ -1291,14 +1284,14 @@ impl ClaudeSteerPipe {
 
 #[allow(clippy::too_many_arguments)]
 pub fn execute_chat(
-    root: &Path, cfg: &BrainConfig, prompt: &str, images: &ChatImages, session_id: &str, domain: &str, channels: &ChatChannels, ctl: &runtime::RunControl,
+    root: &Path, cfg: &BrainConfig, prompt: &str, images: &ChatImages, session_id: &str, channels: &ChatChannels, ctl: &runtime::RunControl,
 ) -> Result<CliRunResult> {
     if !STREAMING_CHAT_PROVIDERS.contains(&cfg.provider.as_str()) {
         return Err(format!("{} 不支持对话模式（对话仅支持 {}）", cfg.provider, STREAMING_CHAT_PROVIDERS.join(" / ")));
     }
     let binary = chat_binary(root, cfg, &cfg.provider)
         .ok_or_else(|| format!("未找到 CLI 可执行文件：{}（请确认已安装并在 PATH / 自定义路径中可用）", cfg.provider))?;
-    let mut access = chat_turn_access_with_extra(root, domain, images, &channels.extra_read_dirs)?;
+    let mut access = chat_turn_access_with_extra(root, session_id, images, &channels.extra_read_dirs)?;
     let wt_slot = channels.bind_session_id.as_deref()
         .filter(|sid| crate::runners::valid_session_id(sid) && matches!(cfg.chat_permission_mode, ChatPermissionMode::Sandbox | ChatPermissionMode::FullAccess))
         .map(|sid| crate::runners::worktree_mgr::session_worktree_slot(root, sid));
@@ -1379,13 +1372,13 @@ pub fn execute_chat(
 /// closes after the prompt as before.
 #[allow(clippy::too_many_arguments)]
 pub fn execute_chat_streaming(
-    root: &Path, cfg: &BrainConfig, prompt: &str, images: &ChatImages, session_id: &str, domain: &str,
+    root: &Path, cfg: &BrainConfig, prompt: &str, images: &ChatImages, session_id: &str,
     channels: &ChatChannels, cancel: Option<&(dyn Fn() -> bool + Sync)>, steer: Option<std::sync::Arc<ClaudeSteerPipe>>,
     on_event: &mut dyn FnMut(ChatStreamEvent),
 ) -> Result<CliRunResult> {
     if cfg.provider == "agy"
         && let Some(res) = crate::runners::agy_acp::try_execute_chat_acp(
-            root, cfg, prompt, images, session_id, domain, channels, cancel, on_event,
+            root, cfg, prompt, images, session_id, channels, cancel, on_event,
         )
     {
         return res;
@@ -1418,7 +1411,7 @@ pub fn execute_chat_streaming(
         })),
     };
     let res = std::thread::scope(|scope| {
-        let run = scope.spawn(move || { let ctl = ctl; execute_chat(root, cfg, prompt, images, session_id, domain, channels, &ctl) });
+        let run = scope.spawn(move || { let ctl = ctl; execute_chat(root, cfg, prompt, images, session_id, channels, &ctl) });
         for ev in rx { on_event(ev); }
         run.join().unwrap_or_else(|_| Err("chat CLI runner panicked".into()))
     });
@@ -1560,7 +1553,7 @@ mod tests {
         let stub = write_exec_script(root.path(), "fake-agy.sh", "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--settings\" ]; then shift; cat \"$1\" > captured-settings.json; fi; shift; done\ncat > captured-prompt.txt\nprintf '%s' \"$ZENO_CHAT_SESSION\" > captured-session.txt\nprintf '%s' \"$ZENO_MCP_ACTOR\" > captured-actor.txt\nprintf '%s|%s' \"$ZENO_CHAT_DISPATCH_NONCE\" \"$ZENO_CHAT_DISPATCH_URL\" > captured-spawn.txt\nprintf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"ok\"}}'\n");
         let cfg = BrainConfig { provider: "agy".into(), binary: stub.to_string_lossy().into(), chat_permission_mode: ChatPermissionMode::FullAccess, ..Default::default() };
         let spawn = ChatDispatchChannel { nonce: "sp4wn-agy".into(), url: "http://127.0.0.1:9/api/chat/dispatch".into() };
-        let res = execute_chat(root.path(), &cfg, "hello", &Default::default(), "s_fullagy", "all", &ChatChannels { dispatch: Some(spawn), ..Default::default() }, &Default::default()).unwrap();
+        let res = execute_chat(root.path(), &cfg, "hello", &Default::default(), "s_fullagy", &ChatChannels { dispatch: Some(spawn), ..Default::default() }, &Default::default()).unwrap();
         assert!(res.ok && res.full_text == "ok", "{:?}", res.error);
         let st = util::read_json(&root.path().join("captured-settings.json"));
         assert_eq!((&st["allowNonWorkspaceAccess"], &st["enableTerminalSandbox"], &st["permissions"]["deny"]), (&json!(true), &json!(false), &json!([])));
@@ -1725,7 +1718,7 @@ mod tests {
         let mut cfg = chat_cfg("claude");
         cfg.binary = stub.to_string_lossy().into();
         let ch = ChatPermissionChannel { nonce: "n0nce-abc".into(), url: "http://127.0.0.1:9/api/chat/permission/request".into() };
-        let res = execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", &ChatChannels { permission: Some(ch), ..Default::default() }, &Default::default()).unwrap();
+        let res = execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", &ChatChannels { permission: Some(ch), ..Default::default() }, &Default::default()).unwrap();
         assert!(res.ok, "{:?}", res.error);
         let logged = std::fs::read_to_string(&log).unwrap();
         assert_eq!(PathBuf::from(logged.lines().next().unwrap()).canonicalize().unwrap(), root.path().canonicalize().unwrap());
@@ -1734,17 +1727,17 @@ mod tests {
         assert_eq!(logged.matches("n0nce-abc").count(), 1);
         assert!(!logged.contains("--bind-domain") && !logged.contains("--binding-file"));
 
-        assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", &Default::default(), &Default::default()).unwrap().ok);
+        assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", &Default::default(), &Default::default()).unwrap().ok);
         assert!(!std::fs::read_to_string(&log).unwrap().contains("ZENO_CHAT_RUN_NONCE"));
         // The spawn channel rides along in every permission mode (only the permission channel is review-only).
         cfg.chat_permission_mode = ChatPermissionMode::FullAccess;
         let channels = ChatChannels { dispatch: Some(ChatDispatchChannel { nonce: "sp4wn-xyz".into(), url: "http://127.0.0.1:9/api/chat/dispatch".into() }), ..Default::default() };
-        assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", &channels, &Default::default()).unwrap().ok);
+        assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", &channels, &Default::default()).unwrap().ok);
         let logged = std::fs::read_to_string(&log).unwrap();
         assert!(logged.contains("\"ZENO_CHAT_DISPATCH_NONCE\": \"sp4wn-xyz\"") && logged.contains("\"ZENO_CHAT_DISPATCH_URL\": \"http://127.0.0.1:9/api/chat/dispatch\"") && !logged.contains("ZENO_CHAT_RUN_NONCE"), "{logged}");
         cfg.chat_permission_mode = ChatPermissionMode::default();
         cfg.provider = "codex".into();
-        assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", &Default::default(), &Default::default()).is_err());
+        assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", &Default::default(), &Default::default()).is_err());
     }
 
     #[test]
@@ -1780,7 +1773,7 @@ mod tests {
         assert!(!parse_output_full("claude", 0, &lines[0], "").ok);
     }
 
-    /// Two-domain root (`company` strict, `personal` default) with todos and inboxes on disk.
+    /// Two-domain root (`company`, `personal` default) with todos and inboxes on disk.
     fn scoped_root() -> tempfile::TempDir {
         let root = crate::testkit::root_work_personal();
         for rel in ["todos/company.md", "todos/personal.md", "inbox/company/x.json", "inbox/personal/x.json"] {
@@ -1867,13 +1860,16 @@ mod tests {
         assert!(execute(r, &cfg, "hi", "nope", false).is_err(), "unknown domain must fail closed");
     }
 
+    /// Only a chat an outside webhook started has a scope; the owner's own chats read everything.
     #[test]
-    fn focused_chat_access_is_domain_scoped() {
+    fn a_chat_started_from_outside_is_scoped_to_its_workspace() {
         let root = scoped_root();
         let r = root.path();
+        for (id, dom) in [("s_own", "personal"), ("hook-me-1", "personal"), ("hook-gone-1", "nope")] { crate::session_store::seed_chat(r, json!({"id": id, "domain": dom})); }
         let rule = |t: &str, rel: &str| claude_path_rule(t, &r.join(rel).to_string_lossy());
-        assert!(chat_access(r, "all").unwrap().scope.is_none() && chat_access(r, "nope").is_err());
-        let access = chat_access(r, "personal").unwrap();
+        for own in ["s_own", "s_new", "main"] { assert!(chat_access(r, own).unwrap().scope.is_none(), "{own}"); }
+        assert!(chat_access(r, "hook-gone-1").is_err());
+        let access = chat_access(r, "hook-me-1").unwrap();
         assert_eq!(access.scope.as_ref().unwrap().domain, "personal");
 
         let doc = agy_chat_settings(&access, ChatPermissionMode::Review);
@@ -1884,9 +1880,7 @@ mod tests {
         let a = build_chat_invocation(&chat_cfg("claude"), Path::new("/usr/bin/true"), &access, Some(Path::new("/tmp/m.json")), None, "hi", &[]).unwrap().args;
         let denied = values_after(&a, "--disallowedTools");
         for t in ["Read", "Edit", "Write"] { assert!(denied.contains(&rule(t, "todos/company.md").as_str()) && denied.contains(&rule(t, "inbox/company/**").as_str()), "{t}"); }
-        // Nothing of the pool's own data is denied — only its legacy memory paths (its memory is the global layer).
-        assert!(!denied.iter().any(|d| d.contains("personal") && !d.contains("memory/domains/personal") && !d.contains("memory/archive/personal")), "{denied:?}");
-        assert!(denied.contains(&rule("Read", "memory/domains/personal.md").as_str()));
+        assert!(!denied.iter().any(|d| d.contains("todos/personal") || d.contains("inbox/personal")), "{denied:?}");
         let settings: Value = serde_json::from_str(values_after(&a, "--settings")[0]).unwrap();
         assert!(strs(&settings["permissions"]["deny"]).contains(&rule("Read", "state/**")));
     }
@@ -1905,9 +1899,10 @@ mod tests {
         let images = ChatImages { dir: Some(own.clone()), files: vec![ChatImageFile { path: img.clone(), mime: "image/png".into() }] };
         let has = |v: &[PathBuf], d: &Path| v.iter().any(|p| p == d);
 
-        assert_eq!(chat_turn_access(r, "personal", &ChatImages::default()).unwrap().read_dirs, chat_access(r, "personal").unwrap().read_dirs);
-        for domain in ["personal", "all"] {
-            let access = chat_turn_access(r, domain, &images).unwrap();
+        crate::session_store::seed_chat(r, json!({"id": "hook-me-1", "domain": "personal"}));
+        assert_eq!(chat_turn_access_with_extra(r, "s_own", &ChatImages::default(), &[]).unwrap().read_dirs, chat_access(r, "s_own").unwrap().read_dirs);
+        for domain in ["hook-me-1", "s_own"] {
+            let access = chat_turn_access_with_extra(r, domain, &images, &[]).unwrap();
             assert!(has(&access.read_dirs, &own) && !has(&access.read_dirs, &other), "{domain}");
             if let Some(sc) = &access.scope { assert!(has(&sc.allow_read, &own) && !has(&sc.allow_read, &other) && !has(&sc.deny_read, &own)); }
             for mode in [ChatPermissionMode::Review, ChatPermissionMode::FullAccess] {
@@ -1992,7 +1987,7 @@ mod tests {
         let wanted: Vec<String> = std::env::var("ZENO_REAL_PROVIDERS").unwrap_or_else(|_| "claude,agy".into()).split(',').map(str::to_string).collect();
         for (provider, model, images, prompt) in runs.iter().filter(|r| wanted.iter().any(|w| w == r.0)) {
             let cfg = BrainConfig { provider: (*provider).into(), model: (*model).into(), timeout_seconds: 240, chat_permission_mode: ChatPermissionMode::Review, ..Default::default() };
-            let res = execute_chat(r, &cfg, prompt, images, "s_realimg1", "personal", &Default::default(), &Default::default()).unwrap();
+            let res = execute_chat(r, &cfg, prompt, images, "s_realimg1", &Default::default(), &Default::default()).unwrap();
             println!("[{provider} native_images={}] ok={} answer={}", !images.files.is_empty(), res.ok, res.full_text.trim());
             assert!(res.ok && res.full_text.to_uppercase().contains("ZEBRA"), "{provider}: {:?}", res.error);
         }
@@ -2010,7 +2005,7 @@ mod tests {
         let cfg = BrainConfig { provider: "claude".into(), model: "haiku".into(), timeout_seconds: 240, chat_permission_mode: ChatPermissionMode::FullAccess, ..Default::default() };
         let pipe = std::sync::Arc::new(ClaudeSteerPipe::default());
         let (id, mut seen, mut sent) = ("44444444-4444-4444-8444-444444444444", vec![], false);
-        let res = execute_chat_streaming(r, &cfg, "Run the bash command `sleep 6; echo step-done` and then tell me its output in one line.", &Default::default(), "s_realsteer", "all", &Default::default(), None, Some(pipe.clone()), &mut |ev| {
+        let res = execute_chat_streaming(r, &cfg, "Run the bash command `sleep 6; echo step-done` and then tell me its output in one line.", &Default::default(), "s_realsteer", &Default::default(), None, Some(pipe.clone()), &mut |ev| {
             if !sent && matches!(ev, ChatStreamEvent::ToolStart { .. }) { sent = pipe.send(id, "Also: end your final answer with the word BANANA."); }
             seen.push(ev);
         }).unwrap();
@@ -2038,7 +2033,7 @@ mod tests {
         let mut cfg = chat_cfg("claude");
         cfg.binary = stub.to_string_lossy().into();
         let mut seen = vec![];
-        let res = execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_stream1", "all", &Default::default(), None, None, &mut |ev| seen.push((Instant::now(), ev))).unwrap();
+        let res = execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_stream1", &Default::default(), None, None, &mut |ev| seen.push((Instant::now(), ev))).unwrap();
         let returned = Instant::now();
         assert!(res.ok && res.full_text == "最终回答" && res.usage.metered, "{:?}", res.error);
         let deltas: Vec<_> = seen.iter().filter_map(|(at, ev)| match ev { ChatStreamEvent::TextDelta(t) => Some((*at, t.as_str())), _ => None }).collect();
@@ -2050,7 +2045,7 @@ mod tests {
         let stop = || saw_delta.load(std::sync::atomic::Ordering::Relaxed);
         write_exec_script(root.path(), "fake-claude-stream.sh", &format!("#!/bin/sh\ncat >/dev/null\n{}sleep 30\n", quote(&lines[2])));
         let mut got = vec![];
-        let res = execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_stream2", "all", &Default::default(), Some(&stop), None, &mut |ev| {
+        let res = execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_stream2", &Default::default(), Some(&stop), None, &mut |ev| {
             saw_delta.store(true, std::sync::atomic::Ordering::Relaxed);
             got.push(ev);
         }).unwrap();
@@ -2094,7 +2089,7 @@ mod tests {
 
     fn run_steered(root: &Path, cfg: &BrainConfig, pipe: &std::sync::Arc<ClaudeSteerPipe>, steer_on: &str) -> (CliRunResult, Vec<ChatStreamEvent>, Instant) {
         let (mut seen, started) = (vec![], Instant::now());
-        let res = execute_chat_streaming(root, cfg, "hi", &Default::default(), "s_steer1", "all", &Default::default(), None, Some(pipe.clone()), &mut |ev| {
+        let res = execute_chat_streaming(root, cfg, "hi", &Default::default(), "s_steer1", &Default::default(), None, Some(pipe.clone()), &mut |ev| {
             if ev == ChatStreamEvent::TextDelta(steer_on.into()) { assert!(pipe.send("11111111-1111-4111-8111-111111111111", "补充：最后加 BANANA")); }
             seen.push(ev);
         }).unwrap();
@@ -2142,7 +2137,7 @@ mod tests {
         let mut run = |script: String| {
             let stub = write_exec_script(root.path(), "fake-claude-noresult.sh", &script);
             cfg.binary = stub.to_string_lossy().into();
-            execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_nores", "all", &Default::default(), None, None, &mut |_| {}).unwrap()
+            execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_nores", &Default::default(), None, None, &mut |_| {}).unwrap()
         };
         let mut script = format!("#!/bin/sh\ncat >/dev/null\n{}", lines[..4].iter().map(|l| quote(l)).collect::<String>());
         let res = run(script.clone());
@@ -2215,7 +2210,7 @@ mod tests {
     #[test]
     fn chat_turn_access_with_extra_grants_unregistered_repo_and_respects_fences() {
         let root = crate::testkit::root_with_domains(json!([
-            {"id": "work", "label": "Work", "work": true, "isolation": "strict", "inbox_dir": "inbox/work", "brief_tag": "Work"},
+            {"id": "work", "label": "Work", "work": true, "inbox_dir": "inbox/work", "brief_tag": "Work"},
             {"id": "personal", "label": "Personal", "is_default": true, "inbox_dir": "inbox/personal", "brief_tag": "Personal"}
         ]));
         let r = root.path();
@@ -2225,8 +2220,9 @@ mod tests {
         std::fs::create_dir_all(&in_root).unwrap();
         crate::testkit::write_repos(r, serde_json::json!([{"workspace": "work", "name": "secret-work", "path": other_repo.path().to_string_lossy()}]));
 
+        crate::session_store::seed_chat(r, json!({"id": "hook-me-1", "domain": "personal"}));
         let access = chat_turn_access_with_extra(
-            r, "personal", &ChatImages::default(),
+            r, "hook-me-1", &ChatImages::default(),
             &[unregistered.path().to_path_buf(), other_repo.path().to_path_buf(), in_root.clone()],
         ).unwrap();
         let unreg_canon = std::fs::canonicalize(unregistered.path()).unwrap();

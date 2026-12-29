@@ -96,7 +96,7 @@ fn aliases_decide_like_the_name_and_are_shown_nowhere() {
     let denied: Vec<_> = rules["recent_chats"].as_array().unwrap().iter().filter(|c| c["denied"] == true).map(|c| s(&c["chat_name"])).collect();
     assert_eq!(denied, ["Hall"]);
     let found = f.mcp(json!({"domain": "work", "chat": "Team"}));
-    let shown = [f.traces(), rules.to_string(), api("/api/wechat/chats").to_string(), api("/api/overview").to_string(), found.to_string(), crate::setup_tools::get_setup(f.path(), None).to_string()].concat();
+    let shown = [f.traces(), rules.to_string(), api("/api/wechat/chats").to_string(), api("/api/overview").to_string(), found.to_string(), crate::setup_tools::get_setup(f.path()).to_string()].concat();
     for hidden in ["Kept secret name", "Casino club", "chat_aliases"] { assert!(!shown.contains(hidden), "{hidden}"); }
 
     // Denied by an alias only later: what was collected is hidden too, by id and for rows that only have the name.

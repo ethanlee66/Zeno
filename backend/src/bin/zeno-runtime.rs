@@ -28,8 +28,7 @@ enum Action {
     },
     /// Merge the default pool's legacy domain memory file (with its entity pages and archive) into the global layer
     /// (the global memory file and global people / project pages). Prints the plan (default `--dry-run`); `--apply`
-    /// backs up to state/backups/memory-merge-pool-<time>/ then writes and removes the legacy files. A line naming one
-    /// strict workspace moves to that workspace's memory; one naming several is archived (global archive). Pending
+    /// backs up to state/backups/memory-merge-pool-<time>/ then writes and removes the legacy files. Pending
     /// proposals for the pool's old domain memory become global `memory` proposals. zeno-server also does this
     /// automatically at start.
     MemoryMergePool {

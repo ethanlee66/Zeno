@@ -143,7 +143,7 @@ mod tests {
 
     /// A to-do whose session runs on Fast Brain; `replies` are the engine's answers in order.
     fn fixture(replies: Vec<(u16, String)>) -> (tempfile::TempDir, String, std::thread::JoinHandle<Vec<String>>) {
-        let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict", "is_default": true}]));
+        let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "is_default": true}]));
         let (base, server) = canned_server(replies);
         util::write_json(&tmp.path().join("config/brain.json"), &json!({"mode": "local_cli", "provider": "claude",
             "fast_brain": {"enabled": true, "provider": "openai_compatible", "base_url": format!("{base}/v1"), "model": "m"}})).unwrap();

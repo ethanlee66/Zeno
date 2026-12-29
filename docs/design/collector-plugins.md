@@ -14,7 +14,7 @@ v1 supports one channel, `wechat` (`wechat.plugin` in `config/sources.json`). Th
 channels can be added without a new protocol. Out of scope: sending, backfill, realtime streams (a
 plugin may name files to watch instead, §3.3).
 
-Rejected alternatives: attaching a third-party MCP server to agents (bypasses workspace isolation and `deny_chats`);
+Rejected alternatives: attaching a third-party MCP server to agents (bypasses workspace routing and `deny_chats`);
 extending the queue drop folder (no cursor, no health, no `direction` / `at_me`).
 
 ## 2. Configuration

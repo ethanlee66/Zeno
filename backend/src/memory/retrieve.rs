@@ -48,6 +48,36 @@ pub fn tokens(text: &str) -> BTreeSet<String> {
     out
 }
 
+/// Words that say nothing about the topic of a question.
+const FILLER_WORDS: &[&str] = &[
+    "今天", "明天", "昨天", "两天", "几天", "什么", "有什", "没什", "怎么", "怎样", "为什", "为何", "如何", "是否", "多少", "一下", "一直", "一些",
+    "一个", "一次", "一条", "一样", "一点", "有点", "有些", "有个", "有哪", "哪些", "哪个", "有没", "没有", "还没", "还有", "还在", "还是", "是有",
+    "是不", "不是", "只是", "都是", "都有", "都在", "不要", "不能", "不用", "不会", "不过", "能不", "要不", "可以", "可能", "需要", "必要", "应该",
+    "已经", "现在", "当前", "目前", "刚刚", "刚才", "最近", "近期", "最新", "时候", "之前", "之后", "以前", "以后", "然后", "如果", "但是", "因为",
+    "所以", "或者", "而且", "并且", "以及", "直接", "比较", "具体", "开始", "继续", "进行", "出来", "起来", "下来", "过来", "上来", "上面", "下面",
+    "里面", "觉得", "感觉", "知道", "意思", "东西", "情况", "相关", "问题", "处理", "总结", "看看", "看下", "找下", "说下", "查下", "告诉", "列出",
+    "梳理", "帮忙", "帮我", "给我", "请问", "自己", "大家", "别人", "其他", "其它", "全部", "所有", "如下", "这个", "那个", "这些", "我们", "你们", "他们",
+    "你好", "您好", "好吗", "好呀", "好啊", "在吗", "在不", "谢谢", "谢你", "多谢", "感谢", "好的", "收到", "哈喽", "早安", "晚安", "辛苦", "再见",
+    "the", "and", "for", "what", "how", "with", "about", "this", "that", "these", "those", "there", "here", "when", "why", "who", "which", "is", "are",
+    "was", "be", "has", "have", "do", "does", "did", "not", "can", "could", "would", "should", "will", "please", "me", "my", "we", "our", "you", "your",
+    "it", "its", "to", "of", "in", "on", "at", "or", "if", "so", "but", "from", "just", "some", "any", "hello", "hi", "hey", "thanks", "thank", "ok", "okay",
+];
+
+/// Pronouns and particles.
+const FILLER_CHARS: &str = "的了吗呢吧啊呀嘛么我你您他她它们这那哪就也很把被是些咋";
+
+/// The [`tokens`] of a question that can tell what it is about. Chinese filler is cut out before the text is split into
+/// pairs, so it leaves no fragments such as "直在" from "一直在写".
+pub fn query_tokens(text: &str) -> BTreeSet<String> {
+    let (mut topic, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(c) = rest.chars().next() {
+        let word = is_cjk(c).then(|| FILLER_WORDS.iter().find(|w| rest.starts_with(**w))).flatten();
+        topic.push(if word.is_some() || FILLER_CHARS.contains(c) { ' ' } else { c });
+        rest = &rest[word.map_or(c.len_utf8(), |w| w.len())..];
+    }
+    tokens(&topic).into_iter().filter(|t| !FILLER_WORDS.contains(&t.as_str())).collect()
+}
+
 fn today() -> NaiveDate { chrono::Local::now().date_naive() }
 
 /// Injectable facts: non-expired, from global + domain files (archives are never loaded here).
@@ -101,7 +131,7 @@ pub fn pinned_profile(root: &Path) -> String { pinned_within(root, config::load(
 
 /// `scope=None` sees every domain (owner "all" view); `Some(d)` sees `d` + global facts only.
 pub fn rank(facts: Vec<Fact>, pinned: &str, scope: Option<&str>, query: &str, k: usize, today: NaiveDate) -> Vec<Fact> {
-    let q = tokens(query);
+    let q = query_tokens(query);
     if q.is_empty() || k == 0 { return vec![]; }
     let mut scored: Vec<_> = facts.into_iter().enumerate()
         .filter(|(_, f)| !f.expired(today) && scope.is_none_or(|d| f.domain == "all" || f.domain == d) && !pinned.contains(f.text.as_str()))
@@ -357,8 +387,8 @@ mod tests {
     fn domains_root() -> tempfile::TempDir {
         root_with_domains(json!([
             {"id": "personal", "label": "个人", "is_default": true},
-            {"id": "company", "label": "Acme", "aliases": ["acme"], "isolation": "strict"},
-            {"id": "studio", "label": "Studio", "aliases": ["side"], "isolation": "strict"}
+            {"id": "company", "label": "Acme", "aliases": ["acme"]},
+            {"id": "studio", "label": "Studio", "aliases": ["side"]}
         ]))
     }
     fn fixture() -> tempfile::TempDir {

@@ -307,9 +307,16 @@ pub fn resolve_allowed_repo(root: &Path, domain: &str, hint: &str) -> Result<Pro
     if hint.is_empty() { return Err("目标代码仓库不能为空".into()); }
     let repos = list_for_domain(root, domain)?;
     if repos.is_empty() { return Err(format!("域 `{domain}` 尚未配置任何代码仓库（请在控制台「设置 → 数据源」或 config/repos.json 中登记，或在数据源 local_repo_roots 中添加）")); }
-    let found = find_repo(&repos, hint).ok_or_else(|| format!("仓库 `{hint}` 不在域 `{domain}` 的白名单范围内，已拦截跨域/非法路径"))?;
+    let found = find_repo(&repos, hint).ok_or_else(|| format!("仓库 `{hint}` 没有登记（先查工作区 `{domain}`）；请先在控制台「设置 → 数据源」登记"))?;
     if !found.exists { return Err(format!("仓库 `{}` 的本地路径不存在：{}", found.name, found.path)); }
     Ok(found.clone())
+}
+
+/// [`resolve_allowed_repo`] of `first`, else of the first other workspace that lists the repository, with that workspace.
+pub fn resolve_registered_repo(root: &Path, first: &str, hint: &str) -> Result<(String, ProjectRepo)> {
+    let refused = match resolve_allowed_repo(root, first, hint) { Ok(repo) => return Ok((first.to_string(), repo)), Err(e) => e };
+    Todos::new(root).registry()?.domains.into_iter().filter(|d| d.id != first)
+        .find_map(|d| resolve_allowed_repo(root, &d.id, hint).ok().map(|repo| (d.id, repo))).ok_or(refused)
 }
 
 /// Lives outside the data root on purpose: a session there must not discover the Zeno repo via
@@ -413,45 +420,30 @@ pub fn registered_repo_domains(root: &Path, hint: &str) -> Result<Vec<String>> {
     Ok(list_by_domain(root)?.into_iter().filter(|(_, repos)| find_repo(repos, hint).is_some()).map(|(d, _)| d).collect())
 }
 
-/// Strict workspace that owns `path` (design lightweight-workspaces §3.1 / §3.3 出口二): canonical, component-wise
-/// prefix match against every repository registered to an `isolation: strict` domain (`repos.json` entries,
-/// scanned repos) and against those domains' `local_repo_roots` scan directories themselves, so a path at or inside a
-/// strict repo / scan root counts. Normal domains never own a path (strict wins). `None` for unregistered or
-/// normal-only paths; `Err` when two different strict domains claim it or `config/repos.json` / `config/sources.json` cannot
-/// be read (fail closed). Paths come from [`strict_owned_paths`].
-pub fn strict_owner_of(root: &Path, path: &str) -> Result<Option<String>> {
-    if path.trim().is_empty() { return Ok(None); }
+/// Workspaces whose repositories or scan directories contain `path` (registry order): canonical, component-wise prefix
+/// match against [`owned_paths`]. Empty for a path no workspace knows.
+pub fn owners_of(root: &Path, path: &str) -> Result<Vec<String>> {
+    if path.trim().is_empty() { return Ok(vec![]); }
     let canon = |p: &Path| util::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let want = canon(&expand(path.trim()));
     let reg = Todos::new(root).registry()?;
-    let mut owners: Vec<String> = vec![];
-    for (dom, paths) in strict_owned_paths(root, &reg)? {
-        if paths.iter().any(|p| !p.as_os_str().is_empty() && want.starts_with(canon(p))) { owners.push(dom); }
-    }
-    match owners.as_slice() {
-        [] => Ok(None),
-        [one] => Ok(Some(one.clone())),
-        many => Err(format!("路径 `{}` 同时登记在多个隔离工作区（{}）名下，无法判定归属，已拒绝", want.display(), many.join(" / "))),
-    }
+    Ok(owned_paths(root, &reg)?.into_iter().filter(|(_, paths)| paths.iter().any(|p| want.starts_with(canon(p)))).map(|(d, _)| d).collect())
 }
 
-/// Paths each `isolation: strict` domain owns (registry order), the one definition behind [`strict_owner_of`] and the
-/// hard denies of `brain::scope_paths`: its `repos.json` repositories (existing or not), the `local_repo_roots` scan
-/// directories of every one of its connections — enabled or not, ownership is not about whether sync runs — and the
-/// git repositories found under them. Paths as configured (`~` expanded, not canonicalized: callers compare both
-/// spellings). `Err` when either file cannot be read, so callers fail closed instead of owning nothing.
-pub fn strict_owned_paths(root: &Path, reg: &Domains) -> Result<Vec<(String, Vec<PathBuf>)>> {
-    let strict: Vec<&str> = reg.domains.iter().filter(|d| d.isolation == crate::config::Isolation::Strict).map(|d| d.id.as_str()).collect();
-    if strict.is_empty() { return Ok(vec![]); }
-    let entries = load_repos(root, reg).map_err(|e| format!("无法读取本地仓库登记，不能判定隔离工作区的仓库归属：{e}"))?;
-    let (_, cols) = sources::load(root, reg).map_err(|e| format!("无法读取数据源配置，不能判定隔离工作区的仓库归属：{e}"))?;
-    Ok(strict.into_iter().map(|dom| {
-        let mut paths: Vec<PathBuf> = entries.iter().filter(|e| e.workspace == dom).map(|e| expand(&e.path)).collect();
-        let roots: Vec<String> = cols.iter().filter(|c| c.domain == dom).flat_map(|c| git::roots(&c.config)).collect();
+/// Code paths of every workspace (registry order): its `repos.json` repositories (existing or not), the
+/// `local_repo_roots` scan directories of every one of its connections — enabled or not, belonging is not about whether
+/// sync runs — and the git repositories found under them. Paths as configured (`~` expanded, not canonicalized: callers
+/// compare both spellings). `Err` when either file cannot be read.
+pub fn owned_paths(root: &Path, reg: &Domains) -> Result<Vec<(String, Vec<PathBuf>)>> {
+    let entries = load_repos(root, reg)?;
+    let (_, cols) = sources::load(root, reg)?;
+    Ok(reg.domains.iter().map(|d| {
+        let mut paths: Vec<PathBuf> = entries.iter().filter(|e| e.workspace == d.id).map(|e| expand(&e.path)).collect();
+        let roots: Vec<String> = cols.iter().filter(|c| c.domain == d.id).flat_map(|c| git::roots(&c.config)).collect();
         paths.extend(roots.iter().map(|r| expand(r)));
         paths.extend(scan_git_roots(&roots));
         paths.retain(|p| !p.as_os_str().is_empty());
-        (dom.to_string(), paths)
+        (d.id.clone(), paths)
     }).collect())
 }
 
@@ -472,7 +464,7 @@ mod tests {
 
     #[test]
     fn registered_repositories_enforce_the_domain_whitelist() {
-        let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
+        let tmp = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]));
         let (root, repo_a, repo_b) = (tmp.path(), tmp.path().join("repos/work-api"), tmp.path().join("repos/side-web"));
         fs::create_dir_all(repo_a.join(".git/refs/remotes/origin")).unwrap();
         fs::write(repo_a.join(".git/refs/remotes/origin/HEAD"), "ref: refs/remotes/origin/main\n").unwrap();
@@ -487,11 +479,20 @@ mod tests {
         assert_eq!(work_repos[0].default_branch.as_deref(), Some("origin/main"));
         assert_eq!(resolve_allowed_repo(root, "work", "work-api").unwrap().name, "work-api");
         assert!(resolve_allowed_repo(root, "work", &repo_b.to_string_lossy()).is_err() && resolve_allowed_repo(root, "work", "side-web").is_err());
+        // A registered repository is found from any workspace, with the one that lists it.
+        let found = |first: &str, hint: &str| resolve_registered_repo(root, first, hint).map(|(ws, repo)| (ws, repo.name));
+        assert_eq!(found("work", "side-web").unwrap(), ("side".to_string(), "side-web".to_string()));
+        assert_eq!(found("work", "work-api").unwrap().0, "work");
+        assert!(found("work", "unknown").unwrap_err().contains("work"), "refused with the reason of the first workspace");
+        write_repos(root, json!([
+            {"workspace": "work", "name": "both", "path": repo_a.to_string_lossy()}, {"workspace": "side", "name": "both", "path": repo_b.to_string_lossy()},
+        ]));
+        assert_eq!((found("work", "both").unwrap().0, found("side", "both").unwrap().0), ("work".to_string(), "side".to_string()), "the workspace asked for comes first");
     }
 
     #[test]
     fn resolve_any_repo_accepts_cross_domain_and_arbitrary_dirs() {
-        let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
+        let tmp = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]));
         let (root, repo_b, plain) = (tmp.path(), tmp.path().join("repos/side-web"), tmp.path().join("misc/notes"));
         fs::create_dir_all(repo_b.join(".git")).unwrap();
         fs::create_dir_all(&plain).unwrap();
@@ -512,59 +513,8 @@ mod tests {
     }
 
     #[test]
-    fn strict_owner_of_matches_strict_repos_and_scan_roots_canonically() {
-        let tmp = root_with_domains(json!([
-            {"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "isolation": "strict"},
-            {"id": "personal", "label": "Personal", "is_default": true}
-        ]));
-        let root = tmp.path();
-        let (work_api, side_web, blog, scan, loose) = (root.join("repos/work-api"), root.join("repos/side-web"), root.join("repos/blog"), root.join("side-scan"), root.join("misc/loose"));
-        for d in [&work_api, &side_web, &blog, &scan.join("side-app")] { fs::create_dir_all(d.join(".git")).unwrap(); }
-        fs::create_dir_all(work_api.join("src")).unwrap();
-        fs::create_dir_all(&loose).unwrap();
-        write_repos(root, json!([
-            {"workspace": "work", "name": "work-api", "path": work_api.to_string_lossy()},
-            {"workspace": "personal", "name": "blog", "path": blog.to_string_lossy()}, {"workspace": "personal", "name": "shared", "path": work_api.to_string_lossy()},
-        ]));
-        util::write_json(&root.join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "side-github", "kind": "github", "workspace": "side", "enabled": true, "config": {"local_repo_roots": [scan.to_string_lossy()]}}]})).unwrap();
-        let owner = |p: &Path| strict_owner_of(root, &p.to_string_lossy());
-        // Registered to strict `work` (and also to normal `personal`): strict wins; a subdirectory counts too.
-        assert_eq!(owner(&work_api).unwrap().as_deref(), Some("work"));
-        assert_eq!(owner(&work_api.join("src")).unwrap().as_deref(), Some("work"));
-        // Non-canonical spelling of the same path still matches.
-        assert_eq!(owner(&root.join("repos/../repos/work-api")).unwrap().as_deref(), Some("work"));
-        // Scan root of strict `side`: the root itself and repos found under it.
-        assert_eq!(owner(&scan).unwrap().as_deref(), Some("side"));
-        assert_eq!(owner(&scan.join("side-app")).unwrap().as_deref(), Some("side"));
-        // Normal-only, unregistered, sibling-with-common-prefix and empty paths have no strict owner.
-        for p in [&blog, &loose, &side_web, &root.join("repos/work-api-old")] { assert_eq!(owner(p).unwrap(), None, "{}", p.display()); }
-        assert_eq!(strict_owner_of(root, " ").unwrap(), None);
-        // Two different strict owners: refused.
-        write_repos(root, json!([{"workspace": "work", "name": "a", "path": work_api.to_string_lossy()}, {"workspace": "side", "name": "b", "path": work_api.to_string_lossy()}]));
-        assert!(owner(&work_api).unwrap_err().contains("多个隔离工作区"));
-    }
-
-    #[test]
-    fn strict_owner_of_fails_closed_and_counts_disabled_connections() {
-        let tmp = root_with_domains(json!([{"id": "lab", "label": "Lab", "isolation": "strict"}, {"id": "pool", "label": "Pool", "is_default": true}]));
-        let root = tmp.path();
-        let (scan, inside) = (root.join("lab-scan"), root.join("lab-scan/lab-app"));
-        fs::create_dir_all(inside.join(".git")).unwrap();
-        let owner = |p: &Path| strict_owner_of(root, &p.to_string_lossy());
-        // No sources.json at all: nothing configured, not an error.
-        assert_eq!(owner(&inside).unwrap(), None);
-        // A disabled connection still owns its scan roots (ownership is not about whether sync runs).
-        util::write_json(&root.join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "lab-github", "kind": "github", "workspace": "lab", "enabled": false, "config": {"local_repo_roots": [scan.to_string_lossy()]}}]})).unwrap();
-        assert_eq!(owner(&scan).unwrap().as_deref(), Some("lab"));
-        assert_eq!(owner(&inside).unwrap().as_deref(), Some("lab"));
-        // An unreadable sources.json is an error, never "no owner".
-        fs::write(root.join("config/sources.json"), "{ not json").unwrap();
-        assert!(owner(&inside).is_err());
-    }
-
-    #[test]
     fn verify_config_is_read_from_its_own_repository_only() {
-        let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
+        let tmp = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]));
         let (root, a, b) = (tmp.path(), tmp.path().join("repos/svc-a"), tmp.path().join("repos/svc-b"));
         for d in [&a, &b] { fs::create_dir_all(d.join(".git")).unwrap(); }
         write_repos(root, json!([
@@ -587,7 +537,7 @@ mod tests {
 
     #[test]
     fn repos_json_is_parsed_strictly() {
-        let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "aliases": ["acme"], "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
+        let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "aliases": ["acme"]}, {"id": "side", "label": "Side", "is_default": true}]));
         let reg = Todos::new(tmp.path()).registry().unwrap();
         let parse = |repos: Value| parse_repos(&json!({"version": 1, "repos": repos}), &reg);
         // Omitted workspace = the default space, aliases resolve, a repeated path folds, unknown keys survive a rewrite.
@@ -607,13 +557,13 @@ mod tests {
 
     #[test]
     fn an_invalid_or_unmigrated_registry_is_an_error_for_every_loader() {
-        let tmp = root_with_domains(json!([{"id": "lab", "label": "Lab", "isolation": "strict"}, {"id": "pool", "label": "Pool", "is_default": true}]));
+        let tmp = root_with_domains(json!([{"id": "lab", "label": "Lab"}, {"id": "pool", "label": "Pool", "is_default": true}]));
         let root = tmp.path();
         let all = |want: bool| {
             let reg = Todos::new(root).registry().unwrap();
             let got = [load_repos(root, &reg).is_ok(), list_for_domain(root, "pool").is_ok(), list_by_domain(root).is_ok(), registered_repo_domain(root, "x").is_ok(),
-                verify_config_for(root, "/x").is_ok(), strict_owned_paths(root, &reg).is_ok(), strict_owner_of(root, "/x").is_ok()];
-            assert_eq!(got, [want; 7]);
+                verify_config_for(root, "/x").is_ok(), owned_paths(root, &reg).is_ok()];
+            assert_eq!(got, [want; 6]);
         };
         // Neither file, or an empty old one: no repositories.
         all(true);
@@ -622,7 +572,7 @@ mod tests {
         // An old list nobody migrated: the error names the command, and nothing is owned by nobody.
         fs::write(root.join(LEGACY_FILE), "lab:\n").unwrap();
         all(false);
-        assert!(strict_owner_of(root, "/x").unwrap_err().contains("zeno-runtime migrate-bindings"));
+        assert!(registered_repo_domain(root, "x").unwrap_err().contains("zeno-runtime migrate-bindings"));
         write_repos(root, json!([]));
         all(true);
         for bad in ["{oops", "[]", r#"{"repos":[{"path":"/a","workspace":"gone"}]}"#] { fs::write(root.join(REPOS_FILE), bad).unwrap(); all(false); }

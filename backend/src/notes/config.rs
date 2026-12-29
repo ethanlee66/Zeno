@@ -1,5 +1,5 @@
-//! Per-domain Obsidian vault configuration (`config/notes.json`), strict isolation validation and safe path checks.
-use crate::{config::{Domains, Isolation}, todos::Todos, util::{self, Result}};
+//! Per-domain Obsidian vault configuration (`config/notes.json`) and safe path checks.
+use crate::{todos::Todos, util::{self, Result}};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -191,50 +191,16 @@ fn validate_root_dir(zeno_root: &Path, domain: &str, raw: &str) -> Result<PathBu
     Ok(norm)
 }
 
-/// Adds `dom`'s enabled vault root to `seen`, refusing an overlap with a strict space. Normal spaces may share (or
-/// nest) one vault; a strict space needs a root of its own (a separate vault or a sibling subfolder of a shared one),
-/// never equal to or nested with any other space.
-fn push_checked_root(reg: &Domains, seen: &mut Vec<(String, PathBuf, bool)>, dom: &str, norm: PathBuf) -> Result<()> {
-    let strict = reg.domains.iter().any(|d| d.id == dom && d.isolation == Isolation::Strict);
-    for (other_dom, other_root, other_strict) in seen.iter() {
-        if !(strict || *other_strict) { continue; }
-        if norm == *other_root || norm.starts_with(other_root) || other_root.starts_with(&norm) {
-            let fenced = if strict { dom } else { other_dom.as_str() };
-            return Err(format!(
-                "域「{dom}」与域「{other_dom}」的 Obsidian 目录重合或嵌套（严格隔离的域「{fenced}」必须使用独立 Vault 或互不嵌套的独立子目录）"
-            ));
-        }
-    }
-    seen.push((dom.to_string(), norm, strict));
-    Ok(())
-}
-
-/// The strict-vault separation rule of [`save`] for the stored `cfg` against registry `reg` (e.g. the registry a
-/// domains save is about to write, when a space becomes strict). Only the overlap rule runs; keys `reg` does not
-/// resolve are skipped.
-pub fn check_strict_vaults(reg: &Domains, cfg: &NotesConfig) -> Result<()> {
-    let mut seen = vec![];
-    let mut done: Vec<String> = vec![];
-    for (raw_dom, c) in &cfg.domains {
-        let Some(dom) = reg.resolve(raw_dom) else { continue };
-        if !c.enabled || c.root_dir.trim().is_empty() || done.contains(&dom) { continue; }
-        done.push(dom.clone());
-        push_checked_root(reg, &mut seen, &dom, canonical_or_normalize(&util::expand_home(c.root_dir.trim())))?;
-    }
-    Ok(())
-}
-
 /// Loads `config/notes.json`. Missing file returns an empty default config (feature off until configured).
 pub fn load(root: &Path) -> NotesConfig {
     let path = root.join(CONFIG_FILE);
     util::read_typed::<NotesConfig>(&path).ok().flatten().unwrap_or_default()
 }
 
-/// Validates and saves `config/notes.json` (canonicalizing domain keys and verifying strict cross-domain separation).
+/// Validates and saves `config/notes.json` (canonicalizing domain keys).
 pub fn save(root: &Path, input: &NotesConfig) -> Result<NotesConfig> {
     let reg = Todos::new(root).registry()?;
     let mut cleaned = NotesConfig { version: 1, domains: BTreeMap::new() };
-    let mut roots_by_domain: Vec<(String, PathBuf, bool)> = vec![];
 
     for (raw_dom, cfg) in &input.domains {
         let Some(dom) = reg.resolve(raw_dom) else {
@@ -260,8 +226,7 @@ pub fn save(root: &Path, input: &NotesConfig) -> Result<NotesConfig> {
         next.exclude_dirs = clean_ex;
 
         if next.enabled || !next.root_dir.is_empty() {
-            let norm = validate_root_dir(root, &dom, &next.root_dir)?;
-            if next.enabled { push_checked_root(&reg, &mut roots_by_domain, &dom, norm)?; }
+            validate_root_dir(root, &dom, &next.root_dir)?;
         }
         cleaned.domains.insert(dom, next);
     }

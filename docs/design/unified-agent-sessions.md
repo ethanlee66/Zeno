@@ -2,6 +2,8 @@
 
 > **English summary:** Unifies Zeno's two parallel conversational stacks — *Todo ADE Workbench* (`proposals.rs` + `runners/`) and *Ask Zeno* (`chat.rs` + `brain/providers.rs`) — into a single mode-less `AgentSession` runtime backed by pluggable `TaskRunner` adapters (`agy`, `codex`, `claude`, `opencode`, `external:*`, plus an embedded `fast` adapter). Eliminates the manual "Lightweight Chat vs. Repository Worktree" mode switch by mounting scoped repositories read-through by default, pre-granting a per-session worktree slot, and providing `zeno_prepare_worktree` so agents read code with zero git overhead and seamlessly check out an isolated branch to edit code and run tests within the same turn without breaking native `--resume`. The document below is in Chinese.
 
+> **2026-12-29：严格隔离已移除，工作区只表示归属。** 下文关于严格隔离工作区、域守卫（`domain_guard`）和话题绑定工作区的内容是历史记录。
+
 > **部分内容已被 [zeno-dispatcher.md](zeno-dispatcher.md) 取代（2026-12-26）**：任务卡片、转任务会话与派发子任务改为子话题和「转到后台」；排队、插话与续接也适用于没有待办的会话。统一会话内核仍然有效。
 >
 > 状态：**Phase 1–4 已实现（2026-12-20）**。

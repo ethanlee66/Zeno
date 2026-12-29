@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { BookMarked, Plus, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
+import { BookMarked, Plus, RefreshCw, TriangleAlert } from "lucide-react";
 import { discoverSources, type SourceDiscovery } from "../../api";
 import { DOM_CLS, domStyle, isSingleSpace } from "../../domains";
 import { useT } from "../../i18n";
@@ -42,7 +42,7 @@ const revealSoon = (selector: string) => window.setTimeout(() => revealInScrolle
 /** The one dialog that is open; a single value so two can never stack. */
 type OpenDialog = { kind: "connection"; id: string; freshBaseline?: ConnectionDraft } | { kind: "workspace"; id: DomainId } | { kind: "repo"; key: string } | { kind: "merge"; id: DomainId } | { kind: "add" };
 
-/** Settings → 数据源: every connection, WeChat and Obsidian, plus (with isolated workspaces) one tab per workspace that
+/** Settings → 数据源: every connection, WeChat and Obsidian, plus (with several workspaces) one tab per workspace that
  *  shows only what belongs to it, including its local repositories. A single space sees the same page (with its
  *  repositories) without tabs, workspace pickers or routing. */
 export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
@@ -165,12 +165,8 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
     edit((n) => { n.repos = [...n.repos, repo]; });
     setDialog({ kind: "repo", key: repo.key });
   }
-  async function changeRepoWorkspace(r: RepoDraft, ws: DomainId) {
+  function changeRepoWorkspace(r: RepoDraft, ws: DomainId) {
     if (ws === r.workspace) return;
-    // Who sees it today: the saved workspace, or for one found by scanning (it comes with facts) the one it was found in.
-    const from = savedRepos.get(r.key)?.workspace ?? (r.facts ? r.workspace : null);
-    const strict = draft!.domains.some((d) => (d.id === from || d.id === ws) && d.isolation === "strict");
-    if (from && from !== ws && strict && !(await confirm({ title: t.moveTitle(repoName(r), draftRegistry.labelOf(ws)), description: tw.repo.moveDesc(draftRegistry.labelOf(from), draftRegistry.labelOf(ws)), confirmText: t.moveConfirm }))) return;
     patchRepo(r.key, (x) => ({ ...x, workspace: ws }));
     selectScope(ws);
   }
@@ -409,14 +405,10 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
         />
       )}
       {!multi && (
-        <div className="rounded-xl border border-stone-200/90 bg-white px-5 py-6 text-center">
-          <ShieldCheck className="mx-auto h-6 w-6 text-stone-400" />
-          <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-stone-600">{tw.singleIntro}</p>
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
-            <Button variant="primary" size="sm" disabled={saving} onClick={() => setDialog({ kind: "add" })}><Plus className="h-3.5 w-3.5" />{tw.create}</Button>
-            {/* A single space has no tab with a settings button of its own. */}
-            <Button variant="secondary" size="sm" disabled={saving} onClick={() => setDialog({ kind: "workspace", id: draft.domains[0].id })}>{td.dialog.replyStyle}</Button>
-          </div>
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          <Button variant="primary" size="sm" disabled={saving} onClick={() => setDialog({ kind: "add" })}><Plus className="h-3.5 w-3.5" />{tw.create}</Button>
+          {/* A single space has no tab with a settings button of its own. */}
+          <Button variant="secondary" size="sm" disabled={saving} onClick={() => setDialog({ kind: "workspace", id: draft.domains[0].id })}>{td.dialog.replyStyle}</Button>
         </div>
       )}
 
@@ -446,7 +438,7 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
           key={editingRepo.key} repo={editingRepo} all={draft.repos} isDirty={isRepoDirty(editingRepo, savedRepos.get(editingRepo.key))} anyDirty={dirty.any} saving={saving}
           error={saveError?.repoKey === editingRepo.key ? saveError : generalError}
           workspaceSelect={multi ? (
-            <WorkspaceSelect value={editingRepo.workspace} registry={draftRegistry} ariaLabel={t.workspaceAria(repoName(editingRepo) || tw.repo.addTitle)} onChange={(ws) => void changeRepoWorkspace(editingRepo, ws)}
+            <WorkspaceSelect value={editingRepo.workspace} registry={draftRegistry} ariaLabel={t.workspaceAria(repoName(editingRepo) || tw.repo.addTitle)} onChange={(ws) => changeRepoWorkspace(editingRepo, ws)}
               options={draft.domains.map((d) => ({ value: d.id, label: d.label || d.id }))} />
           ) : undefined}
           onEdit={(fn) => patchRepo(editingRepo.key, fn)} onRemove={() => void removeRepo(editingRepo)}

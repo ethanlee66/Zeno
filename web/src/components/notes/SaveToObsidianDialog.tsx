@@ -105,7 +105,6 @@ export function SaveToObsidianDialog({ open, source, onClose, onToast }: SaveToO
       setSaved(res);
       const extra = res.extra_saved?.length ?? 0;
       onToast?.(extra > 0 ? ts.savedMultiToast(res.path, extra) : ts.savedToast(res.path));
-      if (res.warnings?.length) onToast?.(res.warnings[0], { tone: "warning" });
     } catch (err) {
       setError(errMsg(err, ts.saveFailed));
     } finally {
@@ -148,9 +147,6 @@ export function SaveToObsidianDialog({ open, source, onClose, onToast }: SaveToO
                 <div className="min-w-0 flex-1 space-y-1">
                   <p className="text-sm font-medium text-emerald-950">{ts.savedDone(saved.path)}</p>
                   <p className="truncate font-mono text-xs text-emerald-800/80" title={saved.abs_path}>{saved.abs_path}</p>
-                  {saved.warnings?.map((w, idx) => (
-                    <p key={idx} className="text-xs text-amber-800">{w}</p>
-                  ))}
                 </div>
               </div>
             </div>

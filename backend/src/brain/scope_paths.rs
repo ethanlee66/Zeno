@@ -1,8 +1,8 @@
-//! Per-run path scope for single-domain patrol and focused-domain chat (design §10A).
+//! Per-run path scope for unattended single-domain runs (design §10A).
 //! Depends only on the domain registry, the project registry and the memory facade; providers render the lists
 //! into their own permission syntax. Both validated CLIs (agy, claude) let the model read its working directory
 //! by default and let deny beat allow, so `deny_read` is the real fence and `allow_read` covers paths outside it.
-use crate::{config::Isolation, todos::Todos, util::Result};
+use crate::{todos::Todos, util::Result};
 use std::{fs, path::{Path, PathBuf}, time::{Duration, SystemTime}};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -14,70 +14,37 @@ const SHARED_READ: &[&str] = &["CLAUDE.md", "CLAUDE.local.md", "config"];
 /// single-domain run never reads another domain's history from it.
 const ALWAYS_DENY: &[&str] = &["inbox/wechat", "state", "briefs"];
 
-/// Scope for a single-domain patrol or focused chat. `None` for cross-domain runs (all / probe), which keep repo-wide
-/// access; unknown domains are an error (fail closed). Aliases resolve to the canonical id.
-///
-/// Isolation-aware (lightweight workspaces §3.2): a `strict` domain is fenced off from every other domain; a `normal`
-/// domain may also read the other `normal` domains' todos, inbox, repos and Obsidian roots, but every `strict` domain's
-/// paths stay denied and win over any allow (a repo registered in both a normal and a strict domain is denied).
+/// Scope of one unattended run. `None` for cross-domain runs (all / probe), which keep repo-wide access; unknown domains
+/// are an error (fail closed). Aliases resolve to the canonical id. The run reads its own domain and none of the others:
+/// it works through other people's messages with nobody watching, so what one of them may talk it into stays small.
 pub fn for_run(root: &Path, domain: &str) -> Result<Option<ScopePaths>> {
     if matches!(domain.trim(), "" | "all" | "global" | "probe") { return Ok(None); }
     let reg = Todos::new(root).registry()?;
     let own = reg.resolve(domain).and_then(|id| reg.domains.iter().find(|d| d.id == id)).ok_or_else(|| format!("unknown domain: {domain}"))?;
     let id = own.id.clone();
     let ids: Vec<String> = reg.domains.iter().map(|d| d.id.clone()).collect();
-    let repos = |d: &str, existing: bool| -> Vec<PathBuf> {
-        crate::projects::list_for_domain(root, d).unwrap_or_default().into_iter()
-            .filter(|r| !existing || r.exists).map(|r| PathBuf::from(r.path)).collect()
-    };
     let (mem_read, mem_deny) = crate::memory::scoped_read_paths(root, &id, &ids);
-    let (todo, inbox) = (root.join(format!("todos/{id}.md")), root.join(own.inbox.trim_end_matches('/')));
-    let strict = own.isolation == Isolation::Strict;
 
     let mut allow_read: Vec<PathBuf> = SHARED_READ.iter().map(|r| root.join(r)).collect();
-    allow_read.extend([todo.clone(), inbox.clone()]);
+    allow_read.extend([root.join(format!("todos/{id}.md")), root.join(own.inbox.trim_end_matches('/'))]);
     allow_read.extend(mem_read);
-    allow_read.extend(repos(&id, true));
-    if let Some(note_root) = crate::notes::scoped_root_for_domain(root, &id).filter(|p| p.exists()) {
-        allow_read.push(note_root);
-    }
+    allow_read.extend(crate::projects::list_for_domain(root, &id).unwrap_or_default().into_iter().filter(|r| r.exists).map(|r| PathBuf::from(r.path)));
+    allow_read.extend(crate::notes::scoped_root_for_domain(root, &id).filter(|p| p.exists()));
 
     let mut deny_read: Vec<PathBuf> = ALWAYS_DENY.iter().map(|r| root.join(r)).collect();
     deny_read.extend(mem_deny);
-    // `hard` denies (other strict domains, seen from a normal session) are never pruned and fence the allow lists.
-    // A strict domain's code paths are exactly what `projects::strict_owner_of` reports it owns (scan roots of disabled
-    // connections included); unreadable sources fail the run closed.
-    let owned = if reg.domains.iter().any(|d| d.id != id && d.isolation == Isolation::Strict) {
-        crate::projects::strict_owned_paths(root, &reg)?
-    } else { vec![] };
-    let mut hard: Vec<PathBuf> = vec![];
+    let owned = if reg.domains.len() > 1 { crate::projects::owned_paths(root, &reg)? } else { vec![] };
     for d in reg.domains.iter().filter(|d| d.id != id) {
-        let code = match owned.iter().find(|(o, _)| *o == d.id) { Some((_, p)) => p.clone(), None => repos(&d.id, false) };
-        let paths = domain_paths(root, &d.id, &d.inbox, code);
-        if strict { deny_read.extend(paths); }
-        else if d.isolation == Isolation::Strict { hard.extend(paths); }
-        else {
-            // Another normal domain: readable (todos with their archives, inbox, existing repos, existing vault).
-            allow_read.extend([root.join(format!("todos/{}.md", d.id)), root.join(d.inbox.trim_end_matches('/'))]);
-            allow_read.extend(todo_archives(root, &d.id));
-            allow_read.extend(repos(&d.id, true));
-            allow_read.extend(crate::notes::scoped_root_for_domain(root, &d.id).filter(|p| p.exists()));
-        }
+        let code = owned.iter().find(|(o, _)| *o == d.id).map(|(_, p)| p.clone()).unwrap_or_default();
+        deny_read.extend(domain_paths(root, &d.id, &d.inbox, code));
     }
     // Deny wins over allow in both CLIs: never deny an allowed path or one of its ancestors (shared repo roots).
     let canon = |p: &Path| crate::util::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let hard_canon: Vec<PathBuf> = hard.iter().map(|h| canon(h)).collect();
-    let fenced = |p: &PathBuf| {
-        let pc = canon(p);
-        hard.iter().zip(&hard_canon).any(|(h, hc)| p.starts_with(h) || pc.starts_with(hc))
-    };
-    allow_read.retain(|a| !fenced(a));
     let allow_canon: Vec<PathBuf> = allow_read.iter().map(|a| canon(a)).collect();
     deny_read.retain(|d| {
         let dc = canon(d);
         !allow_read.iter().zip(&allow_canon).any(|(a, ac)| a.starts_with(d) || ac.starts_with(&dc))
     });
-    deny_read.extend(hard.iter().cloned());
 
     Ok(Some(ScopePaths { domain: id, allow_read: expand(allow_read), deny_read: expand(deny_read) }))
 }
@@ -151,8 +118,8 @@ mod tests {
 
     fn fixture() -> tempfile::TempDir {
         let root = root_with_domains(json!([
-            {"id": "company", "label": "公司", "isolation": "strict", "inbox_dir": "inbox/company"},
-            {"id": "studio", "label": "Studio", "isolation": "strict", "inbox_dir": "inbox/side", "aliases": ["side"]},
+            {"id": "company", "label": "公司", "inbox_dir": "inbox/company"},
+            {"id": "studio", "label": "Studio", "inbox_dir": "inbox/side", "aliases": ["side"]},
             {"id": "personal", "label": "个人", "is_default": true}
         ]));
         let r = root.path();
@@ -192,118 +159,27 @@ mod tests {
         assert_eq!(for_run(r, "studio").unwrap().unwrap().domain, "studio");
     }
 
-    /// `company` strict, `personal` (default) and `family` normal. `shared-lib` is registered under `family` AND
-    /// `company`, `dual-own` under `personal` AND `company`; strict must win for both.
-    fn mixed_fixture() -> tempfile::TempDir {
-        let root = root_with_domains(json!([
-            {"id": "company", "label": "公司", "isolation": "strict", "inbox_dir": "inbox/company"},
-            {"id": "personal", "label": "个人", "is_default": true, "inbox_dir": "inbox/personal"},
-            {"id": "family", "label": "家庭", "isolation": "normal", "inbox_dir": "inbox/family"}
-        ]));
+    #[test]
+    fn a_shared_repository_and_every_scan_root_follow_their_workspaces() {
+        let root = fixture();
         let r = root.path();
-        for (rel, body) in [
-            ("todos/company.md", "A"), ("todos/personal.md", "P"), ("todos/family.md", "F"),
-            ("todos/archive/company-2026-11.md", "A"), ("todos/archive/family-2026-11.md", "F"),
-            ("inbox/company/x.json", "{}"), ("inbox/personal/x.json", "{}"), ("inbox/family/x.json", "{}"),
-            ("memory/domains/company.md", "A"), ("memory/domains/family.md", "F"), ("memory/domains/company/people/a.md", "A"),
-            ("repos/acme-app/README", "A"), ("repos/home-wiki/README", "F"), ("repos/shared-lib/README", "S"), ("repos/dual-own/README", "D"),
-        ] { util::atomic_write(&r.join(rel), body.as_bytes()).unwrap(); }
+        // `shared` is listed by both workspaces; `scan/` is the scan root of a connection of `studio` that is switched off.
+        for d in ["repos/shared", "scan/notes", "scan/app/.git"] { fs::create_dir_all(r.join(d)).unwrap(); }
         let row = |ws: &str, n: &str| json!({"workspace": ws, "name": n, "path": r.join("repos").join(n).to_string_lossy()});
-        crate::testkit::write_repos(r, json!([row("company", "acme-app"), row("company", "shared-lib"), row("company", "dual-own"),
-            row("family", "home-wiki"), row("family", "shared-lib"), row("personal", "dual-own")]));
-        root
-    }
-
-    fn assert_no_shadowing(sc: &ScopePaths) {
-        assert!(!sc.deny_read.iter().any(|d| sc.allow_read.iter().any(|a| a.starts_with(d))), "deny would shadow an allowed path");
-    }
-
-    #[test]
-    fn normal_session_reads_other_normal_domains_but_never_strict_ones() {
-        let root = mixed_fixture();
-        let sc = for_run(root.path(), "personal").unwrap().unwrap();
-        for want in ["todos/personal.md", "inbox/personal", "todos/family.md", "inbox/family", "todos/archive/family-2026-11.md", "repos/home-wiki", "config"] {
-            assert!(has(&sc.allow_read, want), "allow missing {want}");
-        }
-        for strict in ["todos/company.md", "inbox/company", "todos/archive/company-2026-11.md", "repos/acme-app", "memory/domains/company.md", "memory/domains/company"] {
-            assert!(has(&sc.deny_read, strict), "deny missing {strict}");
-            assert!(!has(&sc.allow_read, strict), "allow leaks {strict}");
-        }
-        // Other normal domains' domain memory stays denied (conservative); raw / runtime data as before.
-        for want in ["memory/domains/family.md", "inbox/wechat", "state", "briefs"] { assert!(has(&sc.deny_read, want), "deny missing {want}"); }
-        assert!(!has(&sc.deny_read, "todos/family.md") && !has(&sc.deny_read, "repos/home-wiki"));
-        assert_no_shadowing(&sc);
-        // The other normal domain sees personal the same way.
-        let fam = for_run(root.path(), "family").unwrap().unwrap();
-        assert!(has(&fam.allow_read, "todos/personal.md") && has(&fam.deny_read, "todos/company.md") && !has(&fam.allow_read, "repos/acme-app"));
-    }
-
-    #[test]
-    fn repo_registered_in_normal_and_strict_domain_stays_denied_to_normal_sessions() {
-        let root = mixed_fixture();
-        for dom in ["personal", "family"] {
-            let sc = for_run(root.path(), dom).unwrap().unwrap();
-            for repo in ["repos/shared-lib", "repos/dual-own"] {
-                assert!(has(&sc.deny_read, repo), "{dom}: {repo} must be denied");
-                assert!(!has(&sc.allow_read, repo), "{dom}: {repo} must not be readable");
-            }
-            assert_no_shadowing(&sc);
-        }
-        // The strict owner keeps reading its repos, including the dual-registered ones.
-        let co = for_run(root.path(), "company").unwrap().unwrap();
-        for repo in ["repos/acme-app", "repos/shared-lib", "repos/dual-own"] { assert!(has(&co.allow_read, repo), "{repo}"); }
-        for other in ["todos/personal.md", "todos/family.md", "inbox/family", "repos/home-wiki", "memory/domains/family.md", "todos/archive/family-2026-11.md"] {
-            assert!(has(&co.deny_read, other) && !has(&co.allow_read, other), "strict session must deny {other}");
-        }
-        assert_no_shadowing(&co);
-    }
-
-    #[test]
-    fn strict_scan_roots_are_hard_denied_and_unreadable_sources_fail_closed() {
-        let root = root_with_domains(json!([
-            {"id": "lab", "label": "Lab", "isolation": "strict", "inbox_dir": "inbox/lab"},
-            {"id": "pool", "label": "Pool", "is_default": true, "inbox_dir": "inbox/pool"},
-            {"id": "garden", "label": "Garden", "inbox_dir": "inbox/garden"}
-        ]));
-        let r = root.path();
-        // `lab-scan/` is the scan root of a disabled strict connection: a non-git notes folder and a repo under it, and a
-        // repo registered to the normal `garden` that happens to sit inside it.
-        for d in ["lab-scan/notes", "lab-scan/lab-app/.git", "lab-scan/garden-site/.git"] { fs::create_dir_all(r.join(d)).unwrap(); }
-        crate::testkit::write_repos(r, serde_json::json!([{"workspace": "garden", "name": "garden-site", "path": r.join("lab-scan/garden-site").to_string_lossy()}]));
+        crate::testkit::write_repos(r, json!([row("company", "shared"), row("side", "shared"), row("side", "studio-api")]));
         util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [
-            {"id": "lab-github", "kind": "github", "workspace": "lab", "enabled": false, "config": {"local_repo_roots": [r.join("lab-scan").to_string_lossy()]}}
+            {"id": "studio-github", "kind": "github", "workspace": "studio", "enabled": false, "config": {"local_repo_roots": [r.join("scan").to_string_lossy()]}}
         ]})).unwrap();
-        for dom in ["pool", "garden"] {
+        for dom in ["company", "studio"] {
             let sc = for_run(r, dom).unwrap().unwrap();
-            assert!(has(&sc.deny_read, "lab-scan"), "{dom}: strict scan root must be denied");
-            // Strict wins: a normal registration inside a strict scan root is fenced off too.
-            for p in ["lab-scan", "lab-scan/garden-site", "lab-scan/lab-app"] {
-                assert!(!sc.allow_read.iter().any(|a| a.ends_with(p)), "{dom}: {p} leaks");
-            }
-            assert_no_shadowing(&sc);
+            assert!(has(&sc.allow_read, "repos/shared") && !has(&sc.deny_read, "repos/shared"), "{dom}");
+            assert!(!sc.deny_read.iter().any(|d| sc.allow_read.iter().any(|a| a.starts_with(d))), "deny would shadow an allowed path");
         }
-        // The same paths `projects::strict_owner_of` reports as owned by `lab`.
-        assert_eq!(crate::projects::strict_owner_of(r, &r.join("lab-scan/notes").to_string_lossy()).unwrap().as_deref(), Some("lab"));
-        // sources.json unreadable: a normal session with a strict neighbour cannot be fenced, so it fails closed.
+        let sc = for_run(r, "company").unwrap().unwrap();
+        assert!(has(&sc.deny_read, "scan") && has(&sc.deny_read, "repos/studio-api"));
+        // What belongs to the others is unknown: no run at all rather than one without a fence.
         fs::write(r.join("config/sources.json"), "{ not json").unwrap();
-        assert!(for_run(r, "pool").is_err());
-    }
-
-    #[test]
-    fn normal_session_vault_access_follows_isolation() {
-        let root = mixed_fixture();
-        let vaults = tempfile::tempdir().unwrap();
-        for v in ["Main/Personal", "Main/Work", "FamilyVault"] { fs::create_dir_all(vaults.path().join(v)).unwrap(); }
-        let mut cfg = crate::notes::NotesConfig::default();
-        for (dom, dir) in [("personal", "Main/Personal"), ("company", "Main/Work"), ("family", "FamilyVault")] {
-            cfg.domains.insert(dom.into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: vaults.path().join(dir).to_string_lossy().into(), ..Default::default() });
-        }
-        crate::notes::config::save(root.path(), &cfg).unwrap();
-        let sc = for_run(root.path(), "personal").unwrap().unwrap();
-        assert!(has(&sc.allow_read, "Main/Personal") && has(&sc.allow_read, "FamilyVault"));
-        assert!(has(&sc.deny_read, "Main/Work") && !has(&sc.allow_read, "Main/Work"));
-        let co = for_run(root.path(), "company").unwrap().unwrap();
-        assert!(has(&co.allow_read, "Main/Work") && has(&co.deny_read, "Main/Personal") && has(&co.deny_read, "FamilyVault"));
+        assert!(for_run(r, "company").is_err());
     }
 
     #[test]

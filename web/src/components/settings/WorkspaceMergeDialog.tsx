@@ -5,12 +5,12 @@ import { domStyle } from "../../domains";
 import { useT } from "../../i18n";
 import type { DomainId, MergeAction, MergePlan, MergeResult } from "../../types";
 import { errMsg } from "../../utils/common";
-import { Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogTitle, Input, SegmentedControl, Select, Skeleton, Tooltip } from "../ui";
+import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Input, SegmentedControl, Select, Skeleton, Tooltip } from "../ui";
 import { useConfigDraft } from "./ConfigDraftProvider";
 import { ErrorAlert, LabelRow } from "./formBits";
 
-// Settings → 数据源 → workspace tab → "合并到默认空间…": dry run (plan / visibility / refusals) → apply → reload the shared draft.
-// Plan, visibility, reasons and notices are server text in the data root's locale and shown as-is.
+// Settings → 数据源 → workspace tab → "合并到默认空间…": dry run (plan / refusals) → apply → reload the shared draft.
+// Plan, reasons and notices are server text in the data root's locale and shown as-is.
 
 type TagMode = "default" | "custom" | "none";
 type Phase = "dirty" | "plan" | "applying" | "done" | "failed";
@@ -44,9 +44,6 @@ export function WorkspaceMergeDialog({ fromId, onClose }: { fromId: DomainId; on
   const [picked, setPicked] = useState<DomainId | null>(null);
   const [tagMode, setTagMode] = useState<TagMode>("default"), [customTag, setCustomTag] = useState("");
   const [defaultTag, setDefaultTag] = useState<string | null | undefined>(undefined);
-  // The strict confirmation holds only for the plan inputs it was given for (the visibility list depends on them): a
-  // user change clears it, and a config-driven change (new default, version bump) no longer matches its key.
-  const [strictAckFor, setStrictAckFor] = useState<string | null>(null);
   const [planState, setPlanState] = useState<PlanState>({ status: "idle" });
   const [recheck, setRecheck] = useState(0);
   const [result, setResult] = useState<{ result: MergeResult; notices: string[] } | null>(null);
@@ -55,19 +52,15 @@ export function WorkspaceMergeDialog({ fromId, onClose }: { fromId: DomainId; on
   const seq = useRef(0);
 
   const from = cfg?.domains.find((d) => d.id === fromId);
-  // The default space is always offered (the server explains when it can't take the merge); other targets only when normal.
-  const targets = useMemo(() => (cfg?.domains ?? []).filter((d) => d.id !== fromId && (d.is_default || d.isolation === "normal")), [cfg?.domains, fromId]);
+  const targets = useMemo(() => (cfg?.domains ?? []).filter((d) => d.id !== fromId), [cfg?.domains, fromId]);
   const into: DomainId = (picked && targets.some((d) => d.id === picked) ? picked : (targets.find((d) => d.is_default) ?? targets[0])?.id) ?? "";
   const tagPayload = (): { tag?: string | null } => (tagMode === "none" ? { tag: null } : tagMode === "custom" ? { tag: customTag.trim() } : {});
   const customMissing = tagMode === "custom" && !customTag.trim();
   const versionKey = cfg ? `${cfg.versions.domains}|${cfg.versions.sources}|${cfg.versions.buckets}` : "";
-  const planKey = `${into}|${tagMode}|${tagMode === "custom" ? customTag.trim() : ""}|${versionKey}`;
-  const confirmStrict = strictAckFor === planKey;
 
   // "applying" counts as planning so a refused apply keeps its reasons instead of re-running the dry run over them.
   const planning = phase === "plan" || phase === "applying";
-  // Dry run whenever the options change. A strict source is previewed with `allow_strict` (a dry run writes nothing)
-  // so the plan and its visibility list show up; the confirm checkbox gates the real apply.
+  // Dry run whenever the options change.
   useEffect(() => {
     if (!planning || !from || !into) return;
     if (customMissing) { seq.current++; setPlanState({ status: "idle" }); return; }
@@ -75,7 +68,7 @@ export function WorkspaceMergeDialog({ fromId, onClose }: { fromId: DomainId; on
     setPlanState({ status: "loading" });
     const timer = window.setTimeout(async () => {
       try {
-        const res = await mergeWorkspace({ from: fromId, into, ...tagPayload(), allow_strict: true, dry_run: true });
+        const res = await mergeWorkspace({ from: fromId, into, ...tagPayload(), dry_run: true });
         if (mine !== seq.current) return;
         if (res.ok && res.dry_run) {
           setPlanState({ status: "ok", plan: res.plan, notices: res.notices ?? [] });
@@ -91,15 +84,14 @@ export function WorkspaceMergeDialog({ fromId, onClose }: { fromId: DomainId; on
 
   const plan = planState.status === "ok" ? planState.plan : null;
   const planNotices = planState.status === "ok" ? planState.notices : [];
-  const strict = plan?.strict ?? from?.isolation === "strict";
-  const canApply = phase === "plan" && !!plan && !customMissing && (!strict || confirmStrict);
+  const canApply = phase === "plan" && !!plan && !customMissing;
 
   async function apply() {
     if (!cfg || !canApply) return;
     setPhase("applying");
     try {
       const res = await mergeWorkspace({
-        from: fromId, into, ...tagPayload(), allow_strict: strict && confirmStrict, dry_run: false,
+        from: fromId, into, ...tagPayload(), dry_run: false,
         expected_versions: { domains: cfg.versions.domains, sources: cfg.versions.sources, buckets: cfg.versions.buckets },
       });
       if (res.ok && !res.dry_run) {
@@ -174,7 +166,7 @@ export function WorkspaceMergeDialog({ fromId, onClose }: { fromId: DomainId; on
           <div className="min-w-0">
             <LabelRow label={tm.into} />
             {targets.length > 1 ? (
-              <Select value={into} onValueChange={(v) => { setPicked(v); setStrictAckFor(null); }} disabled={busy} aria-label={tm.into} triggerClassName="w-full"
+              <Select value={into} onValueChange={setPicked} disabled={busy} aria-label={tm.into} triggerClassName="w-full"
                 options={targets.map((d) => ({ value: d.id, label: d.is_default ? `${d.label || d.id} · ${tm.defaultSpace}` : d.label || d.id, dotColor: d.color }))} />
             ) : (
               <div className="flex h-7 items-center gap-1.5 text-sm text-stone-800">
@@ -186,7 +178,7 @@ export function WorkspaceMergeDialog({ fromId, onClose }: { fromId: DomainId; on
           <div className="min-w-0">
             <LabelRow htmlFor={tagMode === "custom" ? tagInputId : undefined} label={tm.tag} tooltip={tm.tagTip} />
             <div className="flex flex-wrap items-center gap-2">
-              <SegmentedControl<TagMode> value={tagMode} onChange={(v) => { if (!busy) { setTagMode(v); setStrictAckFor(null); } }}
+              <SegmentedControl<TagMode> value={tagMode} onChange={(v) => { if (!busy) setTagMode(v); }}
                 options={[{ value: "default", label: tm.tagDefault }, { value: "custom", label: tm.tagCustom }, { value: "none", label: tm.tagNone }]} />
               {tagMode === "default" && defaultTag !== undefined && (
                 defaultTag ? <span className="rounded-md bg-stone-100 px-1.5 py-0.5 text-xs font-medium text-stone-700">#{defaultTag}</span>
@@ -195,7 +187,7 @@ export function WorkspaceMergeDialog({ fromId, onClose }: { fromId: DomainId; on
             </div>
             {tagMode === "custom" && (
               <Input id={tagInputId} size="sm" className="mt-2" autoFocus value={customTag} disabled={busy} placeholder={tm.tagPlaceholder}
-                error={customMissing} onChange={(e) => { setCustomTag(e.target.value); setStrictAckFor(null); }} />
+                error={customMissing} onChange={(e) => setCustomTag(e.target.value)} />
             )}
           </div>
         </div>
@@ -213,16 +205,6 @@ export function WorkspaceMergeDialog({ fromId, onClose }: { fromId: DomainId; on
         ) : plan && (
           <>
             {plan.resume && <div className="flex items-center gap-1.5 rounded-lg bg-sky-50 px-3 py-2 text-xs text-sky-800 ring-1 ring-sky-200"><Info className="h-3.5 w-3.5 shrink-0" />{tm.resume}</div>}
-            {plan.strict && (
-              <div className="rounded-lg bg-amber-50 px-3 py-2.5 text-xs text-amber-900 ring-1 ring-amber-200" role="alert">
-                <div className="flex items-start gap-1.5 font-semibold"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />{tm.visibilityTitle}</div>
-                {plan.visibility.length > 0 && <ul className="mt-1.5 list-disc space-y-0.5 pl-6">{plan.visibility.map((v, i) => <li key={i}>{v}</li>)}</ul>}
-                <label className="mt-2.5 flex cursor-pointer items-center gap-2 border-t border-amber-200/80 pt-2.5 text-sm font-medium text-amber-950">
-                  <Checkbox checked={confirmStrict} disabled={busy} onCheckedChange={(v) => setStrictAckFor(v ? planKey : null)} aria-label={tm.confirmStrict} />
-                  {tm.confirmStrict}
-                </label>
-              </div>
-            )}
             <div>
               <div className="mb-1.5 text-xs font-medium text-stone-600">{tm.planTitle}</div>
               <ul className="divide-y divide-stone-100 rounded-lg border border-stone-200/80">

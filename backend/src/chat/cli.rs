@@ -3,7 +3,7 @@ use super::{
     ChatToolRecord, EnginePref, HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, RETRIEVAL_MAX_CHARS,
     engine_pref::chat_cli_config, external::run_external_chat, history::{history_window_indexed, main_context_block},
     records::{NativeHandle, RULES_REV}, retrieval::retrieval_block_capped, rewind, runs::{DeliveredSteer, SteerMode, steer_engine_text},
-    system_context::cli_permission_rules, tools::{audit_snapshot_diff, record_chat_usage, todo_snapshot},
+    system_context::{cli_permission_rules, external_permission_rules}, tools::{audit_snapshot_diff, record_chat_usage, todo_snapshot},
     turn::{
         TraceState, TurnCtx, TurnError, TurnState, deliver_steer, engine_owner_text,
         take_waiting_steers, upsert_tool_event, window_documents,
@@ -270,9 +270,11 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     }
     let external = crate::runners::is_external(&local_pref.provider);
     let can_dispatch = spawn.is_some() && turns::url().is_some();
-    let permission_rules = &format!("{}\n{}",
-        cli_permission_rules(ctx.loc, &run_cfg, sink.as_ref().and_then(|s| s.permission_url()).is_some()),
-        prompts::text(ctx.loc, if external { "chat.dispatch.external" } else if can_dispatch { "chat.dispatch.on" } else { "chat.dispatch.off" }));
+    let permission_rules = &if external { external_permission_rules(ctx.loc, run_cfg.chat_permission_mode).to_string() } else {
+        format!("{}\n{}",
+            cli_permission_rules(ctx.loc, &run_cfg, sink.as_ref().and_then(|s| s.permission_url()).is_some()),
+            prompts::text(ctx.loc, if can_dispatch { "chat.dispatch.on" } else { "chat.dispatch.off" }))
+    };
     st.engine_used = "local_cli".into();
     st.model_used = if external {
         if local_pref.model.is_empty() { local_pref.provider.clone() } else { format!("{} ({})", local_pref.provider, local_pref.model) }
@@ -304,7 +306,8 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     let window = history_window_indexed(ctx.loc, &ctx.convo_messages, records, chars, per_message);
     let earlier_docs = if resume_id.is_some() { vec![] } else { window_documents(root, ctx, &window) };
     let history_text = window.into_iter().map(|(_, r, c)| format!("{r}: {c}")).collect::<Vec<_>>().join("\n\n");
-    let retrieval = if ctx.followup.is_some() { String::new() } else { retrieval_block_capped(root, &ctx.domain, &ctx.user_msg, remaining.saturating_sub(history_text.chars().count()).clamp(1500, RETRIEVAL_MAX_CHARS)) };
+    let retrieval = if ctx.followup.is_some() { String::new() } else { retrieval_block_capped(root, &ctx.domain, &ctx.user_msg, remaining.saturating_sub(history_text.chars().count()).clamp(1500, RETRIEVAL_MAX_CHARS),
+        crate::setup_tools::is_webhook_chat_session(root, &ctx.session_id)) };
     // This turn's attachments plus (when not natively resuming) the window's earlier documents, copied into a private per-run dir.
     let to_stage: Vec<StoredAttachment> = ctx.attachments.iter().chain(&earlier_docs).cloned().collect();
     let staged = chat_attachments::stage(&to_stage, &ctx.session_id).map_err(TurnError::msg)?;
@@ -328,7 +331,8 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     let full_prompt = cli_turn_prompt(ctx.loc, &ctx.system, &retrieval, permission_rules, &history_text, &owner_text);
     let resumed_prompt = resume_id.as_ref().map(|_| {
         let recent_events = main_context_block(ctx.loc, &ctx.session, None);
-        cli_resumed_turn_prompt(&recent_events, &retrieval, permission_rules, &owner_text)
+        // An external session goes on only in the mode it was started with, so it has these rules already.
+        cli_resumed_turn_prompt(&recent_events, &retrieval, if external { "" } else { permission_rules }, &owner_text)
     });
 
     if !providers::STREAMING_CHAT_PROVIDERS.contains(&run_cfg.provider.as_str()) {
@@ -359,7 +363,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     let extra_read_dirs: Vec<PathBuf> = ctx.followup.as_ref().map(|f| f.extra_read_dirs.clone()).unwrap_or_default();
     let (before, access) = (
         (run_cfg.provider == "agy").then(|| todo_snapshot(root)),
-        providers::chat_turn_access_with_extra(root, &ctx.domain, &images, &extra_read_dirs).map_err(TurnError::msg)?,
+        providers::chat_turn_access_with_extra(root, &ctx.session_id, &images, &extra_read_dirs).map_err(TurnError::msg)?,
     );
     let run_guard = (run_cfg.chat_permission_mode == brain::ChatPermissionMode::Review && run_cfg.provider == "claude").then(|| {
         chat_permissions::broker().register_run_with_cancel(&ctx.session_id, sink.clone(), &access.read_dirs, &access.secrets, Some(ctx.run_cancel.flags.cancel.clone())).announce_in(root, &ctx.domain)
@@ -415,7 +419,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         if !delta.is_empty() { emit("delta", json!({"text": delta})); }
     };
     let mut run = (!stop()).then(|| {
-        providers::execute_chat_streaming(root, &run_cfg, prompt, &images, &ctx.session_id, &ctx.domain, &channels, Some(&stop), pipe.clone(), &mut |ev| {
+        providers::execute_chat_streaming(root, &run_cfg, prompt, &images, &ctx.session_id, &channels, Some(&stop), pipe.clone(), &mut |ev| {
             stream_cb(&mut gate, &mut st.tools_used, &mut st.trace, &mut st.steers, emit, ev);
         })
     });
@@ -427,7 +431,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         channels.session_resume = Some(None);
         let retry_pipe = (run_cfg.provider == "claude").then(|| Arc::new(providers::ClaudeSteerPipe::default()));
         ctx.steer().mode = retry_pipe.clone().map_or(SteerMode::Unsupported, SteerMode::Claude);
-        run = Some(providers::execute_chat_streaming(root, &run_cfg, &full_prompt, &images, &ctx.session_id, &ctx.domain, &channels, Some(&stop), retry_pipe, &mut |ev| {
+        run = Some(providers::execute_chat_streaming(root, &run_cfg, &full_prompt, &images, &ctx.session_id, &channels, Some(&stop), retry_pipe, &mut |ev| {
             stream_cb(&mut gate, &mut st.tools_used, &mut st.trace, &mut st.steers, emit, ev);
         }));
     }

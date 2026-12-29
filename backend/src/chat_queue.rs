@@ -138,13 +138,11 @@ pub fn enqueue_api(root: &Path, body: &Value) -> Result<Http> {
     let domain = if raw_domain.is_empty() || raw_domain == "all" { "all".to_string() } else {
         match store.lookup(&raw_domain)? { Some(d) => d, None => return Ok(crate::http::error(400, format!("unknown domain: {raw_domain}"))) }
     };
+    let domain = chat::topic_domain(root, &sid)?.unwrap_or(domain);
     let todo_id = util::first_str(body, &["todo_id"]).map(str::to_string);
     if let Some(tid) = todo_id.as_deref() {
         if domain == "all" { return Ok(crate::http::error(400, "传入 todo_id 时必须指定明确的单域")); }
         if store.get(&domain, tid)?.is_none() { return Ok(crate::http::error(400, format!("todo_id {tid} 不属于域 {domain}"))); }
-    }
-    if sid != chat::MAIN_SESSION_ID && let Some(sess) = chat::read_session(root, &sid)? && sess.domain != domain {
-        return Ok(crate::http::error(400, format!("该会话已锁定域「{}」，不能跨域切换至「{domain}」", sess.domain)));
     }
     let (text, attachment_ids, attachments) = match content_arg(root, &sid, body) { Ok(content) => content, Err(e) => return Ok(e) };
     let item = QueueItem {
@@ -418,7 +416,7 @@ mod tests {
 
     #[test]
     fn queue_crud_caps_and_id_validation() {
-        let root = crate::testkit::root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "personal", "label": "Personal", "is_default": true}]));
+        let root = crate::testkit::root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "personal", "label": "Personal", "is_default": true}]));
         let r = root.path();
         // A run is "active" for the session so enqueue never dispatches here.
         let _busy = chat::test_claim("s_queue01");
@@ -452,11 +450,15 @@ mod tests {
         let (code, doc) = remove_api(r, &json!({"session_id": "s_queue01", "id": first})).unwrap();
         assert!(code == 200 && doc["queue"]["items"][0]["text"] == "m1", "{doc}");
 
-        // Session domain lock applies to queued items too.
+        // A queued message belongs to its topic's workspace, whatever the client sends.
         chat::write_test_session(r, "s_queue02", "work");
         let _busy2 = chat::test_claim("s_queue02");
-        assert_eq!(post(json!({"session_id": "s_queue02", "text": "x", "domain": "personal"})).0, 400);
-        assert_eq!(post(json!({"session_id": "s_queue02", "text": "x", "domain": "work"})).0, 200);
+        let (code, doc) = post(json!({"session_id": "s_queue02", "text": "x", "domain": "personal"}));
+        assert!(code == 200 && doc["queue"]["items"][0]["domain"] == "work", "{doc}");
+        // Its to-do is looked up there as well.
+        let tid = Todos::new(r).add("personal", "active", "P2", "Water the plants", &json!({})).unwrap()["todo"]["id"].clone();
+        let (code, doc) = post(json!({"session_id": "s_queue02", "text": "x", "domain": "personal", "todo_id": tid}));
+        assert!(tid.is_string() && code == 400, "{tid} {doc}");
 
         // Restart pauses non-empty queues; resume clears the pause; empty queues leave no file.
         assert_eq!(pause_all_on_startup(r), 2);

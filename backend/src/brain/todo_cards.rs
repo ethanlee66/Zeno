@@ -10,7 +10,7 @@ mod code;
 mod replies;
 use super::{BrainConfig, oneshot, providers::redact_secrets};
 use crate::{
-    attachments, chat_rows, config::Domains, context::Context, domain_guard, draft_compose, events::{self, array}, evidence, feishu_ids,
+    attachments, chat_rows, config::Domains, context::Context, draft_compose, events::{self, array}, evidence, feishu_ids,
     i18n::{self, Locale}, memory, next_input, outbox, perf_cache::{self, FileStamp},
     projects::{self, ProjectRepo}, prompts, proposals, runners::managed_cli, sessions::{self, Scope},
     signals::Signals, sources::{self, Collector}, sources_api, task_session, timestamps, todo_card::{self, Action, Card, Entry, Lead, Replied},
@@ -407,7 +407,7 @@ impl Workspace<'_> {
         Ok(())
     }
 
-    /// `raw` of the engine as a card: cleaned, without actions that release something, and not naming other workspaces.
+    /// `raw` of the engine as a card: cleaned and without actions that release something.
     fn card(&self, loc: Locale, it: Item, raw: &Value, facts: &[String], repos: &[ProjectRepo]) -> Option<(Entry, Vec<Planned>)> {
         let body = tidy_text(&s(&raw["body"]), BODY_CHARS);
         if body.is_empty() { return None; }
@@ -419,8 +419,6 @@ impl Workspace<'_> {
             let known: Vec<&str> = [title.as_str()].into_iter().chain(it.lines.iter().map(String::as_str)).chain(facts.iter().map(String::as_str)).collect();
             if !draft_compose::unknown_facts(&known, p).is_empty() { points = None; }
         }
-        let texts: Vec<&str> = [body.as_str()].into_iter().chain(actions.iter().flat_map(|a| [a.text.as_str(), a.prompt.as_str()])).chain(points.as_deref()).collect();
-        domain_guard::enforce(self.root, "todo_card", self.id, &texts).ok()?;
         let replied = if it.entry.own { None } else { find_reply(&it.entry, it.todo, &self.own_since(&it.lead.message_id, &it.lead.time)) };
         let card = Card { todo_id: it.todo.id.clone(), lead: it.lead, body, reply_points: points, replied, written_at: util::iso_now(), ..Default::default() };
         Some((Entry { card: Some(card), ..it.entry }, actions))

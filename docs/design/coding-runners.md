@@ -14,7 +14,7 @@
 
 不同开发者日常使用的 Coding Agent 并不一致（Codex CLI、OpenCode、Antigravity CLI、自研或团队内部编排器等）。Zeno 的核心价值在于**上层编排与治理**：
 
-- 多渠道只读采集 + 域隔离 + 待办分拣；
+- 多渠道只读采集 + 按域归属 + 待办分拣；
 - 人在回路审批卡片 + 全自动并发调度；
 - 独立会话目录与输入/交付物归档（`inputs/` → `deliverables/` + `DELIVERY.md`）；
 - 验证优先编码闭环（Git Diff 快照、Quality Gates、只读 Reviewer、两阶段方案审批、返工、合入监听）；

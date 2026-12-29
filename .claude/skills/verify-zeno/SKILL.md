@@ -10,8 +10,8 @@ Core rule: **do not claim a change works until real checks and an isolated runti
 ## Workflow
 
 1. **Map impact first (`docs/feature-map.md`)**
-   - Identify which console paths and invariants your change touches (Onboarding, Today & Todo Workbench, Ask Zeno, Sources & Isolated Workspaces, Task Session Approval & Detail, Status & Health Banner).
-   - Confirm critical invariants: strict domain isolation, human-in-the-loop external writes, and single-space UI invisibility when only one workspace exists.
+   - Identify which console paths and invariants your change touches (Onboarding, Today & Todo Workbench, Ask Zeno, Sources & Workspaces, Task Session Approval & Detail, Status & Health Banner).
+   - Confirm critical invariants: human-in-the-loop external writes, everything attributed to its workspace, and single-space UI invisibility when only one workspace exists.
 
 2. **Run layered static & unit checks**
    - Cross-repo guardrails (prompts, backend, structured toast, desktop):

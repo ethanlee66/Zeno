@@ -11,7 +11,7 @@ use std::{fs, path::{Path, PathBuf}};
 use sha2::Digest;
 
 fn setup_repo() -> tempfile::TempDir {
-    let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
+    let tmp = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]));
     let repo = tmp.path().join("code/service-a");
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -50,8 +50,8 @@ fn seed_p(r: &Path, title: &str, mutate: impl FnOnce(&mut Value)) -> String {
 }
 
 #[test]
-fn agent_cards_may_name_and_target_another_strict_domains_repo() {
-    let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "lab", "label": "Lab", "isolation": "strict"}, {"id": "personal", "label": "Personal", "is_default": true}]));
+fn agent_cards_may_name_and_target_another_workspaces_repo() {
+    let tmp = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "lab", "label": "Lab"}, {"id": "personal", "label": "Personal", "is_default": true}]));
     let r = tmp.path();
     let (repo, lab) = (r.join("code/service-a"), r.join("code/lab-engine"));
     for d in [&repo, &lab] { fs::create_dir_all(d.join(".git")).unwrap(); }
@@ -67,8 +67,8 @@ fn agent_cards_may_name_and_target_another_strict_domains_repo() {
 }
 
 #[test]
-fn todo_workbench_cross_workspace_repo_starts_with_a_warning_never_a_refusal() {
-    let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "lab", "label": "Lab", "isolation": "strict"}, {"id": "personal", "label": "Personal", "is_default": true}]));
+fn a_to_do_may_work_in_a_repo_of_any_workspace() {
+    let tmp = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "lab", "label": "Lab"}, {"id": "personal", "label": "Personal", "is_default": true}]));
     let r = tmp.path();
     let (repo, lab, blog) = (r.join("code/service-a"), r.join("code/lab-engine"), r.join("code/blog"));
     for d in [&repo, &lab, &blog] { fs::create_dir_all(d.join(".git")).unwrap(); fs::write(d.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap(); }
@@ -84,19 +84,10 @@ fn todo_workbench_cross_workspace_repo_starts_with_a_warning_never_a_refusal() {
         assert_eq!((code, &out["ok"], &out["mode"]), (200, &json!(true), &json!("started")), "{out}");
         out
     };
-    // Strict todo -> another strict workspace's repo: started, flagged `cross_strict`.
-    let cross = send("work", &lab);
-    assert_eq!((&cross["workspace_warning"]["code"], &cross["workspace_warning"]["repo_workspace"]), (&json!("cross_strict"), &json!("lab")), "{cross}");
-    assert!(s(&cross["workspace_warning"]["message"]).contains("lab"));
-    // Default-pool todo -> strict repo: started, flagged `pool_to_strict`.
-    let pool = send("personal", &repo);
-    assert_eq!((&pool["workspace_warning"]["code"], &pool["workspace_warning"]["repo_workspace"]), (&json!("pool_to_strict"), &json!("work")), "{pool}");
-    // Own workspace's repo / a normal repo: no warning.
-    assert!(send("work", &repo).get("workspace_warning").is_none());
-    assert!(send("lab", &blog).get("workspace_warning").is_none());
-    // Ownership that cannot be determined (unreadable sources.json) is flagged on its own, never silently dropped.
-    fs::write(r.join("config/sources.json"), "{ not json").unwrap();
-    assert_eq!(send("personal", &lab)["workspace_warning"]["code"], "owner_unknown");
+    for (dom, at, name) in [("work", &lab, "lab-engine"), ("personal", &repo, "service-a"), ("lab", &blog, "blog"), ("work", &repo, "service-a")] {
+        let p = &send(dom, at)["proposal"];
+        assert_eq!((s(&p["domain"]), s(&p["payload"]["repo_name"])), (dom.to_string(), name.to_string()), "{p}");
+    }
 }
 
 #[test]
@@ -498,7 +489,7 @@ fn todo_source_attachments_become_third_party_inputs_with_picks_and_reasons() {
     }
     let forged = json!([{"kind": "source_attachment", "source_id": mail_s, "attachment_id": format!("{:x}", sha2::Sha256::digest(b"side"))}]);
     let (c, e) = start(r, &p.id, json!({"open_app": false, "inputs": forged}));
-    assert!(c == 400 && s(&e["error"]).contains("其他域"), "{e}");
+    assert!(c == 400 && s(&e["error"]).contains("来源附件不存在"), "{e}");
 
     let keep = json!([{"kind": "source_attachment", "source_id": mail_w, "attachment_id": ins[0].attachment_id}]);
     let (code, app) = start(r, &p.id, json!({"open_app": false, "inputs": keep, "attachment_picks": [{"key": pending.key, "attachment_id": c2}]}));
@@ -540,21 +531,20 @@ fn session_dir_is_created_on_start_with_inputs_copied_under_the_rules() {
     crate::chat::write_test_session(r, "s_work0001", "work");
     crate::chat::write_test_session(r, "s_side0001", "side");
     let att = crate::chat_attachments::upload(r, "s_work0001", "notes.txt", b"hello").unwrap().meta.id;
-    let foreign = crate::chat_attachments::upload(r, "s_side0001", "other.txt", b"secret").unwrap().meta.id;
+    let other = crate::chat_attachments::upload(r, "s_side0001", "other.txt", b"secret").unwrap().meta.id;
     let local = |p: &Path| json!({"path": p.to_string_lossy()});
     let draft = |inputs: Value| create_session_proposal(r, CreateSessionProposalInput {
         workspace_kind: Some(SESSION_DIR.into()), repo_hint: String::new(), acceptance: vec!["列出要点".into()], inputs: task_session::parse_inputs(&inputs, true)?, ..mk_in("", "整理资料", "整理资料")
     });
     for (bad, needle) in [
         (json!([local(&ext.path().join("link.md"))]), "符号链接"), (json!([local(ext.path())]), "普通文件"), (json!([local(&big)]), "20 MB"),
-        (json!([{"session": "s_side0001", "id": foreign}]), "其他域"), (json!([{"session": "main", "id": att}]), "不属于单一工作区"),
         (json!([local(&r.join("config/domains.json"))]), "数据目录"), (json!([{"path": "relative.txt"}]), "绝对路径"),
     ] {
         let e = draft(bad.clone()).unwrap_err();
         assert!(e.contains(needle), "{bad} -> {e}");
     }
-    let p = draft(json!([local(&doc_in), local(&exe), {"session": "s_work0001", "id": att}, local(&doc_in)])).unwrap();
-    assert!(p.payload.inputs.len() == 3 && p.payload.inputs[2].name == "notes.txt" && p.payload.inputs[0].size == "客户需求".len() as u64);
+    let p = draft(json!([local(&doc_in), local(&exe), {"session": "s_work0001", "id": att}, {"session": "s_side0001", "id": other}, local(&doc_in)])).unwrap();
+    assert!(p.payload.inputs.len() == 4 && p.payload.inputs[3].name == "other.txt" && p.payload.inputs[2].name == "notes.txt" && p.payload.inputs[0].size == "客户需求".len() as u64);
     let dir = projects::session_workspace_dir(r, "work", &p.id);
     assert!(!dir.exists(), "no copy before the start");
     let (code, app) = start(r, &p.id, json!({"open_app": false}));

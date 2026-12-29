@@ -9,7 +9,7 @@
 //! `state/backups/domain-merge-<from>-<stamp>/`, writes a journal there, then runs the steps in order with
 //! `config/domains.json` last. A rerun after a crash resumes from the journal; [`abandon`] gives an unfinished merge up.
 use crate::{
-    config::{Domains, Isolation},
+    config::Domains,
     i18n::Locale,
     memory, rules, sessions::Scope, sources::{self, Connection},
     todos,
@@ -43,22 +43,18 @@ pub struct MergeArgs {
     /// Target space (`None` = the default domain).
     pub into: Option<String>,
     pub tag: TagChoice,
-    /// Required to merge an `isolation: strict` workspace.
-    pub allow_strict: bool,
 }
 
 /// Why a merge cannot run. `code`: `invalid` (bad arguments), `not_found`, `refused` (precheck), `busy` (work in
-/// flight), `confirm_required` (strict without `allow_strict`; `visibility` lists what would become visible),
-/// `write_failed`.
+/// flight), `write_failed`.
 #[derive(Debug, Serialize)]
 pub struct MergeError {
     pub code: &'static str,
     pub message: String,
     #[serde(skip_serializing_if = "Vec::is_empty")] pub reasons: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")] pub visibility: Vec<String>,
 }
 impl MergeError {
-    pub fn new(code: &'static str, message: impl Into<String>) -> Self { Self { code, message: message.into(), reasons: vec![], visibility: vec![] } }
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self { Self { code, message: message.into(), reasons: vec![] } }
 }
 impl From<String> for MergeError { fn from(m: String) -> Self { Self::new("write_failed", m) } }
 impl std::fmt::Display for MergeError {
@@ -77,13 +73,10 @@ pub struct Action { pub step: &'static str, pub summary: String, #[serde(skip_se
 #[derive(Debug, Default, Serialize)]
 pub struct MergePlan {
     pub from: String, pub into: String, pub from_label: String, pub into_label: String,
-    pub strict: bool,
     pub tag: Option<String>,
     /// Spellings of `from` that become aliases of `into`.
     pub aliases: Vec<String>,
     pub actions: Vec<Action>,
-    /// For a strict source: what becomes visible to the pool and (memory) to every other session.
-    pub visibility: Vec<String>,
     pub notices: Vec<String>,
     /// `true` when an interrupted merge is resumed from its journal.
     pub resume: bool,
@@ -102,7 +95,7 @@ pub struct MergeResult {
 struct Ctx {
     from: String, into: String, from_label: String, into_label: String,
     from_inbox: String, from_inbox_key: String, into_inbox: String,
-    strict: bool, into_pool: bool,
+    into_pool: bool,
     /// Lowercased spellings that resolved to `from` (id, labels, aliases, inbox basename).
     spellings: Vec<String>,
     /// Original-case spellings added to `into.aliases`.
@@ -156,7 +149,6 @@ struct Run<'a> {
     locale: Locale,
     actions: Vec<Action>,
     notices: Vec<String>,
-    visibility: Vec<String>,
     refusals: Vec<String>,
     /// Relative paths a live run will change, move or delete (backed up first).
     touched: BTreeSet<String>,
@@ -184,7 +176,6 @@ pub const STEPS: &[Step] = &[
     Step { id: "personas", run: step_personas, reference: true },
     Step { id: "skills", run: step_skills, reference: true },
     Step { id: "hooks_bot", run: step_hooks_bot, reference: true },
-    Step { id: "guard_terms", run: step_guard_terms, reference: true },
     Step { id: "repos", run: step_repos, reference: false },
     Step { id: "todos", run: step_todos, reference: false },
     Step { id: "todo_archives", run: step_todo_archives, reference: true },
@@ -371,7 +362,7 @@ fn domains_doc(root: &Path) -> MResult<Value> {
 }
 
 /// Builds the frozen context: resolves the spaces, the post-merge registry and the sources.json rewrite.
-/// `probe` ([`references`]): the source may be the default and the target strict (nothing is written), and sources are
+/// `probe` ([`references`]): the source may be the default (nothing is written), and sources are
 /// not planned (the console save judges connections from its own submitted list).
 fn build_ctx(root: &Path, args: &MergeArgs, locale: Locale, probe: bool) -> MResult<(Ctx, Vec<String>)> {
     let t = |zh: String, en: String| tr(locale, zh, en);
@@ -394,9 +385,6 @@ fn build_ctx(root: &Path, args: &MergeArgs, locale: Locale, probe: bool) -> MRes
         return Err(MergeError::new("invalid", t(format!("来源与目标相同（{from}）"), format!("source and target are the same ({from})"))));
     }
     if f.is_default && !probe { return Err(MergeError::new("invalid", t(format!("「{from}」是默认空间，不能合并出去；先把别的空间设为默认"), format!("'{from}' is the default space and cannot be merged away; make another space the default first")))); }
-    if i.isolation != Isolation::Normal && !probe {
-        return Err(MergeError::new("invalid", t(format!("目标「{into}」是严格隔离工作区，只能合并进 normal 空间"), format!("target '{into}' is a strict workspace; merge only into a normal space"))));
-    }
     // Case-insensitive (APFS / NTFS): the source's inbox tree is moved and removed, so no other space's may sit in or around it.
     let overlaps = |a: &str, b: &str| { let (a, b) = (a.trim_end_matches('/').to_lowercase(), b.trim_end_matches('/').to_lowercase()); Path::new(&a).starts_with(&b) || Path::new(&b).starts_with(&a) };
     if overlaps(&f.inbox, &into_inbox) { refusals.push(t(format!("来源与目标的 inbox_dir 重合或嵌套（{} / {}）", f.inbox, i.inbox), format!("the inbox_dir of source and target overlap ({} / {})", f.inbox, i.inbox))); }
@@ -449,7 +437,7 @@ fn build_ctx(root: &Path, args: &MergeArgs, locale: Locale, probe: bool) -> MRes
     let mut ctx = Ctx {
         from: from.clone(), into: into.clone(), from_label: f.label.clone(), into_label,
         from_inbox: f.inbox.trim_end_matches('/').into(), from_inbox_key: f.inbox_key.clone(), into_inbox,
-        strict: f.isolation == Isolation::Strict, into_pool: memory::pool_domain(&new).as_deref() == Some(into.as_str()),
+        into_pool: memory::pool_domain(&new).as_deref() == Some(into.as_str()),
         spellings, aliases, tag: tag.0, tag_note: tag.1, stamp,
         old_domains: old_doc, new_domains: new_doc, old_default_bucket, sources_doc: None, sources_pre: String::new(), sources_notes: vec![], rekeys: vec![],
         card_dirs: vec![], legacy_scratch: vec![],
@@ -678,7 +666,7 @@ fn find_journal(root: &Path, from: &str) -> Option<(PathBuf, Journal)> {
 fn new_run(root: &Path, ctx: Ctx, live: bool, resume: bool, locale: Locale) -> MResult<Run<'_>> {
     let new = Domains::parse(&ctx.new_domains).map_err(|e| MergeError::new("invalid", e.to_string()))?;
     let paths = moved_prefixes(root, &ctx);
-    Ok(Run { root, ctx, new, live, resume, tolerant: false, probe: false, locale, actions: vec![], notices: vec![], visibility: vec![], refusals: vec![], touched: BTreeSet::new(), paths })
+    Ok(Run { root, ctx, new, live, resume, tolerant: false, probe: false, locale, actions: vec![], notices: vec![], refusals: vec![], touched: BTreeSet::new(), paths })
 }
 
 /// Old → new prefixes of every directory the merge moves: snapshot re-keys first (most specific), then the inbox, the
@@ -710,8 +698,8 @@ fn plan_of(run: Run) -> MergePlan {
     let mut seen = HashSet::new();
     notices.retain(|n| seen.insert(n.clone()));
     MergePlan {
-        from: run.ctx.from, into: run.ctx.into, from_label: run.ctx.from_label, into_label: run.ctx.into_label, strict: run.ctx.strict,
-        tag: run.ctx.tag, aliases: run.ctx.aliases, actions: run.actions, visibility: if run.ctx.strict { run.visibility } else { vec![] },
+        from: run.ctx.from, into: run.ctx.into, from_label: run.ctx.from_label, into_label: run.ctx.into_label,
+        tag: run.ctx.tag, aliases: run.ctx.aliases, actions: run.actions,
         notices, resume: run.resume,
     }
 }
@@ -765,7 +753,7 @@ fn unknown_stores(run: &Run) -> Vec<String> {
 pub fn references(root: &Path, id: &str, into: &str) -> MResult<Vec<String>> {
     count_reference_scan();
     let locale = crate::runtime::locale(root);
-    let args = MergeArgs { from: id.into(), into: Some(into.into()), tag: TagChoice::None, allow_strict: true };
+    let args = MergeArgs { from: id.into(), into: Some(into.into()), tag: TagChoice::None };
     let (ctx, _) = build_ctx(root, &args, locale, true)?;
     let mut run = new_run(root, ctx, false, false, locale)?;
     run.probe = true;
@@ -789,7 +777,7 @@ struct Dry { plan: MergePlan, ctx: Ctx, touched: BTreeSet<String>, journal: Opti
 
 /// Dry run: every refusal, then the plan. Writes nothing. A resumed merge (its in-progress journal) keeps its frozen
 /// plan and options, and is checked like a fresh one for every step not done yet: work in flight, refusals (only the
-/// step an interrupted run had begun tolerates its own partial output) and the strict confirmation.
+/// step an interrupted run had begun tolerates its own partial output).
 fn dry(root: &Path, args: &MergeArgs, locale: Locale) -> MResult<Dry> {
     let journal = find_journal(root, &args.from);
     let (ctx, mut refusals) = match &journal {
@@ -811,18 +799,11 @@ fn dry(root: &Path, args: &MergeArgs, locale: Locale) -> MResult<Dry> {
         e.reasons = refusals;
         return Err(e);
     }
-    if ctx.strict && !args.allow_strict {
-        let mut e = MergeError::new("confirm_required", tr(locale,
-            format!("「{}」是严格隔离工作区：合并后以下内容对默认空间（记忆对所有会话）可见。确认请加 --allow-strict / allow_strict: true", ctx.from),
-            format!("'{}' is a strict workspace: after the merge the following becomes visible to the default space (memory to every session). Confirm with --allow-strict / allow_strict: true", ctx.from)));
-        e.visibility = run.visibility.clone();
-        return Err(e);
-    }
     let touched = std::mem::take(&mut run.touched);
     Ok(Dry { plan: plan_of(run), ctx, touched, journal })
 }
 
-/// Dry run: the full plan (actions, visibility of a strict source, notices) or why the merge cannot run.
+/// Dry run: the full plan (actions, notices) or why the merge cannot run.
 pub fn plan(root: &Path, args: &MergeArgs) -> MResult<MergePlan> {
     let locale = crate::runtime::locale(root);
     dry(root, args, locale).map(|d| d.plan)
@@ -880,13 +861,12 @@ fn apply_until(root: &Path, args: &MergeArgs, stop_after: Option<usize>, check: 
         if !run.tolerant {
             // Re-check this step against the stores as they are now, without writing: a refusal stops here, before the
             // step writes anything (a step may refuse midway, e.g. a later snapshot dir, after moving earlier ones).
-            let marks = (run.actions.len(), run.notices.len(), run.visibility.len());
+            let marks = (run.actions.len(), run.notices.len());
             run.live = false;
             let checked = (step.run)(&mut run);
             run.live = true;
             run.actions.truncate(marks.0);
             run.notices.truncate(marks.1);
-            run.visibility.truncate(marks.2);
             checked.map_err(|e| failed(e, &journal))?;
             if !run.refusals.is_empty() { return Err(refused(std::mem::take(&mut run.refusals), &journal)); }
         }
@@ -957,10 +937,6 @@ fn step_sources(run: &mut Run) -> util::Result<()> {
     let n = cur["connections"].as_array().into_iter().flatten().filter(|c| run.is_from(&s(&c["workspace"]))).count();
     let summary = run.t(format!("{n} 个数据源连接改到「{}」", run.ctx.into), format!("{n} source connection(s) move to '{}'", run.ctx.into));
     run.act("sources", summary, vec!["config/sources.json".into()]);
-    if run.ctx.strict {
-        let v = run.t(format!("{n} 个数据源连接以后同步到「{}」", run.ctx.into), format!("{n} source connection(s) sync into '{}' from now on", run.ctx.into));
-        run.visibility.push(v);
-    }
     if run.live { run.write_json("config/sources.json", &doc)?; }
     Ok(())
 }
@@ -1053,10 +1029,6 @@ fn step_inbox(run: &mut Run) -> util::Result<()> {
         if count > 0 || run.live {
             let s = run.t(format!("{} 中其余 {count} 个文件并入 {}", run.ctx.from_inbox, run.ctx.into_inbox), format!("move the other {count} file(s) of {} into {}", run.ctx.from_inbox, run.ctx.into_inbox));
             run.act("inbox", s, vec![run.ctx.from_inbox.clone()]);
-            if run.ctx.strict {
-                let v = run.t(format!("收件快照 {count} 个文件（{}）", run.ctx.from_inbox), format!("{count} inbox snapshot file(s) ({})", run.ctx.from_inbox));
-                run.visibility.push(v);
-            }
         }
         for e in fs::read_dir(&src).into_iter().flatten().flatten() {
             let name = e.file_name();
@@ -1097,10 +1069,6 @@ fn step_buckets(run: &mut Run) -> util::Result<()> {
     run.touch("inbox/wechat/buckets.json");
     let s = run.t(format!("{n} 条微信分流规则改到「{}」（按工作区顺序重排）", run.ctx.into), format!("{n} WeChat routing rule(s) move to '{}' (re-sorted by workspace order)", run.ctx.into));
     run.act("buckets", s, vec!["inbox/wechat/buckets.json".into()]);
-    if run.ctx.strict {
-        let v = run.t(format!("{n} 条微信分流规则的会话以后进入「{}」", run.ctx.into), format!("chats of {n} WeChat routing rule(s) land in '{}' from now on", run.ctx.into));
-        run.visibility.push(v);
-    }
     if run.live { util::write_json(&path, &arranged)?; }
     Ok(())
 }
@@ -1181,7 +1149,6 @@ fn step_notes(run: &mut Run) -> util::Result<()> {
     run.touch("config/notes.json");
     let s = run.t(format!("Obsidian Vault 配置改到「{into}」"), format!("the Obsidian vault configuration moves to '{into}'"));
     run.act("notes", s, vec!["config/notes.json".into()]);
-    if run.ctx.strict { let v = run.t("Obsidian Vault（笔记目录）".into(), "the Obsidian vault (notes directory)".into()); run.visibility.push(v); }
     if run.live { run.write_json("config/notes.json", &doc)?; }
     Ok(())
 }
@@ -1262,21 +1229,6 @@ fn step_skills(run: &mut Run) -> util::Result<()> {
     Ok(())
 }
 
-fn step_guard_terms(run: &mut Run) -> util::Result<()> {
-    let rel = crate::domain_guard::CONFIG_FILE;
-    let Some(mut doc) = run.read_json(rel)? else { return Ok(()) };
-    let Some(map) = doc.get_mut("extra_terms").and_then(Value::as_object_mut) else { return Ok(()) };
-    let keys: Vec<String> = map.keys().filter(|k| run.is_from(k)).cloned().collect();
-    if keys.is_empty() { return Ok(()); }
-    let n: usize = keys.iter().map(|k| map[k].as_array().map_or(0, Vec::len)).sum();
-    for k in keys { map.shift_remove(&k); }
-    run.touch(rel);
-    let s = run.t(format!("删除「{}」的 {n} 个额外隔离标识词（normal 空间不做标识拦截）", run.ctx.from), format!("drop {n} extra guard term(s) of '{}' (normal spaces are not guarded)", run.ctx.from));
-    run.act("guard_terms", s, vec![rel.into()]);
-    if run.live { run.write_json(rel, &doc)?; }
-    Ok(())
-}
-
 /// Moves the source's entries of `config/repos.json` to the target; a repository the target already registers keeps the
 /// target's settings and gains the source's keywords.
 fn step_repos(run: &mut Run) -> util::Result<()> {
@@ -1313,10 +1265,6 @@ fn step_repos(run: &mut Run) -> util::Result<()> {
         let note = run.t(format!("「{into}」已登记的仓库（{}）保留「{into}」的设置，只并入关键词", folded.join("、")), format!("repositories '{into}' already registers ({}) keep its settings; only keywords are merged", folded.join(", ")));
         run.notices.push(note);
     }
-    if run.ctx.strict {
-        let v = run.t(format!("登记的本地仓库 {moving} 个（repos.json：路径、关键词）"), format!("{moving} registered local repository(ies) (repos.json: paths, keywords)"));
-        run.visibility.push(v);
-    }
     if run.live { run.write_json(rel, &doc)?; }
     Ok(())
 }
@@ -1340,10 +1288,6 @@ fn step_todos(run: &mut Run) -> util::Result<()> {
     let s = run.t(format!("{} 条待办并入 {dst_rel}（id 不变；{} 条未完成，{} 条加标签{tag}）", m.moved_ids.len(), m.open, m.tagged),
         format!("{} todo(s) join {dst_rel} (ids unchanged; {} open, {} tagged{tag})", m.moved_ids.len(), m.open, m.tagged));
     run.act("todos", s, vec![src_rel.clone(), dst_rel.clone()]);
-    if run.ctx.strict {
-        let v = run.t(format!("待办 {} 条（其中未完成 {} 条）", m.moved_ids.len(), m.open), format!("{} todo(s) ({} open)", m.moved_ids.len(), m.open));
-        run.visibility.push(v);
-    }
     if run.live {
         if m.text != dst || !run.path(&dst_rel).is_file() { util::atomic_write(&run.path(&dst_rel), m.text.as_bytes())?; }
         fs::remove_file(run.path(&src_rel)).map_err(|e| format!("remove {src_rel}: {e}"))?;
@@ -1401,36 +1345,13 @@ fn step_memory(run: &mut Run) -> util::Result<()> {
     }
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let root = run.root;
-    // Judged as after the merge: the source's own markers no longer count (it stops being a strict workspace).
-    // Fails closed: when the guard cannot run, nothing joins the global layer unchecked (the step stops).
-    let locale = run.locale;
-    let guard = |text: &str| match crate::domain_guard::check(root, "global", &[text]) {
-        Ok(hits) => Ok(hits.into_iter().filter(|h| h.domain != from).collect::<Vec<_>>()),
-        Err(e) => Err(tr(locale, format!("域隔离检查无法运行，已停止（不会把未检查的记忆写入通用层）：{e}"), format!("the domain guard check could not run; stopped (no memory joins the global layer unchecked): {e}"))),
-    };
-    let plan = if run.ctx.into_pool { memory::plan_domain_into_global(root, &from, &today, &guard)? } else { memory::plan_domain_into_domain(root, &from, &into)? };
+    let plan = if run.ctx.into_pool { memory::plan_domain_into_global(root, &from, &today)? } else { memory::plan_domain_into_domain(root, &from, &into)? };
     for r in &rels { run.touch(r.clone()); }
     for c in &plan.changes { run.touch(c.rel.clone()); }
     let target = if run.ctx.into_pool { run.t("通用个人记忆层".into(), "the global memory layer".into()) } else { memory::domain_memory_rels(&into)[0].clone() };
-    // Lines naming other strict workspaces never join the global layer: one workspace named → its memory; several → the
-    // global memory archive (`memory::plan_domain_into_global`).
-    let one = plan.held.iter().filter(|h| h.workspace().is_some()).count();
-    let many = plan.held.len() - one;
-    let s = run.t(format!("记忆迁入{target}：{} 条（跳过重复 {}），新建实体页 {}，合并实体页 {}；含其他严格工作区标识的行：{one} 条转入该工作区记忆，{many} 条（含多个工作区标识）移到记忆归档",
-        plan.moved, plan.duplicates, plan.pages_created.len(), plan.pages_merged.len()),
-        format!("memory joins {target}: {} line(s) (skipping {} duplicate(s)), {} new page(s), {} merged page(s); lines naming other strict workspaces: {one} moved to that workspace's memory, {many} (naming several) moved to the memory archive",
-        plan.moved, plan.duplicates, plan.pages_created.len(), plan.pages_merged.len()));
+    let s = run.t(format!("记忆迁入{target}：{} 条（跳过重复 {}），新建实体页 {}，合并实体页 {}", plan.moved, plan.duplicates, plan.pages_created.len(), plan.pages_merged.len()),
+        format!("memory joins {target}: {} line(s) (skipping {} duplicate(s)), {} new page(s), {} merged page(s)", plan.moved, plan.duplicates, plan.pages_created.len(), plan.pages_merged.len()));
     run.act("memory", s, plan.changes.iter().map(|c| c.rel.clone()).collect());
-    if run.ctx.strict && run.ctx.into_pool {
-        let v = run.t(format!("记忆 {} 条进入通用层（注入所有会话，含其他严格工作区）；实体页 {} 个", plan.moved, plan.pages_created.len() + plan.pages_merged.len()),
-            format!("{} memory line(s) join the global layer (injected into every session, other strict workspaces included); {} entity page(s)", plan.moved, plan.pages_created.len() + plan.pages_merged.len()));
-        run.visibility.push(v);
-        if one > 0 {
-            let v = run.t(format!("记忆 {one} 条（含其他严格工作区标识）转入那个工作区的记忆，对其会话可见"),
-                format!("{one} memory line(s) naming another strict workspace move into that workspace's memory (visible to its sessions)"));
-            run.visibility.push(v);
-        }
-    }
     if !run.live { return Ok(()); }
     if !plan.is_empty() { memory::apply_pool_merge(root, &plan, &run.ctx.stamp)?; }
     // Anything still left under the source's memory paths (e.g. a page file with an invalid name) is preserved in the
@@ -1661,11 +1582,6 @@ fn step_domains(run: &mut Run) -> util::Result<()> {
     let s = run.t(format!("从 domains.json 移除「{}」，其写法（{}）成为「{}」的别名", run.ctx.from, run.ctx.aliases.join("、"), run.ctx.into),
         format!("remove '{}' from domains.json; its spellings ({}) become aliases of '{}'", run.ctx.from, run.ctx.aliases.join(", "), run.ctx.into));
     run.act("domains", s, vec!["config/domains.json".into()]);
-    if run.ctx.strict {
-        let v = run.t(format!("「{}」的名称、别名、群聊关键词与仓库名不再是隔离标识（域隔离拦截不再针对它们）", run.ctx.from_label),
-            format!("the names, aliases, chat keywords and repository names of '{}' stop being isolation markers (the domain guard no longer blocks them)", run.ctx.from_label));
-        run.visibility.push(v);
-    }
     let n = run.t("已打开的 MCP / AI 会话需新开会话才能看到新的空间列表".into(), "open MCP / AI sessions see the new space list only in a new session".into());
     run.notices.push(n);
     // Background processes resolve the registry per run (event router) or poll it (feishu-events): a run already in

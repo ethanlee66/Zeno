@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn resumed_triage_sends_new_memory_once_and_restarts_after_revocation() {
-    let tmp = setup_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
+    let tmp = setup_domains(json!([{"id":"work","label":"Work"},{"id":"personal","label":"Personal","is_default":true}]));
     let r = tmp.path();
     let (bin, log) = agy_replying(r, &json!({"summary":"ok"}));
     let cfg = agy_cfg(&bin);
@@ -45,7 +45,7 @@ fn resumed_triage_sends_new_memory_once_and_restarts_after_revocation() {
 
 #[test]
 fn dispatch_accounts_for_invalid_resume_and_only_caches_valid_json() {
-    let tmp = setup_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
+    let tmp = setup_domains(json!([{"id":"work","label":"Work"},{"id":"personal","label":"Personal","is_default":true}]));
     let r = tmp.path();
     let fake = write_exec_script(r, "fake-agy.sh", &format!(r#"#!/bin/sh
 cat >/dev/null

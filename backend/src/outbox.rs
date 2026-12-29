@@ -202,7 +202,6 @@ pub fn create_unnoted(root: &Path, input: NewDraft) -> Result<Draft> {
     if to.chars().count() > MAX_TO_CHARS { return Err(format!("to 超过 {MAX_TO_CHARS} 字")); }
     let text = clean_text(&input.text)?;
     let intent: String = redact_secrets(&input.intent).chars().take(MAX_TEXT_CHARS).collect();
-    crate::domain_guard::enforce(root, "draft", &domain, &[&to, &text, &intent])?;
     let todo_id = input.todo_id.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
     if let Some(t) = &todo_id && !util::is_match(r"^[A-Za-z0-9_.:-]{1,64}$", t) { return Err("todo_id 格式无效".into()); }
     let mut source_ids: Vec<String> = vec![];
@@ -225,7 +224,7 @@ pub fn create_unnoted(root: &Path, input: NewDraft) -> Result<Draft> {
 }
 
 /// `input` for the reply draft of `(input.domain, input.todo_id)`, checked and normalized: the todo exists, an omitted
-/// recipient, channel or source list is inferred, limits and the domain guard hold. Writes nothing.
+/// recipient, channel or source list is inferred, limits hold. Writes nothing.
 pub fn resolve_for_todo(root: &Path, input: NewDraft) -> Result<NewDraft> {
     let domain = resolve_domain(root, &input.domain)?;
     let todo_id = input.todo_id.as_deref().map(str::trim).filter(|t| !t.is_empty())
@@ -248,7 +247,6 @@ pub fn resolve_for_todo(root: &Path, input: NewDraft) -> Result<NewDraft> {
     if to.chars().count() > MAX_TO_CHARS { return Err(format!("to 超过 {MAX_TO_CHARS} 字")); }
     let text = clean_text(&input.text)?;
     let intent: String = redact_secrets(&input.intent).chars().take(MAX_TEXT_CHARS).collect();
-    crate::domain_guard::enforce(root, "draft", &domain, &[&to, &text, &intent])?;
     let source_input = if input.source_ids.is_empty() { &def_sids } else { &input.source_ids };
     let mut source_ids: Vec<String> = vec![];
     for sid in source_input.iter().map(|r| util::clean(r)).filter(|s| !s.is_empty()) {
@@ -288,7 +286,6 @@ pub fn upsert_for_todo(root: &Path, input: NewDraft) -> Result<Draft> {
 /// (edited, copied, discarded or saved again). `None` = left alone.
 pub fn revoice(root: &Path, seen: &Draft, text: &str, voice: Option<VoiceInfo>) -> Result<Option<Draft>> {
     let text = clean_text(text)?;
-    crate::domain_guard::enforce(root, "draft", &seen.domain, &[&text])?;
     let mut touched = false;
     let res = mutate(root, &seen.id, |d| {
         touched = d != seen;
@@ -352,11 +349,6 @@ pub fn update_status(root: &Path, id: &str, status: &str) -> Result<Draft> {
 
 pub fn update_text(root: &Path, id: &str, text: &str) -> Result<Draft> {
     let text = clean_text(text)?;
-    let dom_check = domain_ids(root)?;
-    let target_dom = dom_check.into_iter().find(|dom| draft_path(root, dom, id.trim()).is_file());
-    if let Some(dom) = target_dom.as_deref() {
-        crate::domain_guard::enforce(root, "draft", dom, &[&text])?;
-    }
     let updated = mutate(root, id, |d| {
         if d.status == "discarded" { return Err("草稿已丢弃，不能再编辑".into()); }
         d.text = text;
@@ -424,7 +416,7 @@ mod tests {
     use crate::testkit::root_with_domains;
 
     fn work_root() -> tempfile::TempDir {
-        root_with_domains(json!([{"id":"work","aliases":["job"],"isolation":"strict"},{"id":"personal","is_default":true}]))
+        root_with_domains(json!([{"id":"work","aliases":["job"]},{"id":"personal","is_default":true}]))
     }
     fn input(domain: &str, text: &str) -> NewDraft {
         NewDraft {

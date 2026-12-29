@@ -1,6 +1,6 @@
 //! The tools a chat may call, the workspace fence around them, and the record of what they changed.
 use super::{
-    CHAT_ACTIONS_LOG, bound_workspace, retrieval::{load_recent_wechat, search_domain_messages, search_other_domains},
+    CHAT_ACTIONS_LOG, retrieval::{load_recent_wechat, search_domain_messages, search_other_domains},
 };
 use crate::{
     brain::fast, context::Context, dispatch::tools as dispatch_tools, events::date, i18n::Locale, prompts,
@@ -131,30 +131,14 @@ pub(super) fn record_chat_usage(root: &Path, domain: &str, session_id: &str, eng
     usage::record(root, UsageRow { kind: "chat", domain, session: Some(session_id), event_id: None, engine, provider, model, ok, duration_seconds, usage });
 }
 
-/// Focus a chat tool call runs under and the strict workspace it is fenced to (design lightweight-workspaces §3.1–3.2,
-/// same rule as the MCP tools' topic fence): the turn's focus, else (overview) the strict workspace the topic was
-/// auto-bound to (`bound_workspace`, possibly mid-turn); fenced when that is an `isolation: strict` workspace.
-fn chat_fence(root: &Path, focus: &str, session: &str) -> (String, Option<String>) {
-    let focus = if focus == "all" { bound_workspace(root, session).unwrap_or_else(|| focus.into()) } else { focus.to_string() };
-    let strict = focus != "all" && Todos::new(root).registry().is_ok_and(|reg| reg.is_strict(&focus));
-    let fence = strict.then(|| focus.clone());
-    (focus, fence)
-}
-
-/// Refusal when a fenced call names a domain (canonical, or `all`) other than its workspace.
-fn chat_fence_refusal(fence: Option<&str>, domain: &str) -> Option<String> {
-    fence.filter(|w| *w != domain).map(|w| crate::domain_guard::topic_fence_refusal(w, domain))
-}
-
 /// `session` is the Ask Zeno session running the tool (its recent user turns back memory proposals as evidence).
-/// In a topic fenced to a strict workspace, a `domain` naming another domain or `all` is refused (`propose_memory`'s
-/// scope is left to the evolution policy, like the MCP tools).
+/// A conversation an outside webhook started is unattended: it stays in its own workspace, like the MCP tools' bound runs.
 pub(super) fn execute_chat_tool(root: &Path, focus: &str, session: &str, name: &str, args: &Value) -> Value {
-    let (focus, fence) = chat_fence(root, focus, session);
-    let focus = focus.as_str();
+    let bound = (focus != "all" && crate::setup_tools::is_webhook_chat_session(root, session)).then_some(focus);
+    let refusal = |domain: &str| bound.filter(|b| *b != domain).map(|b| format!("本次后台运行只处理工作区 `{b}`，不能访问 `{domain}`"));
     match name {
-        dispatch_tools::OVERVIEW => return dispatch_tools::overview(root, session, (focus != "all").then_some(focus)),
-        dispatch_tools::READ_SESSION => return dispatch_tools::read_session(root, args, |d| chat_fence_refusal(fence.as_deref(), d)),
+        dispatch_tools::OVERVIEW => return dispatch_tools::overview(root, session, bound),
+        dispatch_tools::READ_SESSION => return dispatch_tools::read_session(root, args, refusal),
         _ => {}
     }
     if let Some(out) = crate::setup_tools::dispatch_chat_setup_tool(root, Some(focus), session, name, args) {
@@ -167,7 +151,7 @@ pub(super) fn execute_chat_tool(root: &Path, focus: &str, session: &str, name: &
     else if raw == "all" { None }
     else { match store.lookup(&raw) { Ok(Some(d)) => Some(d), _ => return json!({"ok": false, "error": format!("未知域：{raw}")}) } };
     if !raw.is_empty() && name != "propose_memory"
-        && let Some(e) = chat_fence_refusal(fence.as_deref(), target.as_deref().unwrap_or("all"))
+        && let Some(e) = refusal(target.as_deref().unwrap_or("all"))
     {
         return json!({"ok": false, "error": e});
     }
@@ -240,7 +224,7 @@ pub(super) fn execute_chat_tool(root: &Path, focus: &str, session: &str, name: &
             }
         }
         "save_note" => {
-            if session.starts_with("hook-") { return json!({"ok": false, "error": "外部 webhook 会话不能直接写入 Obsidian 笔记"}); }
+            if crate::setup_tools::is_webhook_chat_session(root, session) { return json!({"ok": false, "error": "外部 webhook 会话不能直接写入 Obsidian 笔记"}); }
             let Some(domain) = target else { return json!({"ok": false, "error": "保存笔记必须指定单一目标域 domain"}); };
             let mode = first_str(args, &["mode"]).unwrap_or("create").to_ascii_lowercase();
             let content = s(&args["content"]);
@@ -276,13 +260,14 @@ pub(super) fn execute_chat_tool(root: &Path, focus: &str, session: &str, name: &
         }
         "propose_memory" => {
             let scope = first_str(args, &["scope"]).map(str::to_string).unwrap_or_else(|| target.unwrap_or_else(|| "global".into()));
+            if let Some(e) = store.lookup(&scope).ok().flatten().and_then(|d| refusal(&d)) { return json!({"ok": false, "error": e}); }
             let default_target = if matches!(scope.trim(), "" | "global" | "all") { "memory" } else { "domain_memory" };
             match crate::evolution::propose_memory(root, crate::evolution::ProposeMemoryInput {
                 scope, target: first_str(args, &["target"]).unwrap_or(default_target).into(),
                 section: s(&args["section"]), title: s(&args["title"]), content: s(&args["content"]),
                 reason: s(&args["reason"]), created_by: "chat".into(),
                 kind: first_str(args, &["kind"]).map(str::to_string), until: first_str(args, &["until"]).map(str::to_string),
-                evidence_ids: vec![], chat_session: (!session.is_empty()).then(|| session.to_string()), focus: Some(focus.into()),
+                evidence_ids: vec![], chat_session: (!session.is_empty()).then(|| session.to_string()),
             }) {
                 Ok((prop, dup)) => json!({"ok": true, "already_exists": dup, "proposal_id": prop.id, "message": "已起草待审批的记忆更新提案，待主人在控制台或飞书批准后生效。"}),
                 Err(e) => json!({"ok": false, "error": e}),

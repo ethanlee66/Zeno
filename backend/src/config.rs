@@ -24,12 +24,12 @@ pub fn example(name: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-/// Built-in registry of a data root without `config/domains.json`: one default `personal` pool (isolation normal),
+/// Built-in registry of a data root without `config/domains.json`: one default `personal` pool,
 /// labelled in the root's locale. The file is only written once the owner customises it or adds a second domain.
 pub fn builtin_domains(root: &Path) -> Value {
     let label = match crate::runtime::locale(root) { crate::i18n::Locale::ZhCn => "个人", crate::i18n::Locale::En => "Personal" };
     serde_json::json!({"version": 1, "domains": [{
-        "id": "personal", "label": label, "color": "#d97706", "inbox_dir": "inbox/personal", "isolation": "normal",
+        "id": "personal", "label": label, "color": "#d97706", "inbox_dir": "inbox/personal",
         "work": false, "is_default": true, "calendar": true, "description": "",
     }]})
 }
@@ -50,16 +50,12 @@ fn field<'a>(raw: &'a Value, key: &str, at: &str) -> Result<Option<&'a str>, Sto
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Isolation { Normal, Strict }
-
 #[derive(Debug, Clone, Serialize)]
 pub struct Domain {
     pub id: String, pub label: String, pub short_label: String, pub brief_tag: String,
     pub color: String, pub aliases: Vec<String>,
     #[serde(rename = "inbox_dir")] pub inbox: String,
-    pub isolation: Isolation, pub work: bool, pub is_default: bool, pub description: String,
+    pub work: bool, pub is_default: bool, pub description: String,
     /// Owner's system calendar (`zeno_calendar_events`) is readable from runs bound to this domain.
     /// When no domain sets `calendar: true`, only the default domain gets it.
     #[serde(skip_serializing_if = "std::ops::Not::not")] pub calendar: bool,
@@ -109,10 +105,6 @@ impl Domains {
             if color.len() != 7 || !color.starts_with('#') || !color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit) {
                 return Err(invalid(format!("{at}.color"), "颜色必须是 #rrggbb 形式（如 #2563eb）"));
             }
-            let isolation = match field(raw, "isolation", &at)?.unwrap_or("normal") {
-                "normal" => Isolation::Normal, "strict" => Isolation::Strict,
-                _ => return Err(invalid(format!("{at}.isolation"), "isolation 必须是 normal 或 strict")),
-            };
             if !raw["description"].is_null() && !raw["description"].is_string() {
                 return Err(invalid(format!("{at}.description"), "description 必须是字符串"));
             }
@@ -155,7 +147,7 @@ impl Domains {
             domains.push(Domain {
                 id: id.into(), label: label.into(), short_label: short.into(), brief_tag: brief.into(),
                 color: color.into(), aliases: pub_aliases.iter().map(|a| (*a).into()).collect(),
-                inbox, isolation, work: raw["work"] == true, is_default: raw["is_default"] == true,
+                inbox, work: raw["work"] == true, is_default: raw["is_default"] == true,
                 calendar: raw["calendar"] == true,
                 description: raw["description"].as_str().unwrap_or("").trim().into(), reply_style, inbox_key,
             });
@@ -176,8 +168,6 @@ impl Domains {
         else { self.default_domain().id == id }
     }
     pub fn resolve(&self, raw: &str) -> Option<String> { self.aliases.get(&raw.trim().to_lowercase()).cloned() }
-    /// Whether `id` (canonical) is an `isolation: strict` workspace.
-    pub fn is_strict(&self, id: &str) -> bool { self.domains.iter().any(|d| d.id == id && d.isolation == Isolation::Strict) }
     /// Domain of a collected message's `domain` field (id / alias / inbox key); empty → the default domain.
     pub fn message_domain(&self, raw: &str) -> Option<String> {
         if raw.is_empty() { return Some(self.default_domain().id.clone()); }
@@ -364,9 +354,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut files = Files::default();
         atomic_write(&root.path().join("config/domains.example.json"), br#"{"domains":[{"id":"a","is_default":true}]}"#).unwrap();
-        // No domains.json: the built-in single `personal` pool (normal isolation, default), not the stray example.
+        // No domains.json: the built-in single `personal` pool (default), not the stray example.
         let reg = Domains::load(root.path(), &mut files).unwrap();
-        assert_eq!((reg.domains.len(), reg.default_domain().id.as_str(), reg.domains[0].isolation, reg.domains[0].label.as_str()), (1, "personal", Isolation::Normal, "个人"));
+        assert_eq!((reg.domains.len(), reg.default_domain().id.as_str(), reg.domains[0].label.as_str()), (1, "personal", "个人"));
         assert!(reg.domains[0].calendar && !reg.domains[0].work && reg.domains[0].inbox == "inbox/personal");
         atomic_write(&root.path().join("inbox/wechat/buckets.example.json"), br#"{"buckets":{"x":{"domain":"a"}}}"#).unwrap();
         atomic_write(&root.path().join("config/wechat_policy.example.json"), br#"{"deny_chats":["x"]}"#).unwrap();

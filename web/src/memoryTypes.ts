@@ -29,7 +29,7 @@ export interface MemoryEditRequest {
   text?: string; kind?: FactKind; until?: string; section?: string;
   ids?: string[]; title?: string; slug?: string;
 }
-export interface MemoryEditResponse { ok: boolean; id: string; warnings: string[]; error?: string; }
+export interface MemoryEditResponse { ok: boolean; id: string; error?: string; }
 
 export interface EvidenceRef { src_id: string; excerpt: string; }
 export type MemoryOp =
@@ -73,7 +73,7 @@ export const ENTITY_KINDS: EntityKind[] = ["person", "project"];
 export type DreamMode = "off" | "shadow" | "propose";
 export type DreamDropReason =
   | "invalid_op" | "no_evidence" | "foreign_src" | "fake_excerpt" | "origin_matrix" | "unknown_id" | "stale_id"
-  | "domain_guard" | "duplicate" | "low_confidence" | "over_cap" | "rejected_before" | "invalid";
+  | "duplicate" | "low_confidence" | "over_cap" | "rejected_before" | "invalid";
 export interface DreamOpRef { op: MemoryOp["op"]; id?: string; source: "model" | "checkup"; }
 export interface DreamDrop { op: string; reason: DreamDropReason; id?: string; }
 /** One nightly consolidation audit row (`GET /api/memory/dreams`): counts, op types, ids and reason codes only. */

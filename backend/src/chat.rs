@@ -1,4 +1,4 @@
-//! Domain-isolated "Ask Zeno" conversational assistant with SSE streaming and restricted tool calling.
+//! "Ask Zeno": the conversational assistant with SSE streaming and restricted tool calling.
 use crate::{
     brain::providers, chat_permissions, chat_queue, chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
     dispatch::turns, events::{self, redact}, http::Http, i18n::Locale, prompts, util::{Result, first_str, s},
@@ -42,7 +42,7 @@ pub use sessions::{
 pub use text::strip_choice_block;
 pub use tools::record_chat_action;
 pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_engine_text, steer_queued};
-pub(crate) use sessions::{ResultRoute, bound_workspace, read_session, result_route, session_exists};
+pub(crate) use sessions::{ResultRoute, read_session, result_route, session_exists, topic_domain};
 use cli::run_local_cli;
 use compaction::compact_main_outside_lock;
 use runs::{RunFlags, active_run_logs, with_coord};
@@ -249,7 +249,7 @@ pub fn ask_sync_ticketed(root: &Path, body: &Value, ticket: &ChatTicket) -> Resu
             Some("session_busy" | "run_active" | "rewind_conflict" | "rewind_unsupported") => 409,
             Some(
                 "empty_message" | "invalid_domain" | "invalid_todo_id" | "invalid_session_id"
-                | "domain_locked" | "invalid_engine" | "invalid_attachment",
+                | "invalid_engine" | "invalid_attachment",
             ) => 400,
             _ => 502,
         };
@@ -338,7 +338,7 @@ pub(crate) fn dispatch_followup(root: &Path, sid: &str, turn: FollowupTurn, on_s
 }
 
 /// Message + background of a hand-off: ONLY the owner's request this turn (text + delivered steers) and the step log.
-/// No other conversation content (cross-domain safety).
+/// No other conversation content.
 fn handoff_brief(loc: Locale, request: &str, steers: &[String], steps: &[Step]) -> (String, String) {
     let (t, tr) = (|key: &str| prompts::text(loc, key), |key: &str, args: &[(&str, &str)]| prompts::tr(loc, key, args));
     let mut req = vec![request.trim().to_string()];

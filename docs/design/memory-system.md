@@ -2,6 +2,8 @@
 
 > **English summary:** Design of Zeno's long-term memory (Memory v2, implemented): per-domain fact files with provenance and line tokens, code-enforced write policy, a token-budgeted retrieval path for prompts, owner-reviewed memory proposals, and nightly "dreaming" consolidation with health checks and evals. The document below is in Chinese; the code is authoritative.
 
+> **2026-12-29：严格隔离已移除，工作区只表示归属。** 下文关于严格隔离工作区、域守卫（`domain_guard`）和话题绑定工作区的内容是历史记录。
+
 > 状态：已落地（2026-12-09）—— 方案稿 v2（2026-12-08）经主人拍板（§0.1），里程碑 M1→M7 均已实现并合入主干；下文保留设计时的表述，以代码为准。
 > 研究依据：Anthropic《The components of agent memory》（2026-11-06）、Managed Agents memory / Dreams 文档与 dreaming cookbook、《Effective context engineering for AI agents》。
 > 本文件不含任何凭据或个人数据；示例中的人名、ID 均为占位。

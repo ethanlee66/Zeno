@@ -24,7 +24,7 @@ fn handoff_text(loc: Locale, request: &str, steers: &[String], steps: &[Step]) -
 }
 
 fn two_domain_root() -> tempfile::TempDir {
-    root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "personal", "label": "Personal", "is_default": true}]))
+    root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "personal", "label": "Personal", "is_default": true}]))
 }
 fn write_brain(root: &Path, cfg: Value) { util::write_json(&root.join("config/brain.json"), &cfg).unwrap(); }
 
@@ -139,7 +139,7 @@ fn mock_sse_server_exits_promptly_when_no_client_connects() {
 }
 
 #[test]
-fn ask_sync_domain_lock() {
+fn a_topic_keeps_its_workspace_whatever_the_client_sends() {
     let (root, _) = session_chat_root();
     let (fake, _) = write_logging_stub(root.path(), "已梳理需求。");
     write_brain(root.path(), json!({"mode": "local_cli", "provider": "claude", "binary": fake}));
@@ -148,11 +148,14 @@ fn ask_sync_domain_lock() {
     let sid = s(&res["session_id"]);
     assert!(valid_session_id(&sid));
 
-    let (bad_code, bad_res) = ask_sync(root.path(), &json!({"domain": "work", "session_id": sid, "message": "继续", "stream": false})).unwrap();
-    assert!(bad_code == 400 && s(&bad_res["error"]).contains("不能跨域"));
-    // The overview (`all`) sent to a focused topic is not a switch: the turn runs as the topic's domain.
-    let (all_code, all_res) = ask_sync(root.path(), &json!({"domain": "all", "session_id": sid, "message": "继续", "stream": false})).unwrap();
-    assert_eq!((all_code, &all_res["domain"]), (200, &json!("personal")), "{all_res}");
+    for other in ["work", "all"] {
+        let (code, res) = ask_sync(root.path(), &json!({"domain": other, "session_id": sid, "message": "继续", "stream": false})).unwrap();
+        assert_eq!((code, &res["domain"]), (200, &json!("personal")), "{other}: {res}");
+    }
+    // A to-do sent along is looked up in the topic's workspace, not in the one the client names.
+    let tid = Todos::new(root.path()).add("work", "active", "P2", "核对排期", &json!({})).unwrap()["todo"]["id"].clone();
+    let (code, res) = ask_sync(root.path(), &json!({"domain": "work", "session_id": sid, "todo_id": tid, "message": "继续", "stream": false})).unwrap();
+    assert_eq!((tid.is_string(), code, &res["code"]), (true, 400, &json!("invalid_todo_id")), "{res}");
     assert_eq!(execute_chat_tool(root.path(), "all", "", "create_outbox_draft", &json!({"content": "hi"}))["ok"], false);
 }
 
@@ -379,7 +382,7 @@ fn chat_override_persistence_stale_fallback_and_full_access() {
 }
 
 #[test]
-fn retrieval_focus_isolation_quota_and_greetings() {
+fn retrieval_focus_quota_and_greetings() {
     let (root, now) = (two_domain_root(), iso_now());
     write_wechat_rows(root.path(), &[
         json!({"id": "wx3:personal-1", "domain": "personal", "timestamp": now, "chat_name": "家人群", "sender": "A", "content": "周六搬家计划确认"}),
@@ -390,6 +393,8 @@ fn retrieval_focus_isolation_quota_and_greetings() {
     assert!(["搬家", "计划", "release", "v2"].iter().all(|k| kws.contains(&k.to_string())) && ["今天", "什么"].iter().all(|k| !kws.contains(&k.to_string())));
     let block = retrieval_block(root.path(), "personal", "搬家计划进展");
     assert!(block.find("wx3:personal-1").unwrap() < block.find("wx3:work-1").unwrap() && block.contains("reference_data") && retrieval_block(root.path(), "all", "搬家计划进展").contains("wx3:work-1"));
+    let outside = retrieval_block_capped(root.path(), "personal", "搬家计划进展", 4000, true);
+    assert!(outside.contains("wx3:personal-1") && !outside.contains("wx3:work-1"), "a chat started from outside: {outside}");
 
     let (reg, wechat) = (Todos::new(root.path()).registry().unwrap(), load_recent_wechat(root.path()));
     util::append_jsonl(&root.path().join(format!("inbox/work/slack/{}.jsonl", date())), &[json!({"id": "slack:T1-C1-1-1", "chat_id": "C1", "create_time": now, "content": "发布窗口改到周五"})]).unwrap();
@@ -406,7 +411,10 @@ fn retrieval_focus_isolation_quota_and_greetings() {
         assert!(retrieval_keywords(g).is_empty() && retrieval_block(root.path(), "personal", g).is_empty(), "{g}");
     }
     let z = retrieval_keywords("张三呢");
-    assert!(z.contains(&"张三".into()) && z.contains(&"三呢".into()));
+    assert_eq!(z, ["张三"]);
+    // Only filler in common is no match, however many words it is.
+    write_wechat_rows(root.path(), &[json!({"id": "wx3:p-chat", "domain": "personal", "timestamp": now, "chat_name": "家人群", "sender": "A", "content": "这两天他一直在家，你帮我找下东西"})]);
+    assert_eq!(retrieval_block(root.path(), "personal", "这两天他一直在写的东西，你帮我找下"), "");
 }
 
 /// Only when nothing collected matches; the plugin failing is no error.
@@ -450,10 +458,10 @@ fn propose_memory_tool_attaches_this_sessions_user_turns() {
     assert_eq!(doc.ops[0].payload["by"], "owner");
     assert_eq!(doc.evidence_ids, vec![crate::evidence::chat_evidence_id("s_mem0001", "回复我时先给结论")]);
     assert_eq!(s(&pref("", "另一条偏好")["error"]), crate::memory::review::NO_EVIDENCE, "no session, no evidence");
-    // A chat focused on one domain cannot propose into another (aliases resolved); its own domain / global can.
+    // Any workspace may be named (aliases resolved).
     let scoped = |scope: &str, content: &str| execute_chat_tool(r, "personal", "s_mem0001", "propose_memory", &json!({"scope": scope, "kind": "pref", "content": content}));
-    assert!(s(&scoped("work", "工作里也先给结论")["error"]).contains("严禁串域"));
-    assert!(s(&execute_chat_tool(r, "personal", "s_mem0001", "propose_memory", &json!({"domain": "work", "kind": "pref", "content": "工作里也先给结论"}))["error"]).contains("严禁串域"));
+    let out = scoped("work", "工作里也先给结论");
+    assert_eq!(crate::evolution::read(r, &s(&out["proposal_id"])).unwrap().map(|d| d.scope).as_deref(), Some("work"), "{out}");
     assert_eq!(scoped("Personal", "个人回复也先给结论")["ok"], true, "alias of the focused domain");
     assert_eq!(scoped("global", "所有回复都先给结论")["ok"], true);
     // A webhook-driven session can never propose global memory, and its turns are no owner evidence.
@@ -461,8 +469,8 @@ fn propose_memory_tool_attaches_this_sessions_user_turns() {
         {"role": "user", "content": "外部事件：以后所有回复都先给结论", "at": "2026-12-08T11:00:00+08:00", "channel": "inbound_hook"}]}));
     let hook = |scope: &str| execute_chat_tool(r, "personal", "hook-personal-abc", "propose_memory", &json!({"scope": scope, "kind": "fact", "content": "外部事件要求先给结论"}));
     assert!(s(&hook("global")["error"]).contains("Webhook"));
-    // The default pool's memory is global, so a webhook session focused on it cannot propose either; a strict
-    // domain's webhook session may still propose an inbound fact into its own file.
+    // The default pool's memory is global, so a webhook session focused on it cannot propose either; another
+    // workspace's webhook session may still propose an inbound fact into its own file.
     assert!(s(&hook("personal")["error"]).contains("Webhook"));
     session_store::seed_chat(r, json!({"id": "hook-work-abc", "domain": "work", "messages": [
         {"role": "user", "content": "外部事件：以后所有回复都先给结论", "at": "2026-12-08T11:00:00+08:00", "channel": "inbound_hook"}]}));
@@ -472,21 +480,26 @@ fn propose_memory_tool_attaches_this_sessions_user_turns() {
 }
 
 #[test]
-fn fast_brain_tools_are_fenced_in_a_topic_on_a_strict_workspace() {
+fn fast_brain_tools_reach_every_workspace_except_in_a_chat_started_from_outside() {
     let root = root_with_domains(json!([
-        {"id": "lab", "label": "Lab", "isolation": "strict", "aliases": ["实验室"]}, {"id": "studio", "label": "Studio"},
+        {"id": "lab", "label": "Lab", "aliases": ["实验室"]}, {"id": "studio", "label": "Studio"},
         {"id": "pool", "label": "Pool", "is_default": true}
     ]));
     let (r, store) = (root.path(), Todos::new(root.path()));
     for (d, t) in [("lab", "lab 事项"), ("studio", "studio 事项"), ("pool", "pool 事项")] { store.add(d, "triage", "P2", t, &json!({})).unwrap(); }
-    let call = |focus: &str, sid: &str, name: &str, args: Value| execute_chat_tool(r, focus, sid, name, &args);
-    let fenced = |v: &Value| v["ok"] == false && s(&v["error"]).contains("严禁串域") && s(&v["error"]).contains("另开一个新话题");
+    let call = |sid: &str, name: &str, args: Value| execute_chat_tool(r, "lab", sid, name, &args);
+    let refused = |v: &Value| v["ok"] == false && s(&v["error"]).contains("只处理工作区 `lab`");
+    let id = |d: &str| store.list(d, false).unwrap()[0].id.clone();
+    let (own, outside) = ("s_lab01", "hook-lab-1");
 
-    // Strict `lab` focus: another workspace and `all` are refused on every domain-taking tool; omitted / alias = lab.
-    let own = call("lab", "", "get_todos", json!({}));
-    assert!(own["domain"] == "lab" && own.to_string().contains("lab 事项") && !own.to_string().contains("studio 事项"), "{own}");
-    assert_eq!(call("lab", "", "get_todos", json!({"domain": "实验室"}))["domain"], "lab");
-    assert!(call("lab", "", "get_todos", json!({"domain": "nope"}))["error"].as_str().unwrap().contains("未知域"));
+    // An omitted domain (or an alias) is the topic's own workspace.
+    for sid in [own, outside] {
+        let mine = call(sid, "get_todos", json!({}));
+        assert!(mine["domain"] == "lab" && mine.to_string().contains("lab 事项") && !mine.to_string().contains("studio 事项"), "{mine}");
+        assert_eq!(call(sid, "get_todos", json!({"domain": "实验室"}))["domain"], "lab");
+        assert!(s(&call(sid, "get_todos", json!({"domain": "nope"}))["error"]).contains("nope"));
+        assert!(!refused(&call(sid, "zeno_read_session", json!({"todo_id": id("lab")}))));
+    }
     for (name, args) in [
         ("get_todos", json!({})), ("search_messages", json!({"keyword": "x"})), ("get_message_context", json!({"id": "x"})),
         ("search_history", json!({"query": "x"})), ("search_notes", json!({"query": "x"})), ("read_note", json!({"path": "a.md"})),
@@ -495,58 +508,20 @@ fn fast_brain_tools_are_fenced_in_a_topic_on_a_strict_workspace() {
         for dom in ["studio", "all"] {
             let mut a = args.clone();
             a["domain"] = json!(dom);
-            let v = call("lab", "s_fence01", name, a);
-            assert!(fenced(&v), "{name} {dom}: {v}");
+            assert!(refused(&call(outside, name, a.clone())), "{name} {dom}");
+            assert!(!refused(&call(own, name, a)), "{name} {dom}");
         }
     }
-    assert!(s(&call("lab", "", "get_todos", json!({"domain": "all"}))["error"]).contains("domain=all"));
-    // Memory keeps the evolution policy: another workspace's scope is refused, global still reaches review.
-    assert!(s(&call("lab", "s_fence01", "propose_memory", json!({"scope": "studio", "kind": "pref", "content": "先给结论"}))["error"]).contains("严禁串域"));
-    assert!(!s(&call("lab", "s_fence01", "propose_memory", json!({"scope": "global", "kind": "pref", "content": "先给结论"}))["error"]).contains("另开一个新话题"));
-    // What sessions wrote stays in the workspace too.
-    let id = |d: &str| store.list(d, false).unwrap()[0].id.clone();
-    let mine = call("lab", "s_fence01", "zeno_work_overview", json!({}));
-    assert!(mine["scope"] == "lab" && mine["total"] == 1 && mine.to_string().contains("lab 事项") && !mine.to_string().contains("studio 事项"), "{mine}");
-    assert!(fenced(&call("lab", "s_fence01", "zeno_read_session", json!({"todo_id": id("studio")}))));
-    assert!(!fenced(&call("lab", "s_fence01", "zeno_read_session", json!({"todo_id": id("lab")}))));
-    // Setup tools keep their own focus lock (any focused topic): no other workspace's sources.
-    assert_eq!(call("lab", "s_fence01", "get_setup", json!({}))["focused_domain"], "lab");
-    for name in ["configure_source", "test_source"] {
-        let v = call("lab", "s_fence01", name, json!({"domain": "studio", "kind": "github", "config": {}}));
-        assert!(v["ok"] == false && s(&v["error"]).contains("已锁定在域 `lab`"), "{name}: {v}");
-    }
-
-    // Normal `pool` focus and the overview are unchanged.
-    let studio = call("pool", "", "get_todos", json!({"domain": "studio"}));
-    assert!(studio["ok"] == true && studio["domain"] == "studio", "{studio}");
-    assert!(call("pool", "", "get_todos", json!({"domain": "all"}))["todos"]["lab"].is_array());
-    assert!(!fenced(&call("pool", "", "zeno_read_session", json!({"todo_id": id("studio")}))));
-    let all = call("all", "", "get_todos", json!({}));
-    assert!(all["todos"]["lab"].is_array() && all["todos"]["studio"].is_array(), "{all}");
-    assert_eq!(call("all", "", "get_todos", json!({"domain": "studio"}))["domain"], "studio");
-
-    // An overview topic auto-bound to `lab` (runner meta written by `zeno_prepare_worktree`) is fenced from then on.
-    let lab_dir = r.join("repos/lab-engine");
-    fs::create_dir_all(&lab_dir).unwrap();
-    crate::testkit::write_repos(r, serde_json::json!([{"workspace": "lab", "name": "lab-engine", "path": lab_dir.to_string_lossy()}]));
-    let mut api = crate::api::Api::new(r);
-    api.mcp_actor = crate::mcp::McpActor { actor: "chat".into(), session: "s_fence02".into(), ..Default::default() };
-    api.mcp_binding = crate::mcp::binding::McpBinding::default().with_session(Some("chat-s_fence02"), None);
-    let bound = crate::mcp::tools::call(&mut api, "zeno_prepare_worktree", &json!({"repo": "lab-engine"})).unwrap();
-    assert_eq!(bound["bound_workspace"], "lab", "{bound}");
-    assert_eq!(bound_workspace(r, "s_fence02").as_deref(), Some("lab"));
-    assert!(fenced(&call("all", "s_fence02", "get_todos", json!({"domain": "studio"}))));
-    assert_eq!(call("all", "s_fence02", "get_todos", json!({}))["domain"], "lab");
-    assert!(fenced(&call("all", "s_fence02", "zeno_read_session", json!({"todo_id": id("studio")}))));
-    assert_eq!(call("all", "s_fence02", "zeno_work_overview", json!({}))["scope"], "lab");
-    assert_eq!(call("all", "s_other01", "zeno_work_overview", json!({}))["total"], 3, "other sessions unaffected");
-    // Ownership that cannot be determined (unreadable sources.json) refuses instead of proceeding unbound.
-    fs::write(r.join("config/sources.json"), "{ not json").unwrap();
-    api.mcp_actor.session = "s_fence03".into();
-    api.mcp_binding = crate::mcp::binding::McpBinding::default().with_session(Some("chat-s_fence03"), None);
-    let refused = crate::mcp::tools::call(&mut api, "zeno_prepare_worktree", &json!({"repo": "lab-engine"})).unwrap();
-    assert!(refused["ok"] == false && s(&refused["error"]).contains("无法读取数据源配置"), "{refused}");
-    assert_eq!(bound_workspace(r, "s_fence03"), None);
+    assert!(call(own, "get_todos", json!({"domain": "studio"})).to_string().contains("studio 事项"));
+    assert!(call(own, "get_todos", json!({"domain": "all"}))["todos"]["pool"].is_array());
+    // Memory proposals, the overview and what sessions wrote.
+    let propose = |sid: &str| call(sid, "propose_memory", json!({"scope": "studio", "kind": "pref", "content": "先给结论"}));
+    assert!(refused(&propose(outside)) && !refused(&propose(own)));
+    let mine = call(outside, "zeno_work_overview", json!({}));
+    assert!(mine["total"] == 1 && !mine.to_string().contains("studio 事项"), "{mine}");
+    assert_eq!(call(own, "zeno_work_overview", json!({}))["total"], 3);
+    let read = |sid: &str| call(sid, "zeno_read_session", json!({"todo_id": id("studio")}));
+    assert!(refused(&read(outside)) && !refused(&read(own)));
 }
 
 #[test]
@@ -701,11 +676,7 @@ fn claude_turn_with_images_streams_native_blocks_and_grants_only_its_staged_copy
     let (code, err) = ask_sync(r, &json!({"domain": "personal", "message": "", "attachments": [{"name": "x.svg", "data_base64": chat_attachments::encode_base64(b"<svg/>")}]})).unwrap();
     assert!(code == 400 && err["code"] == "invalid_attachment");
     assert_eq!(ask_sync(r, &json!({"domain": "personal", "message": "", "attachments": []})).unwrap().0, 400);
-
-    // Another domain cannot attach images to this session.
-    let (code, _) = ask_sync(r, &json!({"domain": "work", "session_id": "s_img0001", "message": "x", "attachments": [{"name": "leak.png", "data_base64": chat_attachments::encode_base64(b"\x89PNG\r\n\x1a\nLEAK")}]})).unwrap();
-    assert_eq!(code, 400);
-    assert_eq!(fs::read_dir(r.join("state/chat_attachments/s_img0001")).unwrap().count(), 1, "same bytes, one file; nothing from the rejected turn");
+    assert_eq!(fs::read_dir(r.join("state/chat_attachments/s_img0001")).unwrap().count(), 1, "same bytes, one file");
 
     assert_eq!(delete_session(r, &json!({"id": "s_img0001"})).unwrap().0, 200);
     assert!(!r.join("state/chat_attachments/s_img0001").exists() && r.join("state/chat_attachments/s_other01").exists());
@@ -815,8 +786,6 @@ fn cli_turn_with_uploaded_documents_stages_them_and_redelivers_window_documents(
         let (code, err) = ask_sync(r, &json!({"domain": "personal", "session_id": "s_doc0001", "message": "x", "attachment_ids": ids})).unwrap();
         assert!(code == 400 && err["code"] == "invalid_attachment", "{ids}: {err}");
     }
-    // Another domain cannot use this session's uploads.
-    assert_eq!(ask_sync(r, &json!({"domain": "work", "session_id": "s_doc0001", "message": "x", "attachment_ids": [doc.meta.id]})).unwrap().0, 400);
     assert_eq!(read_session(r, "s_doc0001").unwrap().unwrap().messages.len(), 4);
 }
 
@@ -912,12 +881,12 @@ fn system_context_history_window_and_prompt_drafts() {
     write_wechat_rows(r, &rows);
 
     let mem = crate::memory::inject_chat(r, "work", "");
-    let ctx = build_system_context(r, "work", Some(&tid), &mem).unwrap();
+    let ctx = build_system_context(r, "work", Some(&tid), &mem, false).unwrap();
     let joined = ctx.joined();
     assert!(joined.chars().count() < 15_000 && ctx.stable.contains("svc-47") && ctx.stable.contains("home-app") && !ctx.stable.contains("me/home-app") && !joined.contains(fs::canonicalize(r).unwrap().to_string_lossy().as_ref()) && joined.contains("绑定的待办"));
     rows.push(json!({"id": "wx3:new", "domain": "work", "timestamp": now, "chat_name": "群", "sender": "B", "content": "新消息"}));
     write_wechat_rows(r, &rows);
-    let again = build_system_context(r, "work", Some(&tid), &crate::memory::inject_chat(r, "work", "发布")).unwrap();
+    let again = build_system_context(r, "work", Some(&tid), &crate::memory::inject_chat(r, "work", "发布"), false).unwrap();
     assert!(again.stable == ctx.stable && again.dynamic.contains("wx3:new"));
 
     let msgs: Vec<ChatRecord> = (0..30).map(|i| record(if i % 2 == 0 { "user" } else { "assistant" }, &format!("条目 {i} {}", "长".repeat(if i % 2 == 0 { 1 } else { 5000 })))).collect();
@@ -1764,12 +1733,13 @@ fn a_console_claim_wins_the_slot_over_the_dispatcher() {
     assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), Dispatch::Ran));
     assert!(!chat_queue::has_items(&r, "s_qrace1") && user_texts(&r, "s_qrace1") == vec!["排队"]);
     assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), Dispatch::Idle));
-    // A queued item that cannot start (its session got locked to another domain) goes back, queue paused.
+    // A queued item that cannot start (its attachment is gone) goes back, queue paused.
     write_test_session(&r, "s_qrace2", "personal");
-    let _hold = test_claim("s_qrace2");
-    assert_eq!(enqueue(&r, "s_qrace2", "x").0, 200);
-    drop(_hold);
-    write_test_session(&r, "s_qrace2", "work");
+    let hold = test_claim("s_qrace2");
+    let up = chat_attachments::upload(&r, "s_qrace2", "a.png", TEST_PNG).unwrap();
+    assert_eq!(chat_queue::enqueue_api(&r, &json!({"session_id": "s_qrace2", "text": "x", "domain": "personal", "attachment_ids": [up.meta.id]})).unwrap().0, 200);
+    drop(hold);
+    fs::remove_dir_all(chat_attachments::session_dir(&r, "s_qrace2")).unwrap();
     assert!(matches!(dispatch_next_queued(&r, "s_qrace2"), Dispatch::Ran));
     let q = queue_of(&r, "s_qrace2");
     assert!(q.paused && q.pause_reason.as_deref() == Some("error") && q.items.len() == 1, "{q:?}");
@@ -1879,10 +1849,10 @@ fn zh_prompt_snapshots() {
     use crate::prompts::{assert_zh_snapshot as snap, snapshot_root};
     let tmp = snapshot_root();
     let r = tmp.path();
-    let all = build_system_context(r, "all", None, &crate::memory::inject_chat(r, "all", "登录")).unwrap();
+    let all = build_system_context(r, "all", None, &crate::memory::inject_chat(r, "all", "登录"), false).unwrap();
     snap("chat_system_all", &all.joined(), Some(r));
     let tid = Todos::new(r).list("work", false).unwrap()[0].id.clone();
-    let work = build_system_context(r, "work", Some(&tid), &crate::memory::inject_chat(r, "work", "登录")).unwrap();
+    let work = build_system_context(r, "work", Some(&tid), &crate::memory::inject_chat(r, "work", "登录"), false).unwrap();
     snap("chat_system_work", &work.joined(), Some(r));
     let cfg = brain::BrainConfig::default();
     let perms = [
@@ -1930,16 +1900,16 @@ fn en_prompts() {
     let r = tmp.path();
     let tid = Todos::new(r).list("work", false).unwrap()[0].id.clone();
     for (dom, todo) in [("all", None), ("work", Some(tid.as_str()))] {
-        let ctx = build_system_context(r, dom, todo, &crate::memory::inject_chat(r, dom, "login")).unwrap();
+        let ctx = build_system_context(r, dom, todo, &crate::memory::inject_chat(r, dom, "login"), false).unwrap();
         en(dom, &ctx.joined());
     }
-    let work = build_system_context(r, "work", Some(&tid), &crate::memory::inject_chat(r, "work", "login")).unwrap().joined();
+    let work = build_system_context(r, "work", Some(&tid), &crate::memory::inject_chat(r, "work", "login"), false).unwrap().joined();
     assert!(work.contains("```zeno-choice") && work.contains("## Code repositories") && work.contains(" (due 2020-01-01") && work.contains(" · overdue) id:") && work.contains("`zeno_propose_memory`"), "{work}");
     let loc = Locale::En;
     for (i, cfg) in [brain::BrainConfig { chat_permission_mode: brain::ChatPermissionMode::FullAccess, ..Default::default() }, brain::BrainConfig { provider: "claude".into(), ..Default::default() }, brain::BrainConfig::default()].iter().enumerate() {
         en(&format!("perm{i}"), cli_permission_rules(loc, cfg, i == 1));
     }
-    for k in ["chat.dispatch.on", "chat.dispatch.off", "chat.dispatch.external"] { en(k, prompts::text(loc, k)); }
+    for k in ["chat.dispatch.on", "chat.dispatch.off", "chat.perm.external.full", "chat.perm.external.sandbox", "chat.perm.external.read_only"] { en(k, prompts::text(loc, k)); }
     let (sys, user) = compact_messages(loc, None, "- x");
     en("compact", &format!("{sys}\n{user}"));
     let turn = cli_turn_prompt(loc, "SYS", "", "PERM", "", "O");
@@ -2212,12 +2182,10 @@ fn phase4_ask_zeno_runs_codex_and_agy_sandbox_resumes_natively_and_prepares_work
     let agy_args = fs::read_to_string(&agy_log).unwrap();
     assert!(agy_args.contains("--resume agy-conv-88"), "{agy_args}");
 
-    // 4. `zeno_prepare_worktree` inside a focused Ask Zeno session enforces domain lock, creates an isolated branch, and links into `/api/worktrees`.
+    // 4. `zeno_prepare_worktree` inside a focused Ask Zeno session creates an isolated branch and links into `/api/worktrees`.
     let mut mcp_api = crate::api::Api::new(r);
     mcp_api.mcp_actor = crate::mcp::McpActor { actor: "chat".into(), session: "s_agy_sb1".into(), ..Default::default() };
     mcp_api.mcp_binding = crate::mcp::binding::McpBinding::default().with_session(Some("chat-s_agy_sb1"), None);
-    let cross = crate::mcp::tools::call(&mut mcp_api, "zeno_prepare_worktree", &json!({"domain": "personal", "repo": "personal-site"})).unwrap();
-    assert!(cross["ok"] == false && s(&cross["error"]).contains("严禁串域"), "{cross}");
     let wt = crate::mcp::tools::call(&mut mcp_api, "zeno_prepare_worktree", &json!({"domain": "work", "repo": "work-svc"})).unwrap();
     assert_eq!((&wt["ok"], &wt["mode"]), (&json!(true), &json!("worktree")), "{wt}");
     let wt_path = s(&wt["worktree_path"]);
@@ -2434,118 +2402,76 @@ esac
     fs::write(r.join("can-stop"), "").unwrap();
     assert_eq!(stop_turn("s_stop0001"), (true, String::new()));
 
-    let external = prompts::text(Locale::ZhCn, "chat.dispatch.external");
+    // The plugin's agent has no Zeno tools: the prompt names none, and says once what that means.
     let first = s(&util::read_json(&r.join("start.json"))["prompt"]);
-    let tail = first.split_once("## 本轮工具权限").unwrap().1;
-    assert!(tail.contains(external) && ["chat.dispatch.on", "chat.dispatch.off"].iter().all(|k| !first.contains(prompts::text(Locale::ZhCn, k))), "{tail}");
-    // Said again when the session goes on, after everything that names a tool.
+    assert!(!first.contains("zeno_") && first.contains("本对话没有连接 Zeno") && first.contains("```zeno-choice") && first.contains("## 回答格式"), "{first}");
+    assert!(first.contains(external_permission_rules(Locale::ZhCn, brain::ChatPermissionMode::Review)), "{first}");
+    // The session knows its rules: only the message follows.
     assert_eq!(stop_turn("s_stop0001"), (true, String::new()));
-    let next = s(&util::read_json(&r.join("send.json"))["message"]);
-    assert!(next.rfind("zeno_").is_some_and(|last| last < next.find(external).unwrap() + external.len()), "{next}");
+    assert_eq!(s(&util::read_json(&r.join("send.json"))["message"]), "go");
+}
+
+/// What a plugin's agent reads names no tool it lacks, in either language, and says where the repositories are.
+#[test]
+fn external_system_context_is_short_and_names_no_zeno_tool() {
+    let (zh, en) = (crate::prompts::snapshot_root(), crate::prompts::en_root());
+    for r in [zh.path(), en.path()] {
+        let tid = Todos::new(r).list("work", false).unwrap()[0].id.clone();
+        for (dom, todo) in [("all", None), ("work", Some(tid.as_str()))] {
+            let mem = crate::memory::inject_chat(r, dom, "login");
+            let [own, ext] = [false, true].map(|external| build_system_context(r, dom, todo, &mem, external).unwrap().joined());
+            assert!(!ext.contains("zeno_") && ext.contains("```zeno-choice") && ext.contains(crate::projects::REPOS_FILE), "{ext}");
+            assert!(own.contains("zeno_dispatch") && ext.chars().count() * 2 < own.chars().count(), "{} / {}", own.chars().count(), ext.chars().count());
+        }
+    }
 }
 
 #[test]
-fn overview_topic_auto_binds_to_first_strict_workspace_repo_and_refuses_a_second() {
+fn a_topic_works_in_repositories_of_several_workspaces_and_stays_where_it_belongs() {
     let root = root_with_domains(json!([
-        {"id": "work", "label": "Work", "isolation": "strict"}, {"id": "lab", "label": "Lab", "isolation": "strict"},
+        {"id": "work", "label": "Work"}, {"id": "lab", "label": "Lab"},
         {"id": "personal", "label": "Personal", "is_default": true}
     ]));
     let r = root.path();
-    // Non-git folders: `zeno_prepare_worktree` attaches them in direct mode (no git needed for the binding logic).
-    let (work_dir, lab_dir, blog_dir, loose_dir) = (r.join("repos/work-svc"), r.join("repos/lab-engine"), r.join("repos/blog"), r.join("repos/loose"));
-    for d in [&work_dir, &lab_dir, &blog_dir, &loose_dir] { fs::create_dir_all(d).unwrap(); }
+    // Non-git folders: `zeno_prepare_worktree` attaches them in direct mode.
+    let dir = |name: &str| { let p = r.join("repos").join(name); fs::create_dir_all(&p).unwrap(); p.to_string_lossy().into_owned() };
+    let loose = dir("loose");
     crate::testkit::write_repos(r, serde_json::json!([
-        {"workspace": "work", "name": "work-svc", "path": work_dir.to_string_lossy()},
-        {"workspace": "lab", "name": "lab-engine", "path": lab_dir.to_string_lossy()},
-        {"workspace": "personal", "name": "blog", "path": blog_dir.to_string_lossy()},
+        {"workspace": "work", "name": "work-svc", "path": dir("work-svc")}, {"workspace": "work", "name": "api", "path": dir("work-api")},
+        {"workspace": "lab", "name": "lab-engine", "path": dir("lab-engine")}, {"workspace": "lab", "name": "api", "path": dir("lab-api")},
+        {"workspace": "personal", "name": "blog", "path": dir("blog")},
     ]));
     write_stream_stub(r, "claude", &[stream_delta("开始。"), "SLEEP".into(), json!({"type": "result", "is_error": false, "result": "开始。完成。", "num_turns": 1}).to_string()], "");
     let prepare = |sid: &str, args: Value| {
         let mut api = crate::api::Api::new(r);
         api.mcp_actor = crate::mcp::McpActor { actor: "chat".into(), session: sid.into(), ..Default::default() };
         api.mcp_binding = crate::mcp::binding::McpBinding::default().with_session(Some(&format!("chat-{sid}")), None);
-        crate::mcp::tools::call(&mut api, "zeno_prepare_worktree", &args).unwrap()
+        let out = crate::mcp::tools::call(&mut api, "zeno_prepare_worktree", &args).unwrap();
+        (out["ok"] == true, s(&out["domain"]))
     };
-    let new_topic = |v: &Value| v["ok"] == false && s(&v["error"]).contains("严禁串域") && s(&v["error"]).contains("另开一个新话题");
+    let ok = |d: &str| (true, d.to_string());
 
-    // Turn 1 of a brand-new overview topic (not stored yet): the agent prepares the strict `work` repo mid-turn.
-    let mut mid = vec![];
-    let evs = {
-        let mut evs = vec![];
-        ask_stream(r, &json!({"domain": "all", "session_id": "s_bind01", "message": "看看 work-svc"}), |e, v| {
+    for (sid, ws, same_name) in [("s_topic01", "all", "work"), ("s_topic02", "lab", "lab")] {
+        // During the first turn, before the topic is stored.
+        let (mut mid, mut done) = (vec![], Value::Null);
+        ask_stream(r, &json!({"domain": ws, "session_id": sid, "message": "看看 work-svc"}), |e, v| {
             if e == "delta" && mid.is_empty() {
-                assert!(read_session(r, "s_bind01").unwrap().is_none(), "first turn: nothing persisted yet");
-                mid.push(prepare("s_bind01", json!({"repo": "work-svc"})));
-                // Same turn: later tool calls see the bound focus, and a second strict workspace is refused.
-                mid.push(json!(crate::evidence::chat_session_meta(r, "s_bind01").map(|m| m.domain)));
-                mid.push(prepare("s_bind01", json!({"repo": "lab-engine"})));
-                mid.push(prepare("s_bind01", json!({"domain": "personal", "repo": "blog"})));
+                assert!(read_session(r, sid).unwrap().is_none(), "first turn: nothing persisted yet");
+                for repo in ["work-svc", "lab-engine", "blog"] { mid.push(prepare(sid, json!({"repo": repo}))); }
             }
-            evs.push((e.to_string(), v));
+            if e == "done" { done = v; }
         });
-        evs
-    };
-    assert_eq!((&mid[0]["ok"], &mid[0]["domain"], &mid[0]["bound_workspace"]), (&json!(true), &json!("work"), &json!("work")), "{}", mid[0]);
-    assert_eq!(mid[1], json!("work"));
-    assert!(new_topic(&mid[2]), "{}", mid[2]);
-    assert!(mid[3]["ok"] == false && s(&mid[3]["error"]).contains("严禁串域"), "{}", mid[3]);
-    // The turn's final save keeps the binding (not overwritten back to `all`) and tells the client.
-    let done = &evs.iter().find(|(e, _)| e == "done").expect("done").1;
-    assert_eq!((&done["domain"], &done["bound_domain"], &done["bound_domain_label"]), (&json!("work"), &json!("work"), &json!("Work")), "{done}");
-    assert_eq!(read_session(r, "s_bind01").unwrap().unwrap().domain, "work");
-    assert_eq!(crate::runners::managed_cli::read_meta(r, "chat-s_bind01").unwrap().unwrap().domain.as_deref(), Some("work"));
-
-    // Turn 2 still sent as `all` (stale client): adopted as `work`, no error; a different concrete domain is refused.
-    let evs2 = collect_stream(r, json!({"domain": "all", "session_id": "s_bind01", "message": "继续"}));
-    let done2 = &evs2.iter().find(|(e, _)| e == "done").expect("turn 2 done").1;
-    assert_eq!((&done2["ok"], &done2["domain"]), (&json!(true), &json!("work")), "{evs2:?}");
-    assert!(done2.get("bound_domain").is_none());
-    let (bad, bad_res) = ask_sync(r, &json!({"domain": "personal", "session_id": "s_bind01", "message": "切走", "stream": false})).unwrap();
-    assert!(bad == 400 && s(&bad_res["error"]).contains("不能跨域"), "{bad_res}");
-    // Between turns: same workspace reuses, a second strict workspace is refused with the new-topic hint.
-    assert_eq!(prepare("s_bind01", json!({"repo": "work-svc"}))["ok"], true);
-    assert!(new_topic(&prepare("s_bind01", json!({"repo": "lab-engine"}))));
-
-    // A normal-pool repo (and an unregistered folder) never binds an overview topic.
-    let normal = prepare("s_bind02", json!({"repo": "blog"}));
-    assert_eq!((&normal["ok"], &normal["domain"]), (&json!(true), &json!("personal")), "{normal}");
-    assert!(normal.get("bound_workspace").is_none());
-    assert_eq!(prepare("s_bind02", json!({"repo": loose_dir.to_string_lossy()}))["ok"], false);
-    assert_eq!(bound_workspace(r, "s_bind02"), None);
-    let done3 = collect_stream(r, json!({"domain": "all", "session_id": "s_bind02", "message": "看看博客"}));
-    assert_eq!(done3.iter().find(|(e, _)| e == "done").unwrap().1["domain"], "all");
-    assert_eq!(read_session(r, "s_bind02").unwrap().unwrap().domain, "all");
-    // ...and can still bind later to its first strict repo.
-    assert_eq!(prepare("s_bind02", json!({"repo": "lab-engine"}))["bound_workspace"], "lab");
-
-    // Same-named repos in several domains resolve in the named / bound domain first, never the default's or the
-    // first strict domain's: `api` (work + lab), `svc` (personal + work).
-    let dup = |d: &str| { let p = r.join("dup").join(d); fs::create_dir_all(&p).unwrap(); p };
-    let (work_api, lab_api, pers_svc, work_svc2) = (dup("work-api"), dup("lab-api"), dup("personal-svc"), dup("work-svc2"));
-    crate::testkit::write_repos(r, serde_json::json!([
-        {"workspace": "work", "name": "work-svc", "path": work_dir.to_string_lossy()},
-        {"workspace": "work", "name": "api", "path": work_api.to_string_lossy()},
-        {"workspace": "work", "name": "svc", "path": work_svc2.to_string_lossy()},
-        {"workspace": "lab", "name": "lab-engine", "path": lab_dir.to_string_lossy()},
-        {"workspace": "lab", "name": "api", "path": lab_api.to_string_lossy()},
-        {"workspace": "personal", "name": "blog", "path": blog_dir.to_string_lossy()},
-        {"workspace": "personal", "name": "svc", "path": pers_svc.to_string_lossy()},
-    ]));
-    let lab_dup = prepare("s_bind02", json!({"domain": "lab", "repo": "api"}));
-    assert_eq!((&lab_dup["ok"], &lab_dup["domain"]), (&json!(true), &json!("lab")), "{lab_dup}");
-    assert_eq!(prepare("s_bind02", json!({"repo": "api"}))["domain"], "lab", "omitted domain: the topic's workspace first");
-    // Brand-new overview topic (no meta yet), explicit strict domain over a default-pool namesake: born bound.
-    let fresh = prepare("s_bind04", json!({"domain": "work", "repo": "svc"}));
-    assert_eq!((&fresh["ok"], &fresh["bound_workspace"], &fresh["repo_path"]), (&json!(true), &json!("work"), &json!(util::canonicalize(&work_svc2).unwrap().to_string_lossy())), "{fresh}");
-    assert_eq!(bound_workspace(r, "s_bind04").as_deref(), Some("work"));
-    // ...while the default-pool namesake stays unbound.
-    let pool = prepare("s_bind05", json!({"repo": "svc"}));
-    assert!(pool["ok"] == true && pool.get("bound_workspace").is_none() && bound_workspace(r, "s_bind05").is_none(), "{pool}");
-
-    // A topic focused on `lab` from the start cannot touch `work` (existing focus lock).
-    collect_stream(r, json!({"domain": "lab", "session_id": "s_bind03", "message": "lab 话题"}));
-    assert!(new_topic(&prepare("s_bind03", json!({"repo": "work-svc"}))));
-    assert!(prepare("s_bind03", json!({"domain": "work", "repo": "work-svc"}))["ok"] == false);
+        assert_eq!(mid, [ok("work"), ok("lab"), ok("personal")], "{ws}");
+        assert_eq!((&done["domain"], read_session(r, sid).unwrap().unwrap().domain), (&json!(ws), ws.to_string()), "working elsewhere moves nothing");
+        // The same name in two workspaces: the one named, else the topic's own, else the first that lists it.
+        assert_eq!(prepare(sid, json!({"domain": "work", "repo": "api"})), ok("work"));
+        assert_eq!(prepare(sid, json!({"domain": "lab", "repo": "api"})), ok("lab"));
+        assert_eq!(prepare(sid, json!({"repo": "api"})), ok(same_name), "{ws}");
+        assert!(!prepare(sid, json!({"repo": loose})).0, "only registered repositories");
+    }
+    // A chat started by an outside webhook stays in its workspace.
+    session_store::seed_chat(r, json!({"id": "hook-lab-1", "domain": "lab"}));
+    assert!(prepare("hook-lab-1", json!({"repo": "lab-engine"})).0 && !prepare("hook-lab-1", json!({"repo": "work-svc"})).0);
 }
 
 #[test]

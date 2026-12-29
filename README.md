@@ -6,7 +6,7 @@
 
 **A local-first personal agent — don't just track todos, get the work done right inside them.**
 
-Pull chat, mail, and Git signals onto your machine — one zero-config space by default, isolated workspaces only where you need a firewall — distill noise into todos with local rules, and work right inside any todo to inspect context, edit code in on-demand Git worktrees, run tests, preview files, and draft replies in your own tone — keeping every external action behind your explicit approval, from your desktop or a paired Android phone over your private network.
+Pull chat, mail, and Git signals onto your machine — one zero-config space by default, more workspaces when you want to keep track of what belongs where — distill noise into todos with local rules, and work right inside any todo to inspect context, edit code in on-demand Git worktrees, run tests, preview files, and draft replies in your own tone — keeping every external action behind your explicit approval, from your desktop or a paired Android phone over your private network.
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0 License" /></a>
@@ -45,7 +45,7 @@ Pull chat, mail, and Git signals onto your machine — one zero-config space by 
 
 ## Work Right Inside Every Todo
 
-In most todo apps, capturing a task is where the tool stops — you still jump back into chat threads for context, switch to a terminal or IDE to do the actual work, and write a reply by hand. In Zeno, **every todo is an isolated, live agent workbench**:
+In most todo apps, capturing a task is where the tool stops — you still jump back into chat threads for context, switch to a terminal or IDE to do the actual work, and write a reply by hand. In Zeno, **every todo is a live agent workbench**:
 
 1. **Agent-state queue, full context &amp; visual attachments** — Todos group by what needs you now (**Your turn**, **Zeno is working**, **To-dos**) with live running and completion animations. The surrounding conversation window and source attachments (Feishu, WeCom, WeChat, Mail) stay linked to the todo as image thumbnails and typed file cards, with inline preview for images, PDFs, Office docs, spreadsheets, Markdown, and code.
 2. **Mode-less investigation &amp; coding** — Type directly in the todo's composer (with the unified model picker and engraved aperture-lens dial for reasoning effort): agents read your registered repos (or any local folder you pick) with zero initial Git overhead, and when code changes are needed, check out an isolated Git worktree branch on demand (`zeno_prepare_worktree`) in the same turn to edit files and run tests — without touching your main checkout or breaking native `--resume`.
@@ -60,7 +60,7 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
   <tr>
     <td width="50%" valign="top">
       <h3>🗂️ Local-First &amp; Lightweight Workspaces</h3>
-      <p>Plain files on your machine (<code>todos/*.md</code>, <code>inbox/</code>, <code>memory/</code>). Start with one zero-config default space; add <strong>isolated workspaces</strong> only where needed — they are fenced from each other and from the default space (repos, inbox, todos, memory, notes) while normal spaces share, and local MCP refuses cross-workspace calls from runs and topics bound to one. Fold a workspace back into the default space anytime (merge wizard or <code>zeno-domains merge</code>).</p>
+      <p>Plain files on your machine (<code>todos/*.md</code>, <code>inbox/</code>, <code>memory/</code>). Start with one zero-config default space; add <strong>workspaces</strong> when you want them, so every todo, message, repo, and memory shows what it belongs to. Agents look in the owning workspace first and can use the others when the task needs it. Fold a workspace back into the default space anytime (merge wizard or <code>zeno-domains merge</code>).</p>
     </td>
     <td width="50%" valign="top">
       <h3>✅ Human-in-the-Loop, Sandbox &amp; Release Lock</h3>
@@ -91,7 +91,7 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
   <tr>
     <td width="50%" valign="top">
       <h3>📓 Personal Memory, Learned Habits &amp; Obsidian Vaults</h3>
-      <p>Meaning-grouped memory (decisions, agreements, promises, facts) plus <a href="docs/design/owner-habits.md">self-correcting owner habits</a> learned from how you steer to-do sessions — backed by your own quotes with one-click undo. Normal spaces may share one local Obsidian vault while isolated workspaces keep their own folder (<code>config/notes.json</code>), with incremental full-text search, MCP note tools, one-click export, approval-gated edits, and an optional read-only memory mirror.</p>
+      <p>Meaning-grouped memory (decisions, agreements, promises, facts) plus <a href="docs/design/owner-habits.md">self-correcting owner habits</a> learned from how you steer to-do sessions — backed by your own quotes with one-click undo. Workspaces can share one local Obsidian vault or use their own (<code>config/notes.json</code>), with incremental full-text search, MCP note tools, one-click export, approval-gated edits, and an optional read-only memory mirror.</p>
     </td>
     <td width="50%" valign="top">
       <h3>📱 Opt-In Remote Access &amp; Android Companion App</h3>
@@ -137,7 +137,7 @@ Grab the latest build from **[GitHub Releases](../../releases)** — no source c
   .\bin\zeno-server.exe --demo
   ```
 
-On first launch, confirm your [separate data folder](docs/configuration.md) (default `~/ZenoData`), then pick a detected local AI CLI (such as Claude Code or `agy`) or configure **Fast Brain** inline (presets for DeepSeek, OpenRouter, OpenAI, Anthropic, Gemini, and local Ollama — API keys go straight to the system credential store; see [docs/ai-engines.md](docs/ai-engines.md)). No workspace setup is needed: everything starts in one default space. Zeno then opens **Ask Zeno** so you can connect sources, add WeChat routing rules, and create isolated workspaces through conversation (rendering inline credential / OAuth / QR setup cards so raw secrets never enter chat context), or configure everything manually anytime in **Settings → Sources** (sources and isolated workspaces) and **Settings → AI engine**. `lark-cli` / `wecom-cli` are only needed if you enable Feishu or WeCom.
+On first launch, confirm your [separate data folder](docs/configuration.md) (default `~/ZenoData`), then pick a detected local AI CLI (such as Claude Code or `agy`) or configure **Fast Brain** inline (presets for DeepSeek, OpenRouter, OpenAI, Anthropic, Gemini, and local Ollama — API keys go straight to the system credential store; see [docs/ai-engines.md](docs/ai-engines.md)). No workspace setup is needed: everything starts in one default space. Zeno then opens **Ask Zeno** so you can connect sources, add WeChat routing rules, and create workspaces through conversation (rendering inline credential / OAuth / QR setup cards so raw secrets never enter chat context), or configure everything manually anytime in **Settings → Sources** (sources and workspaces) and **Settings → AI engine**. `lark-cli` / `wecom-cli` are only needed if you enable Feishu or WeCom.
 
 ### 2. Build from Source
 
@@ -214,7 +214,7 @@ flowchart LR
 
     subgraph Local["Your Machine (Local-First)"]
         C["zeno-sync & Event Router<br/>(Local Prescreen · 2–5 min Triage)"]
-        D[("Isolated Data Root<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
+        D[("Separate Data Root<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
         V[("Local Obsidian Vaults<br/>(shared or per-workspace · optional)")]
         M["Local MCP Server<br/>(zeno-mcp · workspace guard)"]
         UI["React Console (:3721)<br/>Todo Workbench · Ask Zeno · Desktop App"]
@@ -255,7 +255,7 @@ flowchart LR
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/console-settings-en.png" alt="Settings" width="100%" />
-      <p align="center"><strong>Settings</strong> — General preferences (themes, quiet hours, proxy, shortcuts, export), source connections, WeChat chat picker &amp; AI auto-classify, isolated workspaces, remote access, and Obsidian vaults.</p>
+      <p align="center"><strong>Settings</strong> — General preferences (themes, quiet hours, proxy, shortcuts, export), source connections, WeChat chat picker &amp; AI auto-classify, workspaces, remote access, and Obsidian vaults.</p>
     </td>
   </tr>
 </table>

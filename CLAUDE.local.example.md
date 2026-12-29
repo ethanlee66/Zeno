@@ -13,7 +13,7 @@
 ## Domain instances (see `CLAUDE.md` §1.1; one line per domain, as many as you need)
 - **`<work domain name>` (domain id `<work-id>`)**: `inbox/<work-inbox>/` (including `wechat_today.json`), `todos/<work-id>.md`, `<local code directory>/*`, `lark-cli --profile <profile>`, `<code host URL>`; WeChat bucket `<bucket name>`.
 - **`<side domain name>` (domain id `<side-id>`, alias `<old spelling>`)**: `inbox/<side-inbox>/` (including `wechat_today.json`), `todos/<side-id>.md`, `<local code directory>/*`, `<code host org>/*`; WeChat bucket `<bucket name>`.
-- **Never cross domains**: between `<all isolation=strict domain names>`, never sync or quote one domain's internal chats, code or requirements into another domain's channels, repositories or documents.
+- **Writing to others**: keep `<customer / company names>` out of messages, repositories and documents of people they have nothing to do with.
 - **`<personal domain name>` (domain id `<personal-id>`, default domain)**: `todos/<personal-id>.md`; default WeChat bucket.
 
 ## Credentials (see `CLAUDE.md` §1.3 — locations only)

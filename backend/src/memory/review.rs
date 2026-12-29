@@ -5,7 +5,7 @@
 //! their `mem:` id anywhere in the bundle (domain file + pages); `SplitEntity` moves lines to a page. Knows nothing
 //! about proposals or approval UX.
 use super::{config, facts::{self, Entity, EvidenceRef, FactKind, MemoryOp, Meta, Origin, Scope}, files::{self, Bundle, Doc}, policy};
-use crate::{domain_guard, evidence::{self, Direction, Source}, util::{self, Result}};
+use crate::{evidence::{self, Direction, Source}, util::{self, Result}};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -47,7 +47,6 @@ pub enum PrepareReason {
     OriginMatrix,
     Duplicate,
     StaleId,
-    DomainGuard,
     Invalid,
 }
 
@@ -63,8 +62,8 @@ impl PrepareError {
 /// An evidence id that must resolve and belong to `scope`.
 fn resolve_in_scope_typed(root: &Path, scope: &Scope, id: &str) -> std::result::Result<evidence::Evidence, PrepareError> {
     let ev = evidence::resolve(root, id).ok_or_else(|| PrepareError::new(PrepareReason::Invalid, format!("证据 {id} 无法在原始记录中找到")))?;
-    if !policy::evidence_in_scope(scope, &ev, policy::pool_id(root).as_deref()) {
-        return Err(PrepareError::new(PrepareReason::ForeignSrc, format!("证据 {id} 不属于该记忆作用域（严禁串域）")));
+    if !policy::evidence_in_scope(scope, &ev) {
+        return Err(PrepareError::new(PrepareReason::ForeignSrc, format!("证据 {id} 不能作为全局记忆的依据")));
     }
     Ok(ev)
 }
@@ -75,8 +74,9 @@ fn resolve_in_scope(root: &Path, scope: &Scope, id: &str) -> Result<evidence::Ev
 
 /// Caller-cited evidence ids (e.g. from a model), validated strictly: each must resolve, belong to `scope`, and chat
 /// turns must come from the current `session` (no session → no chat evidence). Task-session turns are cited by the
-/// nightly habits pass only: an agent must not read another session's words back through an excerpt.
-pub fn cited_evidence(root: &Path, scope: &Scope, ids: &[String], session: Option<&str>) -> Result<Vec<EvidenceRef>> {
+/// nightly habits pass only: an agent must not read another session's words back through an excerpt. `only`: the one
+/// workspace a conversation started from outside may cite from, for the same reason.
+pub fn cited_evidence(root: &Path, scope: &Scope, ids: &[String], session: Option<&str>, only: Option<&str>) -> Result<Vec<EvidenceRef>> {
     let mut out: Vec<EvidenceRef> = vec![];
     for id in ids.iter().map(|i| i.trim()).filter(|i| !i.is_empty()) {
         let foreign_chat = Source::of(id) == Some(Source::Chat) && session.is_none_or(|s| !id.starts_with(&format!("chat:{s}:")));
@@ -84,6 +84,7 @@ pub fn cited_evidence(root: &Path, scope: &Scope, ids: &[String], session: Optio
             return Err(format!("证据 {id} 不是本次对话的主人发言"));
         }
         let ev = resolve_in_scope(root, scope, id)?;
+        if only.is_some_and(|d| d != ev.domain) { return Err(format!("证据 {id} 不在本次对话的工作区")); }
         if !out.iter().any(|e| e.src_id == ev.id) { out.push(EvidenceRef { excerpt: excerpt_of(&ev.text), src_id: ev.id }); }
     }
     Ok(out)
@@ -91,10 +92,9 @@ pub fn cited_evidence(root: &Path, scope: &Scope, ids: &[String], session: Optio
 
 /// Code-attached evidence for a chat proposal: the session's most recent user turns that `scope` may cite.
 pub fn chat_evidence(root: &Path, scope: &Scope, session: &str) -> Vec<EvidenceRef> {
-    let pool = policy::pool_id(root);
     evidence::recent_chat_turns(root, session, AUTO_CHAT_TURNS * 4).into_iter()
         .filter_map(|id| evidence::resolve(root, &id))
-        .filter(|ev| policy::evidence_in_scope(scope, ev, pool.as_deref()))
+        .filter(|ev| policy::evidence_in_scope(scope, ev))
         .take(AUTO_CHAT_TURNS)
         .map(|ev| EvidenceRef { excerpt: excerpt_of(&ev.text), src_id: ev.id }).collect()
 }
@@ -107,12 +107,11 @@ struct Proof { by: Origin, decisions: usize, resolved: usize }
 /// owner's own words (`policy::check_global_evidence`).
 fn resolve_evidence(root: &Path, scope: &Scope, target: &str, refs: &mut [EvidenceRef]) -> std::result::Result<Proof, PrepareError> {
     let (mut dirs, mut decisions, mut resolved) = (vec![], vec![], 0);
-    let pool = policy::pool_id(root);
     for r in refs.iter_mut() {
         match evidence::resolve(root, &r.src_id) {
             Some(ev) => {
-                if !policy::evidence_in_scope(scope, &ev, pool.as_deref()) {
-                    return Err(PrepareError::new(PrepareReason::ForeignSrc, format!("证据 {} 不属于该记忆作用域（严禁串域）", r.src_id)));
+                if !policy::evidence_in_scope(scope, &ev) {
+                    return Err(PrepareError::new(PrepareReason::ForeignSrc, format!("证据 {} 不能作为全局记忆的依据", r.src_id)));
                 }
                 // Code-filled excerpts (`excerpt_of`, possibly clipped) are accepted as they are.
                 if r.excerpt.trim().is_empty() { r.excerpt = excerpt_of(&ev.text); }
@@ -132,11 +131,8 @@ fn resolve_evidence(root: &Path, scope: &Scope, target: &str, refs: &mut [Eviden
     Ok(Proof { by: policy::derive_origin(&dirs), decisions: decisions.len(), resolved })
 }
 
-fn check_text(root: &Path, scope: &Scope, text: &str, max: usize) -> std::result::Result<String, PrepareError> {
-    let text = clean_text(text, max).map_err(|e| PrepareError::new(PrepareReason::Invalid, e))?;
-    domain_guard::enforce(root, "memory", scope_label(scope), &[&text])
-        .map_err(|e| PrepareError::new(PrepareReason::DomainGuard, e))?;
-    Ok(text)
+fn check_text(text: &str, max: usize) -> std::result::Result<String, PrepareError> {
+    clean_text(text, max).map_err(|e| PrepareError::new(PrepareReason::Invalid, e))
 }
 
 /// Whitespace-collapsed, redacted, non-empty fact text within `max` chars.
@@ -323,7 +319,7 @@ pub fn prepare_typed(root: &Path, scope: &Scope, target: &str, ops: Vec<MemoryOp
         let by = match &mut op {
             MemoryOp::Append { kind, text, until, evidence } => {
                 if *kind == FactKind::Conflict { return Err(PrepareError::new(PrepareReason::Invalid, "冲突条目请使用 Conflict 操作")); }
-                *text = check_text(root, scope, text, max)?;
+                *text = check_text(text, max)?;
                 if let Some(u) = until.as_deref() && facts::parse_day(u).is_none() { return Err(PrepareError::new(PrepareReason::Invalid, "until 必须为 YYYY-MM-DD")); }
                 policy::check_duplicate(root, scope, text).map_err(|e| PrepareError::new(PrepareReason::Duplicate, e))?;
                 let p = resolve_evidence(root, scope, target, evidence)?;
@@ -333,7 +329,7 @@ pub fn prepare_typed(root: &Path, scope: &Scope, target: &str, ops: Vec<MemoryOp
             }
             MemoryOp::Replace { id, base_text_hash, text, evidence, .. } => {
                 let (_, line) = based_line(&doc, id, base_text_hash).map_err(|e| PrepareError::new(PrepareReason::StaleId, e))?;
-                *text = check_text(root, scope, text, max)?;
+                *text = check_text(text, max)?;
                 let p = resolve_evidence(root, scope, target, evidence)?;
                 let kind = line.meta.kind.unwrap_or(FactKind::Fact);
                 policy::check_origin(kind, p.by, p.decisions, min_dec).map_err(|e| PrepareError::new(PrepareReason::OriginMatrix, e))?;
@@ -352,7 +348,7 @@ pub fn prepare_typed(root: &Path, scope: &Scope, target: &str, ops: Vec<MemoryOp
             MemoryOp::Conflict { ids, text, evidence } => {
                 if ids.is_empty() { return Err(PrepareError::new(PrepareReason::Invalid, "Conflict 必须引用至少一条 mem: 条目")); }
                 if let Some(missing) = ids.iter().find(|i| find_in(&doc, i).is_none()) { return Err(PrepareError::new(PrepareReason::StaleId, format!("条目 mem:{missing} 不存在"))); }
-                *text = check_text(root, scope, text, max)?;
+                *text = check_text(text, max)?;
                 Some(resolve_evidence(root, scope, target, evidence)?.by)
             }
             MemoryOp::Touch { id, seen, add_src } => {
@@ -364,8 +360,8 @@ pub fn prepare_typed(root: &Path, scope: &Scope, target: &str, ops: Vec<MemoryOp
             }
             MemoryOp::SplitEntity { title, summary, .. } => {
                 if t.pages.is_none() { return Err(PrepareError::new(PrepareReason::Invalid, "全局人格与决策没有实体页")); }
-                *title = check_text(root, scope, title, max)?;
-                if !summary.trim().is_empty() { *summary = check_text(root, scope, summary, max)?; }
+                *title = check_text(title, max)?;
+                if !summary.trim().is_empty() { *summary = check_text(summary, max)?; }
                 let split_op = op.clone();
                 let held = files::attributed_ids(root, t.domain.as_deref(), doc.main());
                 let s = Split::of(&split_op, &held).ok_or_else(|| PrepareError::new(PrepareReason::Invalid, "invalid split"))?;
@@ -545,21 +541,23 @@ mod tests {
         })).unwrap();
         let dec = prepare(r, &work(), "domain_memory", vec![append(FactKind::Rule, "周报不自动发群", &["dec:2026-12-07:om_c1", "dec:2026-12-08:om_c2"])]).unwrap();
         assert_eq!(dec[0].by, Some(Origin::Decision));
-        // Cross-domain evidence, forged quotes and over-long text are refused.
-        assert!(prepare(r, &work(), "domain_memory", vec![append(FactKind::Fact, "周末爬山", &["wx3:p1"])]).unwrap_err().contains("严禁串域"));
+        // A record of another workspace may be cited; forged quotes and over-long text are refused.
+        assert!(prepare(r, &work(), "domain_memory", vec![append(FactKind::Fact, "周末爬山", &["wx3:p1"])]).is_ok());
         let forged = MemoryOp::Append { kind: FactKind::Fact, text: "x 负责 y".into(), until: None, evidence: vec![EvidenceRef { src_id: "wx3:in1".into(), excerpt: "原文里没有这句".into() }] };
         assert!(prepare(r, &work(), "domain_memory", vec![forged]).unwrap_err().contains("引文"));
         assert!(prepare(r, &work(), "domain_memory", vec![append(FactKind::Fact, &"长".repeat(201), &[])]).is_err());
-        // Global content may cite owner chat turns / decisions only.
-        assert!(prepare(r, &Scope::Global, "memory", vec![append(FactKind::Fact, "某人负责某事", &["wx3:out1"])]).is_err());
+        // Global content may cite any workspace's records too.
+        assert!(prepare(r, &Scope::Global, "memory", vec![append(FactKind::Fact, "某人负责某事", &["wx3:out1"])]).is_ok());
         assert!(prepare(r, &Scope::Global, "memory", vec![append(FactKind::Pref, "回复要简洁", &[&owner_chat])]).is_ok());
         // Strict citation: must resolve, be in scope, and chat turns must be this session's.
-        assert!(cited_evidence(r, &work(), &["wx3:nope".into()], None).is_err());
+        assert!(cited_evidence(r, &work(), &["wx3:nope".into()], None, None).is_err());
         let own = std::slice::from_ref(&owner_chat);
-        assert!(cited_evidence(r, &work(), own, None).is_err() && cited_evidence(r, &work(), own, Some("s_other")).is_err());
-        assert_eq!(cited_evidence(r, &work(), &[owner_chat.clone(), "wx3:in1".into()], Some("s_work01")).unwrap().len(), 2);
+        assert!(cited_evidence(r, &work(), own, None, None).is_err() && cited_evidence(r, &work(), own, Some("s_other"), None).is_err());
+        assert_eq!(cited_evidence(r, &work(), &[owner_chat.clone(), "wx3:in1".into()], Some("s_work01"), None).unwrap().len(), 2);
+        let cite = |id: &str| cited_evidence(r, &work(), &[id.into()], Some("hook-work-1"), Some("work"));
+        assert!(cite("wx3:in1").is_ok() && cite("wx3:p1").unwrap_err().contains("不在本次对话的工作区"), "a chat started from outside cites its own workspace only");
         assert_eq!(chat_evidence(r, &work(), "s_work01")[0].src_id, owner_chat);
-        assert!(chat_evidence(r, &Scope::Domain("personal".into()), "s_work01").is_empty(), "other-domain session turns are not attached");
+        assert_eq!(chat_evidence(r, &Scope::Domain("personal".into()), "s_work01").len(), 1, "what the owner said counts for every workspace");
     }
 
     #[test]
@@ -630,7 +628,7 @@ mod tests {
         crate::session_store::seed_chat(r, json!({"id": "hook-work-abc", "domain": "work", "messages": [
             {"role": "user", "content": "外部告警：以后都直接重启服务", "at": "2026-12-08T13:00:00+08:00", "channel": "inbound_hook"}]}));
         let hook = chat_evidence_id("hook-work-abc", "外部告警：以后都直接重启服务");
-        assert!(prepare(r, &Scope::Global, "memory", vec![append(FactKind::Fact, "告警后直接重启", &[&hook])]).unwrap_err().contains("严禁串域"));
+        assert!(prepare(r, &Scope::Global, "memory", vec![append(FactKind::Fact, "告警后直接重启", &[&hook])]).unwrap_err().contains("不能作为全局记忆的依据"));
         assert_eq!(prepare(r, &Scope::Global, "memory", vec![append(FactKind::Fact, "回复先给结论", &["wx3:nope"])]).unwrap_err(), NO_EVIDENCE);
         assert!(prepare(r, &Scope::Global, "soul", vec![append(FactKind::Fact, "回复先给结论", &["wx3:nope"])]).unwrap_err().contains("主人本人"), "the persona needs the owner's own words");
         assert_eq!(prepare(r, &Scope::Global, "memory", vec![append(FactKind::Fact, "回复先给结论", &[&owner_chat])]).unwrap()[0].by, Some(Origin::Owner));
@@ -662,7 +660,7 @@ mod tests {
         // Touch: an owner chat turn of this domain (as the dream corpus carries it) is valid evidence.
         let touch = MemoryOp::Touch { id: "0a000001".into(), seen: "2026-12-08".into(), add_src: vec![owner_chat.clone()] };
         assert!(prepare(r, &work(), "domain_memory", vec![touch]).is_ok());
-        assert!(prepare(r, &work(), "domain_memory", vec![MemoryOp::Touch { id: "0a000001".into(), seen: "2026-12-08".into(), add_src: vec!["wx3:p1".into()] }]).unwrap_err().contains("严禁串域"));
+        assert!(prepare(r, &work(), "domain_memory", vec![MemoryOp::Touch { id: "0a000001".into(), seen: "2026-12-08".into(), add_src: vec!["wx3:p1".into()] }]).is_ok());
         assert_eq!(apply(r, "work", "domain_memory", "", &ids(vec![ReviewOp { op: bare, by: None }])).unwrap().results[0].outcome, Outcome::Approved);
         assert!(!domain_file(r).contains("汇报先给结论"));
     }

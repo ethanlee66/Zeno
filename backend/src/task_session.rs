@@ -266,13 +266,8 @@ pub fn chat_refs(root: &Path, session: &str, wanted: &[String]) -> Result<Vec<In
     Ok(out)
 }
 
-fn resolve_chat(root: &Path, domain: &str, session: &str, id: &str) -> Result<(InputRef, PathBuf)> {
-    const NO_WORKSPACE: &str = "附件所在的话题不属于单一工作区，不能直接带入；请在子话题或待办的会话里上传";
-    if !crate::chat::valid_session_id(session) { return Err("附件所属会话无效".into()); }
-    if session == crate::chat::MAIN_SESSION_ID { return Err(NO_WORKSPACE.into()); }
-    let sess = crate::chat::read_session(root, session)?.ok_or("附件所属会话不存在")?;
-    if sess.domain == "all" { return Err(NO_WORKSPACE.into()); }
-    if sess.domain != domain { return Err("附件来自其他域的会话，已拦截串域".into()); }
+fn resolve_chat(root: &Path, session: &str, id: &str) -> Result<(InputRef, PathBuf)> {
+    if !crate::chat::session_exists(root, session) { return Err("附件所属会话不存在".into()); }
     let att = chat_attachments::lookup(root, session, id).ok_or("附件不存在或已过期，请重新上传")?;
     if att.meta.size > INPUT_FILE_MAX_BYTES { return Err(format!("附件「{}」超过 20 MB 上限", att.meta.name)); }
     Ok((InputRef { kind: INPUT_CHAT.into(), session: session.into(), id: id.into(), name: att.meta.name, size: att.meta.size, ..Default::default() }, att.path))
@@ -301,7 +296,7 @@ fn resolve_source(root: &Path, domain: &str, r: &InputRef) -> Result<(InputRef, 
         return Err("脱敏模式下不带入来源消息附件，请移除后再批准".into());
     }
     let (meta, path) = crate::attachments::lookup(root, domain, &r.source_id, &r.attachment_id)
-        .ok_or("来源附件不存在、已过期或属于其他域")?;
+        .ok_or("来源附件不存在、已过期或属于其他工作区")?;
     if meta.size > INPUT_FILE_MAX_BYTES { return Err(format!("附件「{}」超过 20 MB 上限", meta.original_name)); }
     let third_party = meta.source_kind != crate::attachments::KIND_UPLOAD;
     Ok((InputRef {
@@ -312,14 +307,14 @@ fn resolve_source(root: &Path, domain: &str, r: &InputRef) -> Result<(InputRef, 
 
 fn source_of(root: &Path, domain: &str, r: &InputRef) -> Result<(InputRef, PathBuf)> {
     match r.kind.as_str() {
-        INPUT_CHAT => resolve_chat(root, domain, &r.session, &r.id),
+        INPUT_CHAT => resolve_chat(root, &r.session, &r.id),
         INPUT_LOCAL => resolve_local(root, &r.path),
         INPUT_SOURCE => resolve_source(root, domain, r),
         other => Err(format!("输入材料类型无效：{other}")),
     }
 }
 
-/// Validates inputs for a card of `domain` (chat uploads must come from a session of the same domain) and fills
+/// Validates inputs for a card of `domain` and fills
 /// in names and sizes. Duplicates are dropped.
 pub fn resolve_inputs(root: &Path, domain: &str, refs: &[InputRef]) -> Result<Vec<InputRef>> {
     let mut out: Vec<InputRef> = vec![];
@@ -850,8 +845,8 @@ pub(crate) fn reply_target(root: &Path, domain: &str, source_ids: &[String]) -> 
 }
 
 /// Feeds a delivery's reply-draft section into the outbox as a *draft* (never sent), with the same gates as the
-/// coding loop's reply draft: `auto_draft_reply`, a linked todo, a locatable same-domain source message and the
-/// domain guard. The session's own text is saved at once (marked `unvoiced`) so the harvest never waits for a model;
+/// coding loop's reply draft: `auto_draft_reply`, a linked todo, a locatable source message.
+/// The session's own text is saved at once (marked `unvoiced`) so the harvest never waits for a model;
 /// rewriting it in the owner's voice follows in the background. Returns (draft id, error).
 pub fn draft_reply(root: &Path, domain: &str, todo_id: Option<&str>, source_ids: &[String], md: &str) -> (Option<String>, Option<String>) {
     let Some(text) = reply_section(md) else { return (None, None) };

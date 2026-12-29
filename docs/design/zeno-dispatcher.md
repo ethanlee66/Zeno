@@ -2,6 +2,8 @@
 
 > **English summary:** Makes Ask Zeno the owner's dispatcher. The owner talks to Zeno; Zeno hands each piece of work to a *child topic*: the to-do's own session when a to-do exists, a new topic when none does. Child topics are listed under the topic that dispatched them, can be opened and talked to directly, and report back to the source topic when Zeno's instruction finishes. Decisions are asked as multiple-choice questions with free text at the bottom. Task-session cards, task groups, triage auto-drafting and full-auto mode are deleted in the same delivery, and the phone gets the topic list and plan approval. Part 1 is the owner-facing plan, part 2 the technical design. The document below is in Chinese.
 
+> **2026-12-29：严格隔离已移除，工作区只表示归属。** 下文关于严格隔离工作区、域守卫（`domain_guard`）和话题绑定工作区的内容是历史记录。
+
 > 状态：**已实现**（2026-12-26，分支 `feat/zeno-dispatcher`，未合并、未安装）。本文合并并取代原 `todo-dispatch.md`。
 > 上线后取代：[chat-subagents.md](chat-subagents.md) 的派发入口与「保留卡片」；[task-sessions.md](task-sessions.md) §2.7（自动起草）、§13–§14（任务组）、§15（全自动）。
 

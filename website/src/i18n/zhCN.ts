@@ -106,16 +106,16 @@ export const ZH_CN_COPY: SiteCopy = {
         actionSecondary: "查看代码改动",
       },
       {
-        tag: "单域隔离 · 本地 Obsidian 库",
+        tag: "按域归属 · 本地 Obsidian 库",
         title: "检索本域知识库拟定有据回复",
         description:
-          "每个工作域可绑定独立的本地 Obsidian 库，支持增量全文检索与记忆关联；跨域调用在本地 MCP 层直接硬拦截。",
+          "每个工作域可绑定本地 Obsidian 库，支持增量全文检索与记忆关联；先查待办所属的域，需要时再查其他域。",
         source: "wecom",
         sender: "陈总",
         channel: "企微 · 卵石试点客户群",
         inbound: "咱们私有化内网版支持按并发席位阶梯授权吗？交付周期大概多久？",
         trace: [
-          "zeno_mcp 单域校验通过：当前域 [副业]",
+          "先查待办所属的域 [副业]",
           "zeno_search_notes -> 定价与私有化交付手册.md",
           "生成带笔记引用出处的客户答复草稿",
         ],
@@ -158,7 +158,7 @@ export const ZH_CN_COPY: SiteCopy = {
     closeLabel: "关闭弹窗",
     groups: [
       {
-        title: "只读信号采集源（按域隔离）",
+        title: "只读信号采集源",
         items: [
           { id: "feishu", name: "飞书 (Feishu / Lark)" },
           { id: "wecom", name: "企微长连接 (WeCom)" },
@@ -183,7 +183,7 @@ export const ZH_CN_COPY: SiteCopy = {
       },
       {
         title: "本地知识库与开放扩展协议",
-        note: "任何支持 stdio 或 Streamable HTTP MCP 的客户端均可受控接入单域工具集（zeno_*），外部执行器可通过 zeno-runner-v1 协议扩展。",
+        note: "任何支持 stdio 或 Streamable HTTP MCP 的客户端均可接入 zeno_* 工具集，外部执行器可通过 zeno-runner-v1 协议扩展。",
         items: [
           { id: "obsidian", name: "Obsidian 本地笔记库（按域独立绑定）" },
           { id: "mcp", name: "本地 MCP 服务 (stdio & HTTP :3721/mcp)" },
@@ -194,7 +194,7 @@ export const ZH_CN_COPY: SiteCopy = {
   control: {
     heading: "没有你的拍板，任何消息与改动都不会发出去。",
     subheading:
-      "把 Agent 放进真实工作流的前提是确定性的边界：纯本地文本存储、硬隔离域校验、对外写操作 100% 人工确认。",
+      "把 Agent 放进真实工作流的前提是确定性的边界：纯本地文本存储、凭据不进提示词、对外写操作 100% 人工确认。",
     gateTitle: "回复草稿 · 飞书 · 澄光平台组",
     gateChannel: "待你拍板",
     gateDone: "已复制并完成",
@@ -209,8 +209,8 @@ export const ZH_CN_COPY: SiteCopy = {
         body: "全部收件箱快照、待办（todos/*.md）与长期记忆均以纯文件落在 ~/ZenoData，随时用任意编辑器审计或无凭据一键导出。",
       },
       {
-        title: "MCP 层单域硬隔离校验",
-        body: "工作、副业、个人拥有各自独立的目录、采集器与 Obsidian 库；zeno-mcp 在进程级强制校验域令牌，彻底杜绝跨域串味。",
+        title: "每件事都标明归属",
+        body: "消息、待办、代码仓与记忆都记在工作、副业或个人名下。Zeno 先看所属的域，任务需要时也能使用其他域。",
       },
       {
         title: "凭据直存系统钥匙串与可控沙箱",
@@ -275,8 +275,8 @@ export const ZH_CN_COPY: SiteCopy = {
         a: "不会。Agent 默认以只读方式查阅代码仓；一旦需要修改文件跑测试，会调用 zeno_prepare_worktree 在同回合拉出独立的 Git Worktree 分支操作，你当前主目录的未提交改动与分支状态完全不受影响。",
       },
       {
-        q: "工作、副业和个人的消息混在一台电脑上如何防止串域？",
-        a: "每个域拥有独立的 inbox/、todos/、memory/ 与专属 Obsidian 库配置。本地 MCP 服务为每次会话绑定单一域上下文，任何尝试读取或搜索其它域数据的工具调用都会被底层直接拒绝。",
+        q: "工作、副业和个人的事都在一台电脑上，Zeno 怎么区分？",
+        a: "每条消息、待办、代码仓与记忆都记在一个域下。Agent 先看所属的域，任务需要时可以使用其他域；写给别人的内容会要求它不带进无关的客户或公司信息，而且没有你确认，什么都不会发出去。",
       },
       {
         q: "不配置任何账号能先体验界面和工作流吗？",

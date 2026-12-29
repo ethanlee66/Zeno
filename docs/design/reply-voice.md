@@ -2,6 +2,8 @@
 
 > **English summary:** Every reply draft Zeno writes goes through one composing step (`backend/src/draft_compose.rs`) that learns tone from messages the owner really sent (`backend/src/reply_voice.rs`). Samples are read live from the search index, from the same workspace and channel only: first the target chat, then other chats. Nothing is stored as a profile. Links and numbers in the result must come from the material, not from the samples. When composing fails, the original text is kept and marked. The owner can add a requirement per workspace (`reply_style` in `config/domains.json`).
 
+> **2026-12-29：严格隔离已移除，工作区只表示归属。** 下文关于严格隔离工作区、域守卫（`domain_guard`）和话题绑定工作区的内容是历史记录。
+
 > 状态：已实现（2026-12-23）。
 > 本文件不含任何凭据或个人数据；示例均为占位。
 

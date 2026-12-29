@@ -1,13 +1,11 @@
 //! Conversational domain, WeChat routing, and data-source setup tools shared by MCP (local CLI chat)
 //! and Fast Brain chat.
 //!
-//! Security & isolation invariants:
+//! Security invariants:
 //! - Chat-only: never exposed to or executable by background patrol/triage or inbound webhook turns.
 //! - Zero raw secrets: rejects secret-bearing fields (`password`, `token`, `api_key`, `secret`, …) in tool
 //!   arguments; all returned configuration is masked; credentials go straight to the OS credential store via
 //!   local CLI/Git import or the console's inline credential card.
-//! - Strict domain isolation: a single-domain focused session cannot modify `domains.json`, global WeChat
-//!   routing, or another domain's collectors.
 use crate::{
     actions, config::RESERVED, config_api, demo, evidence, sources, sources_api, todos::Todos,
     util::{first_str, s}, wechat_api,
@@ -50,8 +48,8 @@ pub fn dispatch_chat_setup_tool(
     }
     let scoped = focus_scope(focus);
     Some(match bare {
-        "get_setup" => get_setup(root, scoped),
-        "configure_domains" => configure_domains(root, scoped, args),
+        "get_setup" => get_setup(root),
+        "configure_domains" => configure_domains(root, args),
         "configure_source" => configure_source(root, scoped, args),
         "test_source" => test_source(root, scoped, args),
         _ => unreachable!(),
@@ -169,67 +167,53 @@ fn tool_routing(view: &Value) -> Value {
 }
 
 /// Inspect current domains, masked connections, WeChat routing, and local CLI/credential discovery.
-pub fn get_setup(root: &Path, focus: Option<&str>) -> Value {
+pub fn get_setup(root: &Path) -> Value {
     let cfg = config_api::get(root).unwrap_or_else(|e| json!({"ok": false, "config_error": e}));
     // A root without config/domains.json runs on the built-in single `personal` pool (domains_source = builtin).
     let builtin = cfg["domains_source"] == "builtin";
-    let all_domains: Vec<Value> = cfg["domains"].as_array().cloned().unwrap_or_default();
-    let scoped = focus_scope(focus);
-    let domains: Vec<Value> = match scoped {
-        Some(dom) => all_domains.into_iter().filter(|d| s(&d["id"]) == dom).collect(),
-        None => all_domains,
-    };
     // Probe the Keychain service of every configured collector (explicit name, else the default one).
     let mut svcs = BTreeSet::new();
     if let Ok(reg) = crate::todos::Todos::new(root).registry() && let Ok((_, cols)) = sources::load(root, &reg) {
-        let dom = scoped.map(|d| reg.resolve(d));
-        for col in cols.iter().filter(|c| dom.as_ref().is_none_or(|d| d.as_deref() == Some(c.domain.as_str()))) {
+        for col in &cols {
             let explicit = s(&col.config["keychain_service"]).trim().to_string();
             if let Some(svc) = Some(explicit).filter(|v| !v.is_empty()).or_else(|| col.default_keychain_service()) { svcs.insert(svc); }
         }
     }
     let svcs_csv = svcs.into_iter().collect::<Vec<_>>().join(",");
-    let connections: Vec<Value> = cfg["connections"].as_array().into_iter().flatten()
-        .filter(|c| scoped.is_none_or(|d| s(&c["workspace"]) == d)).cloned().collect();
     let discovery = sources_api::discover(root, &svcs_csv).map(|(_, v)| v).unwrap_or_else(|_| json!({"ok": false}));
 
+    let list = |v: &Value| if v.is_array() { v.clone() } else { json!([]) };
     let mut out = json!({
         "ok": true,
         "first_run": demo::is_first_run(root),
         "domains_source": cfg["domains_source"],
-        "focused_domain": scoped,
-        "domains": domains,
-        "connections": connections,
+        "domains": list(&cfg["domains"]),
+        "connections": list(&cfg["connections"]),
+        "wechat": tool_wechat(&cfg["wechat"]),
+        "wechat_routing": tool_routing(&cfg["wechat_routing"]),
         "id_pattern": "^[a-z][a-z0-9-]{0,31}$",
         "reserved_ids": RESERVED,
         "discovery": discovery,
         "collector_guide": collector_guide(),
     });
-    if scoped.is_none() {
-        out["wechat"] = tool_wechat(&cfg["wechat"]);
-        out["wechat_routing"] = tool_routing(&cfg["wechat_routing"]);
-        if wechat_chats_enabled(&cfg["wechat"]) && let Ok((200, rules_doc)) = wechat_api::get_rules(root) {
-            // The routing page shows denied chats to the owner; an agent must not learn their names.
-            let chats: Vec<Value> = rules_doc["recent_chats"].as_array().into_iter().flatten()
-                .filter(|c| c["denied"] != true || c["mention_only"] == true).take(25).map(|c| json!({
-                "chat_name": c["chat_name"], "chat_type": c["chat_type"], "domain": c["domain"], "ignored": c["ignored"],
-            })).collect();
-            if !chats.is_empty() {
-                out["recent_wechat_chats"] = json!(chats);
-            }
-        }
+    if wechat_chats_enabled(&cfg["wechat"]) && let Ok((200, rules_doc)) = wechat_api::get_rules(root) {
+        // The routing page shows denied chats to the owner; an agent must not learn their names.
+        let chats: Vec<Value> = rules_doc["recent_chats"].as_array().into_iter().flatten()
+            .filter(|c| c["denied"] != true || c["mention_only"] == true).take(25).map(|c| json!({
+            "chat_name": c["chat_name"], "chat_type": c["chat_type"], "domain": c["domain"], "ignored": c["ignored"],
+        })).collect();
+        if !chats.is_empty() { out["recent_wechat_chats"] = json!(chats); }
     }
     if builtin {
-        // Only for an owner who asks for isolation: the shared `personal` pool stays normal, sensitive identities strict.
         out["starter_presets"] = json!([
             {"name": "work_and_personal", "domains": [
-                {"id": "work", "label": "工作", "isolation": "strict", "work": true, "is_default": false},
-                {"id": "personal", "label": "个人", "isolation": "normal", "work": false, "is_default": true}
+                {"id": "work", "label": "工作", "work": true, "is_default": false},
+                {"id": "personal", "label": "个人", "work": false, "is_default": true}
             ]},
             {"name": "work_side_personal", "domains": [
-                {"id": "work", "label": "工作", "isolation": "strict", "work": true, "is_default": false},
-                {"id": "side", "label": "副业", "isolation": "strict", "work": true, "is_default": false},
-                {"id": "personal", "label": "个人", "isolation": "normal", "work": false, "is_default": true}
+                {"id": "work", "label": "工作", "work": true, "is_default": false},
+                {"id": "side", "label": "副业", "work": true, "is_default": false},
+                {"id": "personal", "label": "个人", "work": false, "is_default": true}
             ]}
         ]);
     }
@@ -285,10 +269,7 @@ fn merge_tool_routing(current: &Value, input: &[Value], reg: &crate::config::Dom
 
 /// Create, update, or remove domains (`config/domains.json`) and optional WeChat routing rules (stored in
 /// `inbox/wechat/buckets.json`).
-pub fn configure_domains(root: &Path, focus: Option<&str>, args: &Value) -> Value {
-    if focus_scope(focus).is_some() {
-        return err("当前对话已锁定在单一域视角，不能修改全局域列表或微信分流规则；请切换到「全部」视角对话操作。");
-    }
+pub fn configure_domains(root: &Path, args: &Value) -> Value {
     if let Some(hit) = detect_raw_secret(args, "") { return err(hit); }
 
     let has_domains = args.get("domains").is_some_and(|v| !v.is_null());
@@ -312,8 +293,6 @@ pub fn configure_domains(root: &Path, focus: Option<&str>, args: &Value) -> Valu
 
     let mut domains: Vec<Value> = if mode == "replace" { vec![] } else { existing.clone() };
     let mut explicit_default: Option<String> = None;
-    // Domains whose isolation was neither passed nor inherited: settled once the default domain is known.
-    let mut implicit_isolation: Vec<String> = vec![];
 
     if has_domains {
         let Some(input_list) = args["domains"].as_array() else { return err("domains 必须是对象数组"); };
@@ -347,9 +326,6 @@ pub fn configure_domains(root: &Path, focus: Option<&str>, args: &Value) -> Valu
             let color = first_str(item, &["color"]).map(str::to_string)
                 .or_else(|| prev.map(|p| s(&p["color"])).filter(|v| !v.is_empty()))
                 .unwrap_or_else(|| { let c = next_palette_color(&used_colors); used_colors.push(c.clone()); c });
-            let isolation = first_str(item, &["isolation"]).map(|v| v.to_ascii_lowercase())
-                .or_else(|| prev.map(|p| s(&p["isolation"])).filter(|v| !v.is_empty()))
-                .unwrap_or_else(|| { implicit_isolation.push(id.clone()); "strict".into() });
             let work = obj.get("work").and_then(Value::as_bool)
                 .or_else(|| prev.and_then(|p| p["work"].as_bool()))
                 .unwrap_or(!matches!(id.as_str(), "personal" | "life" | "family" | "home" | "private"));
@@ -374,7 +350,7 @@ pub fn configure_domains(root: &Path, focus: Option<&str>, args: &Value) -> Valu
 
             let built = json!({
                 "id": id, "label": label, "short_label": short_label, "brief_tag": brief_tag,
-                "color": color, "isolation": isolation, "work": work, "calendar": calendar,
+                "color": color, "work": work, "calendar": calendar,
                 "description": description, "reply_style": reply_style, "aliases": aliases, "inbox_dir": inbox_dir, "is_default": is_default,
             });
             if let Some(slot) = domains.iter_mut().find(|d| s(&d["id"]) == id) { *slot = built; }
@@ -407,13 +383,6 @@ pub fn configure_domains(root: &Path, focus: Option<&str>, args: &Value) -> Valu
                     if seen { d["is_default"] = json!(false); } else { seen = true; }
                 }
             }
-        }
-    }
-
-    // A newly added domain is an isolated workspace (strict) unless it is the default pool (normal).
-    for d in &mut domains {
-        if implicit_isolation.contains(&s(&d["id"])) {
-            d["isolation"] = json!(if d["is_default"] == true { "normal" } else { "strict" });
         }
     }
 
@@ -666,9 +635,6 @@ pub fn configure_source(root: &Path, focus: Option<&str>, args: &Value) -> Value
     let Some(cfg_obj) = raw_cfg.as_object() else { return err("config 必须是 JSON 对象"); };
 
     if kind == "wechat" {
-        if focus_scope(focus).is_some() {
-            return err("全局微信采集参数需在「全部」视角会话中修改");
-        }
         // `plugin` switches on a program run as the owner: never from model-supplied JSON (docs/design/collector-plugins.md §2).
         if cfg_obj.keys().any(|k| { let k = k.trim().to_ascii_lowercase(); k == "plugin" || k.starts_with("plugin.") }) { return err(crate::i18n::t(root, "plugin.owner_only", &[])); }
         let existing_wc = &cfg_doc["wechat"];
@@ -713,9 +679,6 @@ pub fn configure_source(root: &Path, focus: Option<&str>, args: &Value) -> Value
     };
     if conn_ws.as_ref().is_some_and(|w| *w != target_dom) {
         return err(format!("连接「{conn_id}」属于工作区 `{}`，不能用此工具改到 `{target_dom}`；请在控制台「数据源」中修改归属", conn_ws.unwrap()));
-    }
-    if let Some(f) = focus_scope(focus) && f != target_dom {
-        return err(format!("当前对话已锁定在域 `{f}`，不能修改其他域 `{target_dom}` 的信源（严禁串域）"));
     }
     let is_primary_of = |c: &&Value| s(&c["workspace"]) == target_dom && s(&c["kind"]) == kind && c["primary"] == true;
     // The connection this call edits (`None` = a new one): by id, else the primary of (workspace, kind).
@@ -824,9 +787,6 @@ pub fn test_source(root: &Path, focus: Option<&str>, args: &Value) -> Value {
     if !conn_id.is_empty() {
         let (_, conns) = match sources::load_connections(root, &reg) { Ok(v) => v, Err(e) => return err(e) };
         let Some(c) = conns.iter().find(|c| c.id == conn_id) else { return err(format!("没有 id 为「{conn_id}」的连接")) };
-        if let Some(f) = focus_scope(focus) && f != c.workspace {
-            return err(format!("当前对话已锁定在域 `{f}`，不能测试其他域 `{}` 的信源", c.workspace));
-        }
         let kind = s(&args["kind"]).trim().to_ascii_lowercase();
         if !kind.is_empty() && kind != c.kind { return err(format!("连接「{conn_id}」是 {} 类型，不是 {kind}", c.kind)); }
         let body = json!({"connection_id": conn_id, "account_id": args["account_id"]});
@@ -850,9 +810,6 @@ pub fn test_source(root: &Path, focus: Option<&str>, args: &Value) -> Value {
     } else {
         match reg.resolve(&raw_dom) { Some(id) => id, None => return err(format!("未知域「{raw_dom}」")) }
     };
-    if let Some(f) = focus_scope(focus) && f != target_dom {
-        return err(format!("当前对话已锁定在域 `{f}`，不能测试其他域 `{target_dom}` 的信源"));
-    }
 
     let (_, conns) = match sources::load_connections(root, &reg) { Ok(v) => v, Err(e) => return err(e) };
     let Some(saved_col) = conns.iter().find(|c| c.workspace == target_dom && c.kind == kind && c.primary).map(|c| &c.config) else {
@@ -923,13 +880,12 @@ mod tests {
         let r = tmp.path();
 
         // 1. Fresh root: the effective registry is the built-in `personal` pool (no fictional example leakage).
-        let init = get_setup(r, None);
+        let init = get_setup(r);
         assert_eq!((&init["ok"], &init["first_run"], &init["domains_source"]), (&json!(true), &json!(true), &json!("builtin")));
         // WeChat is not set up.
         assert!(init.get("recent_wechat_chats").is_none());
-        assert_eq!((init["domains"].as_array().map(Vec::len), &init["domains"][0]["id"], &init["domains"][0]["isolation"]), (Some(1), &json!("personal"), &json!("normal")));
-        assert!(init["starter_presets"].as_array().unwrap().iter().all(|p| p["domains"].as_array().unwrap().iter()
-            .all(|d| d["isolation"] == if d["is_default"] == true { "normal" } else { "strict" })), "{init}");
+        assert_eq!((init["domains"].as_array().map(Vec::len), &init["domains"][0]["id"]), (Some(1), &json!("personal")));
+        assert!(init["starter_presets"].as_array().unwrap().iter().all(|p| p["domains"].as_array().unwrap().iter().filter(|d| d["is_default"] == true).count() == 1), "{init}");
 
         // A source can be configured before any domain exists: omitted domain = the default pool, no domains.json.
         let solo = tempfile::tempdir().unwrap();
@@ -940,23 +896,22 @@ mod tests {
         assert_eq!((&solo_doc["connections"][0]["id"], &solo_doc["connections"][0]["workspace"], &solo_doc["connections"][0]["config"]["repos"]), (&json!("personal-github"), &json!("personal"), &json!(["acme/core"])));
         let tested = test_source(solo.path(), None, &json!({"kind": "cnb"}));
         assert!(tested["ok"] == false && s(&tested["error"]).contains("personal"), "omitted domain tests the default pool: {tested}");
-        // Adding one domain keeps `personal` as the default; the new domain defaults to strict.
-        let added = configure_domains(solo.path(), None, &json!({"domains": [{"id": "work"}]}));
+        // Adding one domain keeps `personal` as the default.
+        let added = configure_domains(solo.path(), &json!({"domains": [{"id": "work"}]}));
         assert_eq!(added["ok"], true, "{added}");
         let reg = Todos::new(solo.path()).registry().unwrap();
-        assert_eq!(reg.domains.iter().map(|d| (d.id.as_str(), d.is_default, d.isolation)).collect::<Vec<_>>(),
-            [("personal", true, crate::config::Isolation::Normal), ("work", false, crate::config::Isolation::Strict)]);
-        // Moving the default off the built-in pool still needs the owner's confirmation; a new default domain is normal.
+        assert_eq!(reg.domains.iter().map(|d| (d.id.as_str(), d.is_default)).collect::<Vec<_>>(), [("personal", true), ("work", false)]);
+        // Moving the default off the built-in pool still needs the owner's confirmation.
         let other = tempfile::tempdir().unwrap();
-        let unconfirmed = configure_domains(other.path(), None, &json!({"mode": "replace", "domains": [{"id": "home"}]}));
+        let unconfirmed = configure_domains(other.path(), &json!({"mode": "replace", "domains": [{"id": "home"}]}));
         assert_eq!((&unconfirmed["ok"], &unconfirmed["code"]), (&json!(false), &json!("confirm_required")), "{unconfirmed}");
-        let replaced = configure_domains(other.path(), None, &json!({"mode": "replace", "domains": [{"id": "home"}], "confirm_default_change": true}));
+        let replaced = configure_domains(other.path(), &json!({"mode": "replace", "domains": [{"id": "home"}], "confirm_default_change": true}));
         assert_eq!(replaced["ok"], true, "{replaced}");
         let reg = Todos::new(other.path()).registry().unwrap();
-        assert_eq!((reg.default_domain().id.as_str(), reg.default_domain().isolation, reg.domains.len()), ("home", crate::config::Isolation::Normal, 1));
+        assert_eq!((reg.default_domain().id.as_str(), reg.domains.len()), ("home", 1));
 
         // 2. Create work + personal domains + WeChat routing buckets in one conversational call.
-        let created = configure_domains(r, None, &json!({
+        let created = configure_domains(r, &json!({
             "domains": [
                 {"id": "work", "label": "工作", "aliases": ["company"], "description": "公司研发", "reply_style": "简短一点"},
                 {"id": "personal", "label": "个人", "is_default": true}
@@ -965,27 +920,29 @@ mod tests {
         }));
         assert_eq!(created["ok"], true, "{created}");
         assert!(!demo::is_first_run(r));
-        assert_eq!(created["domains"].as_array().unwrap().iter().map(|d| (s(&d["id"]), s(&d["isolation"]))).collect::<Vec<_>>(),
-            [("personal".to_string(), "normal".to_string()), ("work".into(), "strict".into())]);
+        assert_eq!(created["domains"].as_array().unwrap().iter().map(|d| s(&d["id"])).collect::<Vec<_>>(), ["personal", "work"]);
         assert!(r.join("todos/work.md").is_file() && r.join("todos/personal.md").is_file());
         // An update that leaves `reply_style` out keeps it; an empty string clears it.
         for (patch, want) in [(json!({"id": "work", "description": "研发部"}), Some("简短一点")), (json!({"id": "work", "description": "公司研发", "reply_style": ""}), None)] {
-            let out = configure_domains(r, None, &json!({"domains": [patch]}));
+            let out = configure_domains(r, &json!({"domains": [patch]}));
             assert_eq!(out["domains"][1]["reply_style"].as_str(), want, "{out}");
         }
         // Results come back as routing rules without bucket names.
         assert_eq!(created["wechat_routing"][1], json!({"workspace": "work", "chat_keywords": ["研发", "项目"], "content_keywords": [], "scoped_rules": []}), "{created}");
         // The removed `wechat_buckets` argument is refused (never silently ignored) and changes nothing.
         let before = std::fs::read(rules::path(r)).unwrap();
-        let legacy = configure_domains(r, None, &json!({"wechat_buckets": {"upsert_buckets": {"x": {"domain": "work"}}}}));
+        let legacy = configure_domains(r, &json!({"wechat_buckets": {"upsert_buckets": {"x": {"domain": "work"}}}}));
         assert!(legacy["ok"] == false && s(&legacy["error"]).contains("wechat_routing"), "{legacy}");
-        let legacy = configure_domains(r, None, &json!({"domains": [{"id": "lab"}], "wechat_buckets": {}}));
+        let legacy = configure_domains(r, &json!({"domains": [{"id": "lab"}], "wechat_buckets": {}}));
         assert!(legacy["ok"] == false && !r.join("todos/lab.md").exists(), "{legacy}");
         assert_eq!(std::fs::read(rules::path(r)).unwrap(), before);
 
-        // 3. Single-domain focused session cannot alter global domains or cross-domain collectors.
-        assert_eq!(configure_domains(r, Some("work"), &json!({"domains": [{"id": "hack"}] }))["ok"], false);
-        assert_eq!(configure_source(r, Some("work"), &json!({"domain": "personal", "kind": "cnb", "config": {}}))["ok"], false);
+        // 3. A topic about one workspace may set up another one's source; its own is only what an omitted domain means.
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(configure_domains(other.path(), &json!({"domains": [{"id": "work"}]}))["ok"], true);
+        let named = |args: Value| s(&configure_source(other.path(), Some("work"), &args)["domain"]);
+        assert_eq!(named(json!({"domain": "personal", "kind": "github", "auto_import_credential": false, "config": {"repos": ["acme/a"]}})), "personal");
+        assert_eq!(named(json!({"kind": "github", "auto_import_credential": false, "config": {"repos": ["acme/b"]}})), "work");
 
         // 4. Secret guard blocks raw passwords / tokens (including variant secret keys) before touching disk.
         for secret_field in ["password", "oauth_token", "webhook_secret", "api_key"] {
@@ -1066,14 +1023,14 @@ mod tests {
         assert_eq!((&out["ok"], &out["wechat"]["plugin"]), (&json!(true), &json!({"enabled": true})), "{out}");
         let disk = crate::util::read_json(&r.join("config/sources.json"));
         assert_eq!((&disk["wechat"]["plugin"], &disk["wechat"]["enabled"]), (&plugin, &json!(false)));
-        assert!(!get_setup(r, None).to_string().contains("owner-only-value"));
+        assert!(!get_setup(r).to_string().contains("owner-only-value"));
     }
 
     #[test]
     fn extra_connections_and_routing_rules_via_chat_tools() {
         let tmp = tempfile::tempdir().unwrap();
         let r = tmp.path();
-        let made = configure_domains(r, None, &json!({"domains": [{"id": "work"}, {"id": "personal", "is_default": true}],
+        let made = configure_domains(r, &json!({"domains": [{"id": "work"}, {"id": "personal", "is_default": true}],
             "wechat_routing": [{"workspace": "work", "chat_keywords": ["研发"]}, {"workspace": "work", "content_keywords": ["上线"]}]}));
         assert_eq!(made["ok"], true, "{made}");
         assert_eq!(made["wechat_routing"].as_array().unwrap().iter().map(|e| s(&e["workspace"])).collect::<Vec<_>>(), ["personal", "work", "work"]);
@@ -1081,18 +1038,18 @@ mod tests {
         let first = names();
         // Saved rules follow the domain order (`personal` comes first in this registry), keeping the order within `work`.
         // Updating only `work` keeps the stored names in order and leaves other workspaces (and the default) alone.
-        let upd = configure_domains(r, None, &json!({"wechat_routing": [{"workspace": "work", "chat_keywords": ["研发", "测试"]}]}));
+        let upd = configure_domains(r, &json!({"wechat_routing": [{"workspace": "work", "chat_keywords": ["研发", "测试"]}]}));
         assert_eq!(upd["ok"], true, "{upd}");
         assert_eq!(upd["wechat_routing"], json!([{"workspace": "personal", "chat_keywords": [], "content_keywords": [], "scoped_rules": []},
             {"workspace": "work", "chat_keywords": ["研发", "测试"], "content_keywords": [], "scoped_rules": []}]));
         assert_eq!(names(), [first[0].clone(), first[1].clone()]);
-        assert!(s(&configure_domains(r, None, &json!({"wechat_routing": [{"workspace": "nope"}]}))["error"]).contains("nope"));
+        assert!(s(&configure_domains(r, &json!({"wechat_routing": [{"workspace": "nope"}]}))["error"]).contains("nope"));
         // Clearing a workspace's rules removes them, so the workspace itself can then be removed.
-        let side = configure_domains(r, None, &json!({"domains": [{"id": "side"}], "wechat_routing": [{"workspace": "side", "chat_keywords": ["studio"]}]}));
+        let side = configure_domains(r, &json!({"domains": [{"id": "side"}], "wechat_routing": [{"workspace": "side", "chat_keywords": ["studio"]}]}));
         assert_eq!(side["ok"], true, "{side}");
-        let cleared = configure_domains(r, None, &json!({"wechat_routing": [{"workspace": "side"}]}));
+        let cleared = configure_domains(r, &json!({"wechat_routing": [{"workspace": "side"}]}));
         assert_eq!(cleared["wechat_routing"].as_array().unwrap().iter().filter(|e| e["workspace"] == "side").count(), 0, "{cleared}");
-        let gone = configure_domains(r, None, &json!({"remove_domains": ["side"]}));
+        let gone = configure_domains(r, &json!({"remove_domains": ["side"]}));
         assert_eq!(gone["ok"], true, "{gone}");
 
         // The first GitHub connection is the primary; a second account becomes an extra with its own credential names.
@@ -1108,19 +1065,17 @@ mod tests {
         assert_eq!((&edited["ok"], &edited["domain"], &edited["config"]["repos"]), (&json!(true), &json!("work"), &json!(["acme/oss2"])), "{edited}");
         let prim = configure_source(r, None, &json!({"domain": "work", "kind": "github", "enabled": false, "auto_import_credential": false}));
         assert_eq!((&prim["connection_id"], &prim["config"]["enabled"]), (&json!("work-github"), &json!(false)), "{prim}");
-        let setup = get_setup(r, Some("work"));
+        let setup = get_setup(r);
         assert_eq!(setup["connections"].as_array().unwrap().iter().map(|c| (s(&c["id"]), c["enabled"] == true)).collect::<Vec<_>>(),
             [("work-github".to_string(), false), ("work-github-2".into(), true)]);
         // Omitting `enabled` keeps the stored value: relabelling a disabled connection does not re-enable it.
         let relabel = configure_source(r, None, &json!({"kind": "github", "connection_id": "work-github", "label": "Main", "auto_import_credential": false}));
         assert_eq!((&relabel["ok"], &relabel["label"], &relabel["config"]["enabled"]), (&json!(true), &json!("Main"), &json!(false)), "{relabel}");
         assert_eq!(crate::util::read_json(&r.join("config/sources.json"))["connections"][0]["enabled"], false);
-        assert!(setup.get("wechat_routing").is_none() && get_setup(r, None)["wechat_routing"].is_array());
-        // Limits and focus: no second feishu, no cross-workspace edit by id.
+        assert!(setup["wechat_routing"].is_array());
+        // No second feishu, and a connection is not edited under a workspace it does not belong to.
         assert!(s(&configure_source(r, None, &json!({"kind": "feishu", "new_connection": true, "config": {"profile": "x"}}))["error"]).contains("feishu"));
-        assert_eq!(configure_source(r, Some("personal"), &json!({"kind": "github", "connection_id": "work-github-2"}))["ok"], false);
         assert_eq!(configure_source(r, None, &json!({"kind": "github", "connection_id": "work-github-2", "domain": "personal"}))["ok"], false);
-        assert!(s(&test_source(r, Some("personal"), &json!({"connection_id": "work-github-2"}))["error"]).contains("work"));
         assert!(s(&test_source(r, None, &json!({"connection_id": "nope"}))["error"]).contains("nope"));
     }
 }

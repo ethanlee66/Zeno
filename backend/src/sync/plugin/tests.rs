@@ -33,7 +33,7 @@ impl Fake {
     fn new() -> Self { Self::with(json!({})) }
     /// `patch` overrides `plugin.json` fields.
     fn with(patch: Value) -> Self {
-        let root = root_with_domains(json!([{"id": "work", "isolation": "strict"}, {"id": "personal", "is_default": true}]));
+        let root = root_with_domains(json!([{"id": "work"}, {"id": "personal", "is_default": true}]));
         let fake = Self { root };
         fake.put("manifest.json", json!({"protocol": PROTOCOL, "id": "fake-one", "label": "Fake", "version": "0.1", "channel": "wechat"}));
         fake.put("check.json", json!({"state": "ready"}));
@@ -251,7 +251,7 @@ fn policy_filters_apply_before_anything_is_written() {
     assert!(chats.contains(&("Team".into(), false, false, "work".into())) && chats.contains(&("Noisy".into(), true, true, "personal".into())) && chats.iter().any(|c| c.0 == "Renamed" && c.1), "{chats:?}");
     assert_eq!(chats.len(), 4);
     // The chat setup tool shows an agent only chats whose messages it may see.
-    let setup = crate::setup_tools::get_setup(f.path(), None);
+    let setup = crate::setup_tools::get_setup(f.path());
     assert_eq!(setup["recent_wechat_chats"].as_array().unwrap().iter().map(|c| s(&c["chat_name"])).collect::<Vec<_>>(), ["Team", "Noisy"]);
     assert!(!setup.to_string().contains("Casino") && !setup.to_string().contains("Renamed"), "{setup}");
     let set_wechat = |on: bool| {
@@ -261,7 +261,7 @@ fn policy_filters_apply_before_anything_is_written() {
         util::write_json(&path, &doc).unwrap();
     };
     set_wechat(false);
-    assert!(crate::setup_tools::get_setup(f.path(), None).get("recent_wechat_chats").is_none(), "WeChat is off");
+    assert!(crate::setup_tools::get_setup(f.path()).get("recent_wechat_chats").is_none(), "WeChat is off");
     set_wechat(true);
     // A sync without `chats` keeps the list.
     f.sync();
@@ -291,7 +291,7 @@ fn the_chat_picker_lists_quiet_and_denied_chats() {
     let rules = crate::wechat_api::get_rules(f.path()).unwrap().1;
     assert_eq!((rules["recent_chats"].as_array().unwrap().len(), &rules["recent_chats_source"]), (200, &json!("plugin")));
     // Denied names stay on the console.
-    assert!(!crate::setup_tools::get_setup(f.path(), None).to_string().contains("Casino"));
+    assert!(!crate::setup_tools::get_setup(f.path()).to_string().contains("Casino"));
 }
 
 /// Every page may repeat the list: a chat is kept once, as last reported, and chats only an earlier page had stay.

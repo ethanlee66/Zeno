@@ -13,8 +13,7 @@ const notes = {
   fields: {
     rootDir: "Vault 目录路径",
     rootDirPlaceholder: (win: boolean): string => (win ? "C:\\Users\\you\\Vaults\\Work 或 ~/Vaults/Work" : "/Users/you/Vaults/Work 或 ~/Vaults/Work"),
-    rootDirHintSingle: "不得位于 Zeno 数据目录内。",
-    rootDirHint: "普通空间可共用同一个 Vault；隔离（strict）工作区需使用专属目录（独立 Vault 或主 Vault 下的专属子目录），不得与其他空间重合或嵌套；均不得位于 Zeno 数据目录内。",
+    rootDirHint: "不得位于 Zeno 数据目录内。",
     browseDir: "选择目录",
     pickPrompt: (label: string) => `为「${label}」选择 Obsidian Vault 目录`,
     pickFailed: "打开目录选择器失败",

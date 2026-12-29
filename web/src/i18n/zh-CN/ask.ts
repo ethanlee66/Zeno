@@ -2,7 +2,7 @@
 const ask = {
   suggestions: {
     setup: [
-      { title: "初始化「工作 + 个人」双工作区", description: "两个工作区严格隔离，自动探测本机可用信源", prompt: "请帮我初始化严格隔离的「工作」和「个人」两个工作区（个人设为默认工作区），并检测我本机目前有哪些可以直接接入的渠道或代码仓库。" },
+      { title: "初始化「工作 + 个人」双工作区", description: "自动探测本机可用信源", prompt: "请帮我初始化「工作」和「个人」两个工作区（个人设为默认工作区），并检测我本机目前有哪些可以直接接入的渠道或代码仓库。" },
       { title: "配置微信自动分流", description: "按群名关键词自动归入对应工作区", prompt: "我想配置微信群分流规则：帮我梳理常见的工作群关键词、需要忽略的噪声群，并自动落盘。" },
       { title: "接入飞书 / 企微 / 邮箱", description: "对话配置办公 IM 与只读邮箱", prompt: "请先检测我本机的飞书 / 企微 CLI 环境，然后引导我把常用的办公渠道或工作邮箱接入到工作区。" },
       { title: "接入 GitHub / GitLab / CNB", description: "复用本机凭据，跟进 PR 与 Issue", prompt: "请检测我本机的 gh 与 Git 凭据，帮我把常用的 GitHub、GitLab 或 CNB 代码源配置到对应工作区。" },
@@ -165,9 +165,9 @@ const ask = {
     confirm: "确认开启",
   },
   header: {
-    domainTip: (label: string) => `围绕「${label}」的聚焦事项作答。子话题和消息草稿都按工作区隔离。`,
+    domainTip: (label: string) => `围绕「${label}」的聚焦事项作答。`,
     focus: "聚焦事项",
-    allTip: "可跨工作区查阅，仅你可见；子话题和消息草稿都按工作区隔离。",
+    allTip: "可跨工作区查阅，仅你可见。",
     thinking: "思考中…",
     expandTip: "在主工作区全屏展开",
     expand: "主界面",
@@ -229,7 +229,6 @@ const ask = {
     renameFailed: "重命名话题失败",
     bgSessionDone: (title: string) => `后台话题「${title}」已完成`,
     bgSessionPermission: (title: string) => `后台话题「${title}」正在等你审批工具调用`,
-    topicBoundToWorkspace: (label: string) => `本话题已绑定到工作区「${label}」`,
     launchedInNewChat: "当前对话正在运行，已新开话题处理",
     handoffFailed: "转到后台失败",
     handoffDone: "已转到后台，正在接着做",

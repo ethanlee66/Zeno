@@ -15,7 +15,7 @@ import type { ConnectionDraft } from "./model";
 
 export interface WorkspaceOption { value: DomainId; label: string; disabled?: boolean; }
 
-/** `工作区：[…]` picker in the connection dialog, only when isolated workspaces exist. */
+/** `工作区：[…]` picker in the connection dialog, only when there are several workspaces. */
 export function WorkspaceSelect({ value, options, registry, onChange, ariaLabel }: {
   value: DomainId; options: WorkspaceOption[]; registry: DomainRegistry; onChange: (ws: DomainId) => void; ariaLabel: string;
 }) {

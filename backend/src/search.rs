@@ -763,13 +763,13 @@ mod tests {
 
     fn work_root() -> tempfile::TempDir {
         root_with_domains(json!([
-            {"id": "work", "label": "Work", "short_label": "Work", "brief_tag": "Work", "inbox_dir": "inbox/work", "isolation": "strict", "work": true},
+            {"id": "work", "label": "Work", "short_label": "Work", "brief_tag": "Work", "inbox_dir": "inbox/work", "work": true},
             {"id": "personal", "label": "Personal", "short_label": "Personal", "brief_tag": "Personal", "inbox_dir": "inbox/personal", "is_default": true}
         ]))
     }
 
     #[test]
-    fn fts5_history_search_enforces_strict_domain_isolation_and_cjk_queries() {
+    fn fts5_history_search_filters_by_workspace_and_handles_cjk_queries() {
         let root = work_root();
         util::append_jsonl(&root.path().join("inbox/wechat/processed-2026-10-15.jsonl"), &[
             json!({"id": "wx3:w1", "domain": "work", "timestamp": "2026-10-15T10:00:00+08:00", "chat_name": "架构群", "sender": "Bob", "content": "线上网关超时告警需要扩容"}),

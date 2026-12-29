@@ -204,8 +204,7 @@ fn candidates(root: &Path, domain: &str, repos: &[ProjectRepo], todo: &Todo, pro
     for r in todo.external_refs.iter().filter_map(|r| r.strip_prefix("commit:")) {
         let (hint, sha) = match r.rsplit_once('@') { Some((h, s)) => (Some(h), s), None => (None, r) };
         let found = match hint {
-            // Strict isolation: a named repo must be whitelisted for this domain, otherwise refused.
-            Some(h) => projects::resolve_allowed_repo(root, domain, h).ok().filter(|repo| repo.is_git)
+            Some(h) => projects::resolve_registered_repo(root, domain, h).ok().map(|(_, repo)| repo).filter(|repo| repo.is_git)
                 .and_then(|repo| rev_parse(root, Path::new(&repo.path), sha).map(|full| (repo, full))),
             None => repos.iter().find_map(|repo| rev_parse(root, Path::new(&repo.path), sha).map(|full| (repo.clone(), full))),
         };
@@ -217,7 +216,8 @@ fn candidates(root: &Path, domain: &str, repos: &[ProjectRepo], todo: &Todo, pro
     for p in props.iter().filter(|p| p.kind == KIND_TASK_SESSION && p.status == "executed" && p.todo_id.as_deref() == Some(todo.id.as_str())) {
         let Some(r) = p.receipt.as_ref().filter(|r| r.branch.as_deref().is_some_and(|b| !b.trim().is_empty()) && !r.repo_path.trim().is_empty()) else { continue };
         let path = canonical(&r.repo_path);
-        let Some(repo) = repos.iter().find(|x| x.path == path) else { continue }; // not this domain's repo → refused
+        // The session may have worked in a repository another workspace lists.
+        let Some(repo) = &repos.iter().find(|x| x.path == path).cloned().or_else(|| projects::resolve_registered_repo(root, domain, &path).ok().map(|(_, repo)| repo)) else { continue };
         let key = format!("{domain}/{}", p.id);
         seen_sessions.insert(key.clone());
         let set = match session_commits(root, Path::new(&repo.path), r) {
@@ -448,8 +448,8 @@ mod tests {
     fn hints(root: &Path) -> Value { util::read_json(&root.join(STATE_FILE))["domains"].clone() }
 
     #[test]
-    fn merge_watch_detects_merged_squashed_and_session_commits_within_domain() {
-        let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "isolation": "strict"}, {"id": "personal", "label": "P", "is_default": true}]));
+    fn merge_watch_detects_merged_squashed_and_session_commits_in_any_repository() {
+        let tmp = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "side", "label": "Side"}, {"id": "personal", "label": "P", "is_default": true}]));
         let root = tmp.path();
         let code = root.join("code");
         let repo = init_repo(&code, "work-api");
@@ -497,7 +497,7 @@ mod tests {
         seed_session(root, "p_cross", &t_cross, &side, "main");
 
         let res = scan(root, true).unwrap();
-        assert_eq!(res["hints"], 5, "{res}");
+        assert_eq!(res["hints"], 6, "{res}");
         let h = hints(root)["work"].clone();
         let un = &h[tid(root, "work", "unmerged item")];
         assert!(un["total_count"] == 1 && un["merged_count"] == 0 && un["all_merged"] == false && un["commits"][0]["sha"] == short(&a));
@@ -512,9 +512,10 @@ mod tests {
         let shas: Vec<_> = sh["commits"].as_array().unwrap().iter().map(|c| s_(&c["sha"])).collect();
         assert_eq!(shas, vec![short(&tip), short(&fix)]);
         assert!(sh["all_merged"] == true && sh["commits"][0]["via"] == "session" && sh["commits"][1]["merge_subject"] == "Merge branch 'zeno/fix' into 'main'", "{sh}");
-        for gone in [t_empty.clone(), t_cross.clone(), tid(root, "work", "triage item"), tid(root, "work", "done item"), tid(root, "work", "rejected item")] {
+        for gone in [t_empty.clone(), tid(root, "work", "triage item"), tid(root, "work", "done item"), tid(root, "work", "rejected item")] {
             assert!(h.get(&gone).is_none(), "unexpected hint for {gone}");
         }
+        assert!(h[&t_cross]["all_merged"] == false && h[&t_cross]["commits"][0]["sha"] == short(&s), "a repository of another workspace is followed too: {}", h[&t_cross]);
         assert!(hints(root).get("side").is_none());
         let log = fs::read_to_string(root.join("state/events.log")).unwrap();
         assert_eq!(log.matches("Merge watch: code merged").count(), 3);

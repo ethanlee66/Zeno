@@ -29,8 +29,8 @@ pub fn profile_name(cfg: &Value) -> String {
 }
 
 /// Resolves `WECOM_CLI_CONFIG_DIR` for a collector config.
-/// `config_dir` wins; otherwise non-default `profile` maps to `~/.config/wecom-profiles/<profile>` for strict
-/// domain isolation, while `"default"` / empty lets `wecom-cli` use its default `~/.config/wecom`.
+/// `config_dir` wins; otherwise non-default `profile` maps to its own `~/.config/wecom-profiles/<profile>`,
+/// while `"default"` / empty lets `wecom-cli` use its default `~/.config/wecom`.
 pub fn resolve_config_dir(cfg: &Value) -> Option<PathBuf> {
     let explicit = s(&cfg["config_dir"]).trim().to_string();
     if !explicit.is_empty() {

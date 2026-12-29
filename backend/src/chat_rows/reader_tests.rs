@@ -24,7 +24,7 @@ fn put(r: &Path, dir: &str, rows: &[Value]) { util::append_jsonl(&r.join(dir).jo
 
 /// `work` with a primary and an extra connection, `side` with its own.
 fn root() -> tempfile::TempDir {
-    let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "is_default": true, "isolation": "strict"}, {"id": "side", "label": "Side", "isolation": "strict"}]));
+    let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "is_default": true}, {"id": "side", "label": "Side"}]));
     let conn = |id: &str, ws: &str, primary: bool| json!({"id": id, "kind": "slack", "workspace": ws, "enabled": true, "primary": primary, "config": {}});
     util::write_json(&tmp.path().join("config/sources.json"), &json!({"version": 2, "connections": [conn("sl", "work", true), conn("sl-client", "work", false), conn("sl-side", "side", true)]})).unwrap();
     put(tmp.path(), "inbox/work/slack", &[

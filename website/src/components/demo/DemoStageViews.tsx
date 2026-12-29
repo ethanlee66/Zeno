@@ -6,7 +6,6 @@ import {
   FileCode2,
   GitBranch,
   Loader2,
-  ShieldCheck,
   Terminal,
 } from "lucide-react";
 import { ChannelIcon } from "../BrandIcons";
@@ -31,9 +30,6 @@ function TraceIcon({ step }: { step: DemoTraceStep }) {
   }
   if (step.kind === "test") {
     return <Terminal className="h-3.5 w-3.5 shrink-0 text-diff-add-ink" aria-hidden="true" />;
-  }
-  if (step.kind === "guard") {
-    return <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-diff-add-ink" aria-hidden="true" />;
   }
   if (step.kind === "edit") {
     return <FileCode2 className="h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />;
@@ -456,8 +452,8 @@ export function DemoStageViews({
           <div className="mt-3 flex h-9 items-center justify-between rounded-xl border border-line-subtle bg-app-subtle px-3.5 text-xs text-ink-subtle">
             <span>
               {isEn
-                ? "zeno-mcp locked strictly to [Side] domain..."
-                : "zeno-mcp 单域边界已锁定 [副业] 工作域..."}
+                ? "Ask a follow-up in [Side]..."
+                : "继续追问 [副业] 的这件事..."}
             </span>
             <ArrowUp className="h-3.5 w-3.5" />
           </div>

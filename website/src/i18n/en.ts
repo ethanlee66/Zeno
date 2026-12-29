@@ -106,16 +106,16 @@ export const EN_COPY: SiteCopy = {
         actionSecondary: "Inspect Diff",
       },
       {
-        tag: "Strict Isolation · Obsidian Vaults",
+        tag: "Workspaces · Obsidian Vaults",
         title: "Cite domain-specific local Obsidian notes",
         description:
-          "Bind a separate local Obsidian vault per domain with incremental full-text search. Cross-domain tool calls are rejected at the local MCP boundary.",
+          "Bind a local Obsidian vault per domain with incremental full-text search. Zeno looks in the todo's own domain first, and in the others when needed.",
         source: "wecom",
         sender: "Alex Chen",
         channel: "WeCom · Pebble Pilot",
         inbound: "Do you offer tiered seat licensing for air-gapped deployments, and what is the lead time?",
         trace: [
-          "zeno_mcp guard verified: active domain [Side]",
+          "Looking in the todo's domain first: [Side]",
           "zeno_search_notes -> on-prem-pricing-2026.md",
           "Drafted grounded response with note citation",
         ],
@@ -158,7 +158,7 @@ export const EN_COPY: SiteCopy = {
     closeLabel: "Close dialog",
     groups: [
       {
-        title: "Read-Only Signal Collectors (Domain Isolated)",
+        title: "Read-Only Signal Collectors",
         items: [
           { id: "feishu", name: "Feishu / Lark" },
           { id: "wecom", name: "WeCom Long-Connection" },
@@ -183,7 +183,7 @@ export const EN_COPY: SiteCopy = {
       },
       {
         title: "Local Knowledge & Open Protocols",
-        note: "Any MCP client supporting stdio or Streamable HTTP can connect to domain-guarded zeno_* tools, and custom runners plug in via zeno-runner-v1.",
+        note: "Any MCP client supporting stdio or Streamable HTTP can connect to the zeno_* tools, and custom runners plug in via zeno-runner-v1.",
         items: [
           { id: "obsidian", name: "Local Obsidian Vaults (per-domain binding)" },
           { id: "mcp", name: "Local MCP Server (stdio & HTTP :3721/mcp)" },
@@ -194,7 +194,7 @@ export const EN_COPY: SiteCopy = {
   control: {
     heading: "Nothing goes out until you explicitly say so.",
     subheading:
-      "Deterministic guardrails make autonomous execution safe: plain local files, process-level domain isolation, and human sign-off on every external write.",
+      "Deterministic guardrails make autonomous execution safe: plain local files, credentials kept out of prompts, and human sign-off on every external write.",
     gateTitle: "Reply Draft · Feishu · Platform Team",
     gateChannel: "Waiting for you",
     gateDone: "Copied and completed",
@@ -209,8 +209,8 @@ export const EN_COPY: SiteCopy = {
         body: "Every inbox snapshot, todo (todos/*.md), and memory file lives on disk in ~/ZenoData. Inspect with any editor or export credential-free backups anytime.",
       },
       {
-        title: "Process-Level Single-Domain Guard",
-        body: "Work, Side, and Personal spaces keep separate inboxes, todos, and Obsidian vaults. zeno-mcp enforces single-domain tokens and blocks cross-domain calls.",
+        title: "Everything Filed by Domain",
+        body: "Every message, todo, repo, and memory is filed under Work, Side, or Personal. Zeno looks there first and can use the others when the task needs it.",
       },
       {
         title: "OS Keychain & Scoped Sandboxes",
@@ -275,8 +275,8 @@ export const EN_COPY: SiteCopy = {
         a: "Never. Repositories are read-only by default. When code modifications are required, Zeno invokes zeno_prepare_worktree to spin up an isolated Git Worktree branch so your working tree and uncommitted edits stay untouched.",
       },
       {
-        q: "How does Zeno keep Work and Personal contexts separated?",
-        a: "Each domain has isolated inbox/, todos/, memory/, and Obsidian vault bindings. The local MCP server pins every session to a single domain and rejects cross-domain tool invocations.",
+        q: "How does Zeno tell Work and Personal apart?",
+        a: "Every message, todo, repo, and memory is filed under one domain. Agents look there first and may use the others when the task needs it. They are told to keep unrelated customers and companies out of anything written for others, and nothing is sent without you.",
       },
       {
         q: "Can I try Zeno before connecting real accounts?",

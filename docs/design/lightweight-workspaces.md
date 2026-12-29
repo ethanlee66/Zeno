@@ -2,6 +2,8 @@
 
 > **English summary:** Decouples Zeno's mandatory, upfront multi-domain architecture into **one zero-config unified personal pool (`default`, `isolation: normal`) plus optional isolated workspaces (`N >= 0`, `isolation: strict`)**. Data sources (connections) become first-class flat entities instead of nested children of domains; WeChat "buckets" are flattened into direct workspace routing rules; single-space installs hide all domain UI chrome; task execution automatically mounts workspace fences (`general personal memory + target workspace`) from the active todo/repo; and an in-place domain-merge tool collapses legacy non-sensitive life domains back into the unified personal pool without breaking existing storage or `~/ZenoData`. The document below is in Chinese.
 
+> **2026-12-29：严格隔离已移除，工作区只表示归属。** 下文关于严格隔离工作区、域守卫（`domain_guard`）和话题绑定工作区的内容是历史记录。
+
 > 状态：**设计方案稿（2026-12-20）**。
 > 关联模块：`backend/src/config.rs`、`backend/src/config_api.rs`、`backend/src/sources.rs`、`backend/src/setup_tools.rs`、`backend/src/domain_guard.rs`、`backend/src/brain/scope_paths.rs`、`backend/src/mcp/binding.rs`、`backend/src/memory/`、`backend/src/notes/config.rs`、`web/src/domains.tsx`、`web/src/components/settings/`（`SourcesConfigPanel.tsx`、`WorkspacesConfigPanel.tsx`、`ConfigDraftProvider.tsx`）、`web/src/components/Onboarding.tsx`。
 > 关联设计：[unified-agent-sessions.md](unified-agent-sessions.md)、[memory-system.md](memory-system.md)。

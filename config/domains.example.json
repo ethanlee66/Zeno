@@ -10,10 +10,9 @@
       "aliases": ["company", "job"],
       "color": "#2563eb",
       "inbox_dir": "inbox/work",
-      "isolation": "strict",
       "work": true,
       "is_default": false,
-      "description": "Day job: company chat, company code hosting. Never mix with other domains."
+      "description": "Day job: company chat, company code hosting."
     },
     {
       "id": "side",
@@ -23,10 +22,9 @@
       "aliases": ["startup"],
       "color": "#059669",
       "inbox_dir": "inbox/side",
-      "isolation": "strict",
       "work": true,
       "is_default": false,
-      "description": "Side business / open-source project. Never mix with other domains."
+      "description": "Side business / open-source project."
     },
     {
       "id": "personal",
@@ -36,7 +34,6 @@
       "aliases": ["private"],
       "color": "#d97706",
       "inbox_dir": "inbox/personal",
-      "isolation": "normal",
       "work": false,
       "is_default": true,
       "calendar": true,

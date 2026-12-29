@@ -34,7 +34,7 @@ fn mail_cache_reference_copies_into_the_domain_and_refuses_other_domains() {
     assert!(files.iter().all(|f| !f.contains("evil") && !f.contains("plan")), "{files:?}");
 
     let err = reference_with(r, id, "side", &no_run).unwrap_err();
-    assert!(err.contains("其他域"), "{err}");
+    assert!(err.contains("不在这个工作区"), "{err}");
     let got = reference_with(r, id, "work", &no_run).unwrap();
     assert_eq!(got.items.len(), 1);
     let m = &got.items[0];

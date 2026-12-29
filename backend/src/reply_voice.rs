@@ -223,7 +223,7 @@ pub(crate) mod tests {
 
     fn root() -> tempfile::TempDir {
         crate::testkit::root_with_domains(json!([
-            {"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "isolation": "strict"},
+            {"id": "work", "label": "Work"}, {"id": "side", "label": "Side"},
             {"id": "personal", "label": "Personal", "is_default": true},
         ]))
     }

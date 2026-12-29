@@ -61,21 +61,14 @@ pub(super) fn persist_turn(root: &Path, sess: &ChatSession, records: &[ChatRecor
     })
 }
 
-/// Strict workspace an Ask Zeno topic was auto-bound to by `zeno_prepare_worktree` (design lightweight-workspaces
-/// §3.3 出口二): the `chat-<sid>` runner meta's domain when it names an `isolation: strict` domain. The meta is the
-/// in-turn carrier (the MCP server cannot take the turn's session lock); the turn's final save and the next turn's
-/// `prepare_turn` fold it into the stored session. Never for the main session.
-pub(crate) fn bound_workspace(root: &Path, session_id: &str) -> Option<String> {
-    if session_id == MAIN_SESSION_ID || !valid_session_id(session_id) { return None; }
-    let meta = crate::runners::managed_cli::read_meta(root, &format!("chat-{session_id}")).ok().flatten()?;
-    let raw = meta.domain.as_deref().map(str::trim).filter(|d| !d.is_empty() && *d != "all")?;
-    let reg = Todos::new(root).registry().ok()?;
-    let id = reg.resolve(raw)?;
-    reg.domains.iter().any(|d| d.id == id && d.isolation == crate::config::Isolation::Strict).then_some(id)
-}
-
 /// The session with its live messages. `Err` when the store is unavailable: never the same as a missing session.
 pub(crate) fn read_session(root: &Path, id: &str) -> Result<Option<ChatSession>> { store_chat::load(root, id) }
+
+/// Workspace of a stored topic. A topic keeps it whatever the client sends; `None` for the main and a new conversation.
+pub(crate) fn topic_domain(root: &Path, id: &str) -> Result<Option<String>> {
+    if id == MAIN_SESSION_ID { return Ok(None); }
+    Ok(read_session(root, id)?.map(|s| s.domain))
+}
 
 pub fn ensure_main_session(root: &Path) -> Result<ChatSession> {
     if let Some(sess) = read_session(root, MAIN_SESSION_ID)? { return Ok(sess); }

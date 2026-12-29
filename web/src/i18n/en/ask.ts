@@ -3,7 +3,7 @@ import type { Messages } from "../zh-CN";
 const ask = {
   suggestions: {
     setup: [
-      { title: "Initialize Work + Personal", description: "Isolated workspaces with local source auto-detection", prompt: "Set up strictly isolated \"Work\" and \"Personal\" workspaces (make Personal the default), and detect which local channels or code repositories on this machine are ready to connect." },
+      { title: "Initialize Work + Personal", description: "Local source auto-detection", prompt: "Set up \"Work\" and \"Personal\" workspaces (make Personal the default), and detect which local channels or code repositories on this machine are ready to connect." },
       { title: "WeChat auto-routing", description: "Route chats to workspaces by group name keywords", prompt: "Help me configure WeChat routing rules: let's define work group keywords and noisy chats to ignore, then save the rules." },
       { title: "Connect Feishu / WeCom / Mail", description: "Set up messengers and read-only mail in chat", prompt: "Check my local Feishu and WeCom CLI status first, then guide me through connecting my work channels or mailbox to my Work workspace." },
       { title: "Connect GitHub / GitLab / CNB", description: "Reuse local credentials to track PRs and Issues", prompt: "Check my local gh and Git credentials and help me connect my GitHub, GitLab, or CNB repositories to the right workspace." },
@@ -166,9 +166,9 @@ const ask = {
     confirm: "Turn on",
   },
   header: {
-    domainTip: (label: string) => `Answers focus on "${label}". Child threads and message drafts stay within their workspace.`,
+    domainTip: (label: string) => `Answers focus on "${label}".`,
     focus: "Focus",
-    allTip: "Can look across workspaces, visible only to you; child threads and message drafts stay within their workspace.",
+    allTip: "Can look across workspaces, visible only to you.",
     thinking: "Thinking…",
     expandTip: "Expand into the main workspace",
     expand: "Main view",
@@ -229,7 +229,6 @@ const ask = {
     renameFailed: "Failed to rename thread",
     bgSessionDone: (title: string) => `Background thread "${title}" finished`,
     bgSessionPermission: (title: string) => `Background thread "${title}" is waiting for your tool approval`,
-    topicBoundToWorkspace: (label: string) => `This thread is now bound to workspace "${label}"`,
     launchedInNewChat: "Current chat is busy; started in a new thread",
     handoffFailed: "Could not move it to the background",
     handoffDone: "Moved to the background, work goes on there",

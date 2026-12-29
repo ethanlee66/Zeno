@@ -15,7 +15,7 @@ fn sel(p: &str, m: &str) -> ModelSel { ModelSel { provider: p.into(), model: m.i
 
 /// `work` with a registered git repo `svc` and a mock `zeno-runner-v1` external runner that logs start requests.
 fn env() -> (tempfile::TempDir, std::path::PathBuf) {
-    let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
+    let tmp = root_with_domains(json!([{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]));
     let r = fs::canonicalize(tmp.path()).unwrap();
     fs::create_dir_all(r.join("code/svc/.git")).unwrap();
     fs::write(r.join("code/svc/.git/HEAD"), "ref: refs/heads/main\n").unwrap();

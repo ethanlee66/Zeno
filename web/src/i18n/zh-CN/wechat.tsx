@@ -24,7 +24,7 @@ const wechat = {
     schemaMissing: "微信采集参数接口尚未就绪",
     tabsAria: "微信配置分区",
     tabPrivacy: "隐私与黑名单",
-    tabRouting: "隔离工作区分流规则",
+    tabRouting: "工作区分流规则",
     tabRecent: "最近会话",
     tabRecentRouting: "归属排查 & 最近会话",
     tabPlugin: "采集插件",

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { BookMarked, ChevronDown, ChevronRight, FolderOpen, RefreshCw } from "lucide-react";
-import { DOM_CLS, domStyle, isSingleSpace, useDomains } from "../../domains";
+import { DOM_CLS, domStyle, useDomains } from "../../domains";
 import { useT } from "../../i18n";
 import {
   DEFAULT_DOMAIN_NOTES, exportNotesMemoryView, fetchNotesConfig, pickLocalDirectory, saveNotesConfig,
@@ -257,7 +257,7 @@ export function ObsidianConfigCard({ onToast, only }: { onToast: ToastFn; only?:
                         </div>
                       );
                     })()}
-                    <p className="text-xs leading-relaxed text-stone-400">{!isSingleSpace(domains.list) ? tn.fields.rootDirHint : tn.fields.rootDirHintSingle}</p>
+                    <p className="text-xs leading-relaxed text-stone-400">{tn.fields.rootDirHint}</p>
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

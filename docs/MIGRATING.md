@@ -83,17 +83,15 @@ The decision log `state/decisions.json` no longer grows (only brief decisions wr
 
 ## Default space memory joins the global layer
 
-The default `normal` space (usually `personal`) no longer keeps its own `memory/domains/<id>.md`: its facts, people and projects belong to the global layer (`memory/MEMORY.md`, `memory/people/`, `memory/projects/`), and its nightly dream proposes there. Strict workspaces keep `memory/domains/<id>.md`.
+The default space (usually `personal`) no longer keeps its own `memory/domains/<id>.md`: its facts, people and projects belong to the global layer (`memory/MEMORY.md`, `memory/people/`, `memory/projects/`), and its nightly dream proposes there. The other workspaces keep `memory/domains/<id>.md`.
 
-The old files of the default space (`memory/domains/<default>.md`, its `memory/domains/<default>/people|projects/` pages and `memory/archive/<default>.md`) are no longer read. `zeno-server` merges them automatically when it starts (look for `settings migration: memory:` lines in its log; they carry counts only) and then deletes them; every touched or removed file is backed up first to `state/backups/memory-merge-pool-<time>/` (same relative paths). Running it again changes nothing. Where each line goes:
+The old files of the default space (`memory/domains/<default>.md`, its `memory/domains/<default>/people|projects/` pages and `memory/archive/<default>.md`) are no longer read. `zeno-server` merges them automatically when it starts (look for `settings migration: memory:` lines in its log; they carry counts only) and then deletes them; every touched or removed file is backed up first to `state/backups/memory-merge-pool-<time>/` (same relative paths). Running it again changes nothing.
 
-- a line that names no isolated (`strict`) workspace joins the global layer: `MEMORY.md` under the same section (lines already there, or nearly the same, are skipped), pages move to `memory/people|projects/` (merged into a page with the same name), archived lines go to the global archive `memory/archive/global.md`;
-- a line that names exactly **one** isolated workspace W (its label, alias or another marker the domain guard knows) moves into W's memory where it was: a main-file line under the same section of `memory/domains/<W>.md` (created when missing), a page line onto W's page with the same name, an archived line into `memory/archive/<W>.md`. Its `mem:` id and metadata stay (a new id only when W already uses that one), and lines W already has are skipped;
-- a line that names **several** isolated workspaces is archived in `memory/archive/global.md` (section `memory`, after a `>` note listing the workspaces). Archives are never injected into any session. Restoring such a line from the memory console puts it back into the global memory that every session reads (restores are not checked by the domain guard), so rather add the part you need to the right workspace by hand.
+Facts join `MEMORY.md` under the same section (lines already there, or nearly the same, are skipped), pages move to `memory/people|projects/` (merged into a page with the same name), and archived lines go to the global archive `memory/archive/global.md`.
 
-If the merge cannot run (e.g. `config/domains.json` is not valid JSON, or the domain guard fails), nothing is written: the server logs a warning at every start, the memory checkup (once the registry loads) shows "Legacy pool memory not read", and the old lines stay where they are until you fix the cause and merge. Pending memory proposals made for the old default-space file (scope = the default space, target `domain_memory`) are rewritten into global `memory` proposals at the same time (original backed up to `state/backups/evolution-<id>-<time>.json`).
+If the merge cannot run (e.g. `config/domains.json` is not valid JSON), nothing is written: the server logs a warning at every start, the memory checkup (once the registry loads) shows "Legacy pool memory not read", and the old lines stay where they are until you fix the cause and merge. Pending memory proposals made for the old default-space file (scope = the default space, target `domain_memory`) are rewritten into global `memory` proposals at the same time (original backed up to `state/backups/evolution-<id>-<time>.json`).
 
-To preview or run it by hand (the preview lists the moved and archived lines by `mem:` id, then the diffs):
+To preview or run it by hand (the preview shows counts, then the diffs):
 
 ```bash
 zeno-runtime memory-merge-pool            # preview
@@ -123,7 +121,7 @@ Rollback: older versions cannot read a converted file. Restore `state/backups/so
 
 Two settings that used to name a workspace from outside moved into it. Neither old format is read any more.
 
-- **`config/projects.yaml` → `config/repos.json`**: `{"version": 1, "repos": [{"workspace", "name", "path", "keywords", "cnb_repo", "edit_mode", "verify"}]}`. Every entry keeps its fields; comments are not carried over (they stay in the backup). Until the file is converted, everything that needs the repository list reports an error instead of running without it, so a strict workspace never silently loses a repository.
+- **`config/projects.yaml` → `config/repos.json`**: `{"version": 1, "repos": [{"workspace", "name", "path", "keywords", "cnb_repo", "edit_mode", "verify"}]}`. Every entry keeps its fields; comments are not carried over (they stay in the backup). Until the file is converted, everything that needs the repository list reports an error instead of running without it, so no repository silently goes missing.
 - **`feishu_streams` in `config/events.json` → `streams` of the Feishu connection** in `config/sources.json`. Workspace and `lark-cli` profile now come from the connection. Each entry goes to the Feishu connection of its workspace with the same profile, else to the only Feishu connection with that profile. A disabled entry without one is dropped; an enabled one stays in `events.json`, is **no longer received**, and is named in a warning at every start until you add it to a connection and delete it there.
 
 `zeno-server` does both when it starts (look for `settings migration:` lines in its log; they carry counts, workspace and connection ids and event keys only). Every changed file is backed up first in `state/backups/`: `projects.yaml-<time>.json` (the original text), `sources-<time>.json`, `events-<time>.json`. Running it again changes nothing. To preview or run it by hand:
@@ -181,6 +179,19 @@ zeno-runtime sessions-export --legacy --to ~/zeno-export   # a new or empty fold
 ```
 
 Move `state/zeno.db`, `state/zeno.db-wal` and `state/zeno.db-shm` out of the data folder, copy `~/zeno-export/state/` into its `state/`, and install the old version.
+
+## Workspaces are no longer isolated from each other
+
+A workspace now only says what something belongs to. The `isolation` setting (`strict` / `normal`) and the keyword check for drafts and memories (`config/domain_guard.json`) are gone. Ask Zeno and to-do sessions look in the owning workspace first and may read and work in the others; a repository may be listed in several workspaces, their Obsidian folders may overlap, and any workspace can be merged into any other. Unchanged: every external write needs your confirmation, and background triage and conversations started by an inbound webhook handle one workspace at a time.
+
+`zeno-server` does this when it starts (look for `settings migration:` lines in its log):
+
+- It removes `isolation` from every entry in `config/domains.json` and deletes `config/domain_guard.json`. Both are backed up first as `state/backups/domains-<time>.json` and `state/backups/domain_guard-<time>.json`. Running it again changes nothing.
+- If your default workspace was `strict`, its separate memory joins the global memory, as described in [Default space memory joins the global layer](#default-space-memory-joins-the-global-layer).
+
+`zeno-domains merge` no longer has `--allow-strict`. In `POST /api/config/merge`, `allow_strict`, `strict`, `visibility` and the error `confirm_required` are gone.
+
+Rollback: restore the backups as `config/domains.json` and `config/domain_guard.json`, and the memory files if they were merged, **and** go back to the old binaries.
 
 # 从 Jarvis 迁移到 Zeno
 
@@ -248,17 +259,15 @@ Zeno 现在把你的数据（配置、待办、收件快照、记忆、`state/`�
 
 ## 默认空间记忆并入全局层
 
-默认 `normal` 空间（通常为 `personal`）不再单独维护 `memory/domains/<id>.md`：其事实、人物、项目统一归入全局层（`memory/MEMORY.md`、`memory/people/`、`memory/projects/`），夜间整理也向全局出提案；严格工作区仍保留 `memory/domains/<id>.md`。
+默认空间（通常为 `personal`）不再单独维护 `memory/domains/<id>.md`：其事实、人物、项目统一归入全局层（`memory/MEMORY.md`、`memory/people/`、`memory/projects/`），夜间整理也向全局出提案；其他工作区仍保留 `memory/domains/<id>.md`。
 
-默认空间的旧文件（`memory/domains/<默认域>.md`、其 `memory/domains/<默认域>/people|projects/` 实体页以及 `memory/archive/<默认域>.md`）不再被读取。`zeno-server` 启动时自动合并并删除它们（日志中以 `settings migration: memory:` 开头的行，只含计数）；所有被改动或删除的文件先备份到 `state/backups/memory-merge-pool-<时间>/`（相对路径不变）。重复执行不会再改动任何内容。各行去向：
+默认空间的旧文件（`memory/domains/<默认域>.md`、其 `memory/domains/<默认域>/people|projects/` 实体页以及 `memory/archive/<默认域>.md`）不再被读取。`zeno-server` 启动时自动合并并删除它们（日志中以 `settings migration: memory:` 开头的行，只含计数）；所有被改动或删除的文件先备份到 `state/backups/memory-merge-pool-<时间>/`（相对路径不变）。重复执行不会再改动任何内容。
 
-- 不含任何隔离（`strict`）工作区标识的行并入全局层：`MEMORY.md` 的同名小节（已有或近似重复的行跳过），实体页移到 `memory/people|projects/`（同名页合并），归档行进入全局归档 `memory/archive/global.md`；
-- 只含**一个**隔离工作区 W 的标识（标签、别名或域隔离检查认识的其他标识）的行，按原位置移入 W 的记忆：主文件中的行进入 `memory/domains/<W>.md` 的同名小节（文件不存在时新建），实体页中的行进入 W 的同名实体页，归档行进入 `memory/archive/<W>.md`。`mem:` ID 与元数据保持不变（仅当 W 已有相同 ID 时换新 ID），W 已有的行跳过；
-- 同时含**多个**隔离工作区标识的行归档到 `memory/archive/global.md`（`memory` 小节，前面附一行 `>` 说明涉及哪些工作区）。归档内容不会注入任何会话。在记忆面板中恢复这类行会把它放回所有会话都会读取的通用记忆（恢复不经过域隔离检查），因此更建议把需要的部分手动写入对应工作区。
+事实并入 `MEMORY.md` 的同名小节（已有或近似重复的行跳过），实体页移到 `memory/people|projects/`（同名页合并），归档行进入全局归档 `memory/archive/global.md`。
 
-如果合并无法运行（例如 `config/domains.json` 不是合法 JSON，或域隔离检查失败），不会写入任何文件：服务器每次启动都会在日志中给出警告，记忆体检（域配置可读取时）显示"主池旧记忆未读取（待合并）"，旧内容保持原样，直到修复原因并完成合并。同时，针对旧默认空间文件的待审批记忆提议（scope 为默认空间、target 为 `domain_memory`）会改写为全局 `memory` 提议（原文件备份到 `state/backups/evolution-<id>-<时间>.json`）。
+如果合并无法运行（例如 `config/domains.json` 不是合法 JSON），不会写入任何文件：服务器每次启动都会在日志中给出警告，记忆体检（域配置可读取时）显示"主池旧记忆未读取（待合并）"，旧内容保持原样，直到修复原因并完成合并。同时，针对旧默认空间文件的待审批记忆提议（scope 为默认空间、target 为 `domain_memory`）会改写为全局 `memory` 提议（原文件备份到 `state/backups/evolution-<id>-<时间>.json`）。
 
-手动预演或执行（预演按 `mem:` ID 列出转入与归档的行，再给出差异）：
+手动预演或执行（预演先列出计数，再给出差异）：
 
 ```bash
 zeno-runtime memory-merge-pool            # 预演
@@ -288,7 +297,7 @@ zeno-runtime migrate-sources --apply
 
 两项原先在别处引用工作区的设置移到了工作区自己名下，旧格式都不再被读取。
 
-- **`config/projects.yaml` → `config/repos.json`**：`{"version": 1, "repos": [{"workspace", "name", "path", "keywords", "cnb_repo", "edit_mode", "verify"}]}`。每个条目的字段都保留；注释不会带过来（留在备份里）。转换之前，凡是需要仓库列表的功能都会报错，而不是当作没有仓库继续运行，因此隔离工作区不会悄悄失去仓库归属。
+- **`config/projects.yaml` → `config/repos.json`**：`{"version": 1, "repos": [{"workspace", "name", "path", "keywords", "cnb_repo", "edit_mode", "verify"}]}`。每个条目的字段都保留；注释不会带过来（留在备份里）。转换之前，凡是需要仓库列表的功能都会报错，而不是当作没有仓库继续运行，因此不会有仓库悄悄丢失。
 - **`config/events.json` 的 `feishu_streams` → `config/sources.json` 飞书连接的 `streams`**。工作区与 `lark-cli` profile 由连接决定。每个条目归入同一工作区、同一 profile 的飞书连接，否则归入唯一使用该 profile 的飞书连接。没有对应连接时：停用的条目丢弃；启用的条目留在 `events.json`，但**不再接收**，每次启动都会告警，直到你把它加到某个连接并从该文件删除。
 
 `zeno-server` 启动时自动完成（日志里的 `settings migration:` 行，只含计数、工作区与连接 id、事件类型）。每个被改动的文件都先备份到 `state/backups/`：`projects.yaml-<时间>.json`（原文）、`sources-<时间>.json`、`events-<时间>.json`。重复执行不会再改动。手动预演或执行：
@@ -346,3 +355,16 @@ zeno-runtime sessions-export --legacy --to ~/zeno-export   # 数据目录之外�
 ```
 
 把 `state/zeno.db`、`state/zeno.db-wal`、`state/zeno.db-shm` 移出数据目录，把 `~/zeno-export/state/` 的内容复制到数据目录的 `state/`，再装回旧版本。
+
+## 工作区之间不再隔离
+
+工作区现在只表示归属。`isolation` 设置（`strict` / `normal`）和草稿、记忆的关键词检查（`config/domain_guard.json`）都已移除。问 Zeno 与待办会话先看所属的工作区，需要时可以查阅和处理其他工作区；同一个仓库可以登记在多个工作区，各工作区的 Obsidian 目录可以重叠，任何工作区都可以并入另一个工作区。不变的是：每次对外写操作都要你确认；后台分拣和外部 Webhook 发起的对话每次只处理一个工作区。
+
+`zeno-server` 启动时自动完成（见日志里的 `settings migration:` 行）：
+
+- 从 `config/domains.json` 的每个条目中移除 `isolation`，并删除 `config/domain_guard.json`。两者都先备份为 `state/backups/domains-<时间>.json` 和 `state/backups/domain_guard-<时间>.json`。重复执行不会再改动。
+- 如果默认工作区原来是 `strict`，它单独的记忆会并入全局记忆，见[默认空间记忆并入全局层](#默认空间记忆并入全局层)。
+
+`zeno-domains merge` 不再有 `--allow-strict`；`POST /api/config/merge` 不再有 `allow_strict`、`strict`、`visibility` 和错误码 `confirm_required`。
+
+回滚：把备份恢复为 `config/domains.json` 和 `config/domain_guard.json`，记忆已合并的话一并恢复，**并**换回旧版程序。
