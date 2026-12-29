@@ -45,6 +45,9 @@ export interface Engines {
 
 const FAST = "fast";
 const isExternal = (runnerId: string): boolean => runnerId.startsWith("external:");
+/** Runners whose running turn can take a message mid-flight (`RUNNERS` in `backend/src/sessions/steer.rs`). */
+const STEERABLE_RUNNERS = new Set(["claude", "codex", "fast"]);
+export const runnerTakesSteer = (runnerId: string | undefined): boolean => STEERABLE_RUNNERS.has(runnerId ?? "");
 
 function parseEffort(raw: unknown): Effort | null {
   const o = obj(raw);

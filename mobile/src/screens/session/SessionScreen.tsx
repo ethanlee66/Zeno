@@ -3,6 +3,7 @@ import { StyleSheet, View } from "react-native";
 import { cardState, t, toolTitle } from "../../i18n";
 import { Icon } from "../../Icons";
 import { latestQuestion } from "../../logic/choice.ts";
+import { runnerTakesSteer } from "../../logic/engine.ts";
 import { isLongRich, isPlanReady, type Card, type Delivered, type Snapshot } from "../../logic/model.ts";
 import { ownerText, withLead, withoutPlan, type NextInput } from "../../logic/session.ts";
 import { WAITING_STEP } from "../../logic/trace.ts";
@@ -144,6 +145,7 @@ function TalkBar({
 }) {
   const { running, state } = session;
   const asked = questionInput(questions);
+  const canSteer = running && (!card.engine?.runnerId || runnerTakesSteer(card.engine.runnerId));
   const next =
     !running && !blocked && !questions && state.outgoing === null && state.queue.items.length === 0 && !session.text.trim()
       ? (state.reading?.next ?? null)
@@ -152,7 +154,7 @@ function TalkBar({
     <Composer
       text={session.text}
       onText={session.setText}
-      placeholder={asked?.placeholder ?? (running ? t.session.later : t.session.placeholder)}
+      placeholder={asked?.placeholder ?? (canSteer ? t.session.steerPlaceholder : running ? t.session.later : t.session.placeholder)}
       running={running}
       stopping={state.stopping}
       ready={asked?.ready}

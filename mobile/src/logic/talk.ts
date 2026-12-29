@@ -1,7 +1,7 @@
 /** Keeps a started task in step with the computer: reads it again and again, sends to it, stops it. */
 
 import { parseQueue, type Queue } from "./chat.ts";
-import { sessionFields, taskFields, type Picked } from "./engine.ts";
+import { runnerTakesSteer, sessionFields, taskFields, type Picked } from "./engine.ts";
 import { parseCard, str, type Card, type Json } from "./model.ts";
 import { Reloader } from "./reloader.ts";
 import type { Reply } from "./results.ts";
@@ -50,7 +50,22 @@ export interface Unanswered {
 }
 
 /** `unsure`: no answer came, the message may have arrived. */
-export type TalkNotice = "stopFailed" | "notAllowed" | "queueFull" | "failed" | "unsure";
+export type TalkNotice =
+  | "stopFailed"
+  | "notAllowed"
+  | "queueFull"
+  | "failed"
+  | "unsure"
+  | "steerRelease"
+  | "steerSettings"
+  | "steerQueued";
+
+const STEER_NOTICES: readonly TalkNotice[] = ["steerRelease", "steerSettings", "steerQueued"];
+function steerRefusedNotice(code: string): TalkNotice {
+  if (code === "release") return "steerRelease";
+  if (code === "new_settings") return "steerSettings";
+  return "steerQueued";
+}
 export interface TalkState {
   reading: Reading | null;
   lines: Line[];
@@ -172,6 +187,8 @@ export class Talk {
     if (taken) {
       if (this.state.picked === picked) this.set({ picked: undefined });
       this.arrived(text);
+      const refused = str(reply?.body.steer_refused).trim();
+      if (refused) this.set({ notice: steerRefusedNotice(refused), detail: "" });
     } else this.refused(text, reply);
     if (reply?.body.queue) this.set({ queue: parseQueue(reply.body.queue) });
     const card = taken ? parseCard(reply?.body.proposal) : null;
@@ -194,10 +211,11 @@ export class Talk {
   /** `edit`: the text goes back into the input. */
   async removeQueued(itemId: string, edit: boolean): Promise<void> {
     const item = this.state.queue.items.find((i) => i.id === itemId);
+    if (item?.steering) return;
     const reply = await this.wire.post("/api/sessions/queue/remove", { ...this.scope(), id: itemId });
-    if (reply?.status === 200) this.set({ queue: parseQueue(reply.body.queue) });
+    if (reply?.status === 200 || reply?.body.queue) this.set({ queue: parseQueue(reply.body.queue) });
     // Without an answer only the line itself tells whether the message left it.
-    const known = reply?.status === 200 || (await this.loadQueue());
+    const known = reply?.status === 200 || Boolean(reply?.body.queue) || (await this.loadQueue());
     const left = !this.state.queue.items.some((i) => i.id === itemId);
     const removed = known && left && (reply === null || reply.status === 200);
     if (edit && item && removed) this.tell.give(item.text);
@@ -225,8 +243,16 @@ export class Talk {
     // By itself a session stays with its program.
     return picked && picked.runnerId === now?.engine?.runnerId ? sessionFields(picked) : {};
   }
+  private isRunning(now: Card | null): boolean {
+    const phase = this.state.reading?.phase;
+    if (phase !== undefined && phase !== "unreadable") return phase === "running";
+    return now?.running === true || now?.status === "executing";
+  }
+
   private async post(message: string, sendId: string, now: Card | null, suggestion: boolean): Promise<Reply> {
-    const extra = suggestion ? { suggestion: true } : {};
+    const runnerId = now?.engine?.runnerId ?? this.state.reading?.card?.engine?.runnerId;
+    const steer = !suggestion && this.isRunning(now) && (!runnerId || runnerTakesSteer(runnerId));
+    const extra: Json = { ...(suggestion ? { suggestion: true } : {}), ...(steer ? { steer: true } : {}) };
     const send = () => {
       const body = { ...this.scope(), message, ...extra, ...this.modelFields(now) };
       return this.wire.post("/api/sessions/send", body, true, sendId);
@@ -266,7 +292,9 @@ export class Talk {
     const text = this.unanswered.last?.text;
     if (this.state.notice !== "unsure" || !text) return;
     const said = this.state.reading?.said ?? [];
-    const asked = said.some((s) => s.role === "user" && s.turn > this.doubtAt && s.text.trim() === text);
+    const asked = said.some(
+      (s) => s.role === "user" && (s.turn > this.doubtAt || (s.steer && s.turn >= this.doubtAt)) && s.text.trim() === text,
+    );
     if (asked || this.state.queue.items.some((i) => i.text.trim() === text)) this.arrived(text);
   }
 
@@ -316,8 +344,15 @@ export class Talk {
     for (const e of reading.events) if (e.kind === "rewind" && e.from > 0) this.doubtAt = Math.min(this.doubtAt, e.from - 1);
     this.events = mergeEvents(this.events, reading.events);
     const lines = keepSame(this.state.lines, linesOf(reading, this.events, this.task.prompt));
-    if (before?.phase === "running" && reading.phase !== "running") this.onceMore = true;
-    this.set({ reading: { ...reading, events: [] }, lines, failures: 0 });
+    const ended = before?.phase === "running" && reading.phase !== "running";
+    if (ended) this.onceMore = true;
+    const clearSteer = ended && this.state.notice !== null && STEER_NOTICES.includes(this.state.notice);
+    this.set({
+      reading: { ...reading, events: [] },
+      lines,
+      failures: 0,
+      ...(clearSteer ? { notice: null, detail: "" } : {}),
+    });
     this.settleDoubt();
     const moved = before?.phase !== reading.phase || before.turns !== reading.turns;
     if (moved || this.state.queue.items.length > 0) void this.loadQueue();

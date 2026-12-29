@@ -179,8 +179,25 @@ test("topics: the main chat first, then the newest", () => {
 });
 
 test("the line of waiting messages", () => {
-  const q = parseQueue({ items: [{ id: "q1", text: "a" }, { id: "q2", text: "", attachments: [{ id: "2.pdf", name: "b.pdf", kind: "file" }] }, {}], paused: true, pause_reason: "error" });
-  assert.deepEqual(q, { items: [{ id: "q1", text: "a", files: [] }, { id: "q2", text: "", files: [{ id: "2.pdf", name: "b.pdf", size: null, kind: "file" }] }], paused: true, reason: "error" });
+  const q = parseQueue({
+    items: [
+      { id: "q0", text: "now", steering: true },
+      { id: "q1", text: "a" },
+      { id: "q2", text: "", attachments: [{ id: "2.pdf", name: "b.pdf", kind: "file" }] },
+      {},
+    ],
+    paused: true,
+    pause_reason: "error",
+  });
+  assert.deepEqual(q, {
+    items: [
+      { id: "q0", text: "now", files: [], steering: true },
+      { id: "q1", text: "a", files: [], steering: false },
+      { id: "q2", text: "", files: [{ id: "2.pdf", name: "b.pdf", size: null, kind: "file" }], steering: false },
+    ],
+    paused: true,
+    reason: "error",
+  });
   assert.deepEqual(parseQueue(null), { items: [], paused: false, reason: "" });
 });
 

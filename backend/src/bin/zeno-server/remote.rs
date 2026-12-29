@@ -217,7 +217,7 @@ async fn refusal(response: Response) -> (bool, Response) {
 
 /// What a message to a task session may say from a device. The shared handlers also take files by path and a folder or
 /// repository to work in, which the console offers; a device sends text or a card action id, picks a model and refers to its own uploads.
-const SEND_FIELDS: [&str; 15] = ["domain", "todo_id", "proposal_id", "message", "card_action", "interrupt", "suggestion", "design_first", "follow_default", "runner_id", "provider", "model", "model_options", "inputs", "extra_inputs"];
+const SEND_FIELDS: [&str; 16] = ["domain", "todo_id", "proposal_id", "message", "card_action", "interrupt", "steer", "suggestion", "design_first", "follow_default", "runner_id", "provider", "model", "model_options", "inputs", "extra_inputs"];
 fn is_upload(input: &Value) -> bool { only_keys(input, &["session", "id"]) && input["session"].is_string() && input["id"].is_string() }
 
 async fn plain_message(root: &std::path::Path, request: Request) -> Result<Request, Response> {
@@ -832,7 +832,10 @@ mod tests {
         gone["id"] = queue["queue"]["items"][0]["id"].clone();
         assert_eq!(queue["queue"]["items"].as_array().unwrap().len(), 10);
         json_of(rig.call(Method::POST, "/api/sessions/queue/remove", &token, &gone.to_string()).await, 200).await;
-        assert_eq!(json_of(send("/api/sessions/send", "send-queue-full", &start).await, 200).await["mode"], "queued");
+        let mut steered = start.clone();
+        steered["steer"] = json!(true);
+        let queued = json_of(send("/api/sessions/send", "send-queue-full", &steered).await, 200).await;
+        assert_eq!((&queued["mode"], &queued["steer_refused"]), (&json!("queued"), &json!("unsupported")));
 
         // A session that is not running continues: an empty message is refused, the corrected one goes out once.
         std::fs::remove_file(r.join("busy")).unwrap();
@@ -888,7 +891,7 @@ mod tests {
         }
         assert!(!r.join("state/proposals").exists() && !r.join("state/sessions/queues").exists(), "nothing was started or queued");
         // What stays goes on to the shared handler, which knows neither this upload nor this card.
-        for (scope, extra, want) in [(&session, json!({"inputs": [upload], "model": null}), 404), (&session, json!({"suggestion": true, "inputs": null, "extra_inputs": [upload]}), 404), (&todo, json!({"todo_id": "none", "interrupt": true, "inputs": [upload], "runner_id": "claude", "follow_default": true}), 404)] {
+        for (scope, extra, want) in [(&session, json!({"inputs": [upload], "model": null}), 404), (&session, json!({"steer": true, "suggestion": true, "inputs": null, "extra_inputs": [upload]}), 404), (&todo, json!({"todo_id": "none", "interrupt": true, "inputs": [upload], "runner_id": "claude", "follow_default": true}), 404)] {
             assert_eq!(rig.call(Method::POST, path, &token, &body(scope, &extra)).await.status().as_u16(), want, "{scope} {extra}");
         }
         assert_eq!(rig.call(Method::POST, path, &token, "[]").await.status(), 400);

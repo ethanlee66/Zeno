@@ -315,3 +315,89 @@ test("a task opened again shows what it had and reads only what is new", async (
   assert.equal(again.state.lines.at(-1)?.message.text, "One\nTwo");
   again.close();
 });
+
+test("while running, steerable sessions send steer: true and guard steering queue items", async () => {
+  const claude = parseCard({ id: "p_1", session_active: true, receipt: { runner_id: "claude", provider: "claude", model: "opus" } });
+  const agy = parseCard({ id: "p_1", session_active: true, receipt: { runner_id: "agy", provider: "agy", model: "gemini" } });
+  assert.ok(claude && agy);
+
+  const { computer, posts, log, talk } = setup();
+  computer.state = "running";
+  talk.refresh();
+  await settle();
+
+  // Steerable runner sends steer: true and keeps steering item read-only.
+  computer.answers = [{
+    status: 200,
+    body: { ok: true, mode: "steered", steer_refused: null, queue: { items: [{ id: "qt_s", text: "按月列出", steering: true }], paused: false } },
+  }];
+  await talk.send("按月列出", claude);
+  assert.equal(posts.at(-1)?.body.steer, true);
+  assert.equal(talk.state.notice, null);
+  assert.equal(talk.state.queue.items[0]?.steering, true);
+  const postsBefore = posts.length;
+  await talk.removeQueued("qt_s", true);
+  assert.equal(posts.length, postsBefore, "steering item skips remove request");
+  assert.deepEqual(log.given, []);
+
+  // Known non-steerable runner queues directly without sending steer: true.
+  await talk.send("下一条", agy);
+  assert.equal("steer" in (posts.at(-1)?.body ?? {}), false);
+
+  // Suggestions never send steer: true.
+  await talk.send("继续", claude, true);
+  assert.equal(posts.at(-1)?.body.suggestion, true);
+  assert.equal("steer" in (posts.at(-1)?.body ?? {}), false);
+
+  // Race: removing an item that started steering meanwhile syncs the 409 queue without giving text back.
+  computer.queue = { items: [{ id: "qt_r", text: "race", steering: false }], paused: false };
+  await talk.stop();
+  computer.answers = [{
+    status: 409,
+    body: { ok: false, code: "steering", queue: { items: [{ id: "qt_r", text: "race", steering: true }], paused: false } },
+  }];
+  await talk.removeQueued("qt_r", true);
+  assert.equal(talk.state.queue.items[0]?.steering, true);
+  assert.deepEqual(log.given, []);
+});
+
+test("steer_refused maps to notices, clears once the turn ends, and settles doubt for steered turns", async () => {
+  const claude = parseCard({ id: "p_1", session_active: true, receipt: { runner_id: "claude", provider: "claude", model: "opus" } });
+  assert.ok(claude);
+
+  const cases: [string, string][] = [
+    ["release", "steerRelease"],
+    ["new_settings", "steerSettings"],
+    ["unsupported", "steerQueued"],
+  ];
+  for (const [refused, want] of cases) {
+    const { computer, log, talk } = setup();
+    computer.state = "running";
+    talk.refresh();
+    await settle();
+    computer.answers = [{
+      status: 200,
+      body: { ok: true, mode: "queued", steer_refused: refused, queue: { items: [{ id: "qt_1", text: "msg" }], paused: false } },
+    }];
+    await talk.send("msg", claude);
+    assert.deepEqual([talk.state.notice, log.taken], [want, ["msg"]], refused);
+    computer.state = "completed";
+    talk.refresh();
+    await settle();
+    assert.equal(talk.state.notice, null, `clears ${want} when turn finishes`);
+  }
+
+  // A steered message that lost its HTTP reply settles once it shows up in the same turn's `said`.
+  const { computer, log, talk } = setup();
+  computer.state = "running";
+  computer.messages = [{ role: "user", turn: 1, text: "start" }];
+  talk.refresh();
+  await settle();
+  computer.answers = [null];
+  await talk.send("add this", claude);
+  assert.equal(talk.state.notice, "unsure");
+  computer.messages.push({ role: "user", turn: 1, text: "add this", steer: true });
+  talk.refresh();
+  await settle();
+  assert.deepEqual([talk.state.notice, log.taken], [null, ["add this"]]);
+});
