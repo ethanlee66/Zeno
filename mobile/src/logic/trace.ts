@@ -1,5 +1,6 @@
 /** Shared agent trace logic for Ask Zeno and its topics: tool normalization, progress checklists, thought previews and summary buckets. */
 
+import { siteOf } from "./inline.ts";
 import { obj, str, type Json } from "./model.ts";
 
 export type PlanItemStatus = "done" | "active" | "pending" | "cancelled";
@@ -93,6 +94,15 @@ export function canonicalTool(raw: string): string {
   return CANONICAL_TOOLS[bare] ?? (bare || raw.trim());
 }
 
+/** The step an external session shows while it waits for the owner; the computer writes the same name. */
+export const WAITING_STEP = "waiting_for_owner";
+export const isWaitingStep = (step: Step): boolean => step.tool === WAITING_STEP;
+/** Where the owner answers, if the app opens such an address. */
+export function waitingLink(step: Step): string | null {
+  const url = isWaitingStep(step) ? str(step.args?.url) : "";
+  return url && siteOf(url) ? url : null;
+}
+
 export const isPlanTool = (raw: string): boolean => canonicalTool(raw) === "Plan";
 
 const PATH_KEYS = ["Path", "path", "file_path", "TargetFile", "AbsolutePath", "DirectoryPath"];
@@ -121,6 +131,7 @@ export function shortPath(path: string): string {
 
 export function stepDetail(rawTool: string, args: Json): string {
   const bare = bareToolName(rawTool);
+  if (bare === WAITING_STEP) return "";
   const key = DETAIL_KEYS.find((k) => str(args[k]).trim());
   const val = key ? str(args[key]).trim() : "";
   const formatted = key && PATH_KEYS.includes(key) ? shortPath(val) : (val.split("\n")[0] ?? "");

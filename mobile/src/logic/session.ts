@@ -5,7 +5,7 @@ import type { Attachment } from "./files.ts";
 import { list, obj, parseCard, str, type Card, type Json } from "./model.ts";
 import { parseImages, sameList, type StoredImage } from "./replyImages.ts";
 import { common, sessionView, type Reply, type SessionPhase, type Verdict } from "./results.ts";
-import { canonicalTool, extractPlan, hasArgs, stepDetail, summarizeThought, type TracePlan } from "./trace.ts";
+import { WAITING_STEP, canonicalTool, extractPlan, hasArgs, stepDetail, summarizeThought, type TracePlan } from "./trace.ts";
 
 /** How many events one read asks for. The computer answers with the newest ones. */
 export const EVENTS = 600;
@@ -53,6 +53,10 @@ interface Said {
 export interface Reading {
   sessionId: string;
   phase: SessionPhase;
+  /** The running turn needs an answer or an approval, given in the runner's own app. */
+  waiting: boolean;
+  /** The session in the runner's own app. */
+  link: string;
   error: string;
   summary: string;
   turns: number;
@@ -137,10 +141,14 @@ function parseSaid(raw: unknown): Said[] {
 export function parseReading(reply: Reply): Reading | null {
   if (reply?.status !== 200) return null;
   const { body } = reply;
-  const said = parseSaid(obj(body.snapshot).messages);
+  const snap = obj(body.snapshot);
+  const said = parseSaid(snap.messages);
   const last = said.at(-1);
+  const view = sessionView(reply);
   return {
-    ...sessionView(reply),
+    ...view,
+    waiting: view.phase === "running" && snap.waiting_for_owner === true,
+    link: str(snap.link),
     sessionId: str(body.session_id),
     turns: whole(body.turn_count),
     events: list(body.events)
@@ -353,6 +361,14 @@ const errorStep = (error: string): Step => ({
   state: "failed",
 });
 
+const waitingStep = (link: string): Step => ({
+  id: WAITING_STEP,
+  tool: WAITING_STEP,
+  detail: "",
+  state: "running",
+  ...(link ? { args: { url: link } } : {}),
+});
+
 function replyOf(n: number, turn: Turn, reading: Reading, isLast: boolean): Message | null {
   const said = reading.said.filter((s) => s.turn === n && s.role === "assistant");
   const stored = said.map((s) => s.text).join("\n\n");
@@ -362,6 +378,7 @@ function replyOf(n: number, turn: Turn, reading: Reading, isLast: boolean): Mess
   const text = withoutNext(stored.replace(STOPPED, "")) || withoutNext(turn.text) || withoutNext(fallback);
   const steps = settle(turn.steps, state);
   if (turn.error && state !== "failed") steps.push(errorStep(turn.error));
+  if (isLast && reading.waiting) steps.push(waitingStep(reading.link));
   if (!text && !steps.length && state === "done") return null;
   return message("assistant", text, {
     key: `t${n}:a`,

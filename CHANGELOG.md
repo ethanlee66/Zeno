@@ -21,6 +21,12 @@ All notable changes to this project are documented here. The format follows [Kee
 - **No empty "Done" on the phone**: below the to-dos, the phone app shows **Done** only when there are finished to-dos, with their number and an arrow, so it no longer looks like the heading of an empty group.
 - **Errors stay red**: error messages in agent steps took on the theme color, so they were blue or green with such a theme.
 - **Questions from Antigravity and Codex can be clicked**: when Antigravity asked with its own question tool, Ask Zeno showed the options as plain text; with Codex the question was missing from the reply, in to-do sessions too. In Ask Zeno they now appear as buttons above the message box like every other question, in the console and on the phone, and the conversation counts as waiting for you. To-do sessions show them as text.
+- **T3 Code sessions start in new folders again**: when T3 Code does not know a folder yet, Zeno now adds it as a project and tries once more.
+- **External runners can say that they wait for you**: while a T3 Code thread needs an answer or an approval, the to-do or chat shows **Waiting for you** instead of a running step, with a link to open the thread, on the computer and on the phone. Other plugins can do the same with `waiting_for_owner`.
+- **Ask Zeno's "Ask each time" is read-only with external runners too**: Zeno now checks whether a runner plugin can run read-only, for new and for continued chats, and otherwise asks you to choose another engine or another permission mode. T3 Code cannot; until now such a turn ran with full access. **For plugin authors**: a plugin that does not declare `supports_read_only` in its manifest is refused in this mode.
+- **No secrets in the error messages of external runners**: Zeno now cleans the errors a runner plugin reports, as it already did for its messages.
+- **Stopped and failed T3 Code sessions look like it**: a thread interrupted in T3 Code counts as stopped, and a failed one shows the reason. Long threads show up to 200 messages instead of 20.
+- **Ask Zeno with an external runner no longer waits forever**: a reply now also ends when the runner goes idle after it, and a follow-up no longer briefly shows the previous reply. Long replies need far less processor time, because Zeno asks the runner less often.
 
 ## [0.11.0] - 2026-12-29
 

@@ -285,6 +285,7 @@ impl TaskRunner for OpenCodeRunner {
             supports_followup: true,
             supports_model_catalog: true,
             supports_open_external: false,
+            supports_read_only: false,
             worktree_root: Some(worktree_mgr::default_worktree_root(root)),
         }
     }

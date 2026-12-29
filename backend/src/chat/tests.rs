@@ -2248,7 +2248,7 @@ fn external_engine_restarts_on_a_model_change_and_default_clears_the_choice() {
     crate::testkit::hide_builtin_clis(r);
     let (starts, sends) = (r.join("starts.jsonl"), r.join("sends.log"));
     crate::testkit::set_external_runner(r, "t3", "t3.sh", &format!(
-        "#!/bin/sh\ncase \"$1\" in\n  models) echo '{{\"providers\":[{{\"id\":\"cursor\",\"models\":[{{\"id\":\"m1\",\"option\":{{\"id\":\"reasoning\",\"label\":\"r\",\"values\":[\"low\",\"high\"]}}}}]}},{{\"id\":\"pi\",\"models\":[{{\"id\":\"m1\"}}]}}]}}' ;;\n  start) cat >> '{0}'; echo >> '{0}'; echo '{{\"session_id\":\"ext-1\"}}' ;;\n  send) cat >/dev/null; echo send >> '{1}'; echo '{{\"ok\":true}}' ;;\n  status) n=$(cat '{0}' '{1}' 2>/dev/null | wc -l | tr -d ' '); echo \"{{\\\"state\\\":\\\"completed\\\",\\\"messages\\\":[{{\\\"role\\\":\\\"assistant\\\",\\\"text\\\":\\\"r$n\\\"}}]}}\" ;;\n  *) echo '{{}}' ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  manifest) echo '{{\"supports_read_only\":true}}' ;;\n  models) echo '{{\"providers\":[{{\"id\":\"cursor\",\"models\":[{{\"id\":\"m1\",\"option\":{{\"id\":\"reasoning\",\"label\":\"r\",\"values\":[\"low\",\"high\"]}}}}]}},{{\"id\":\"pi\",\"models\":[{{\"id\":\"m1\"}}]}}]}}' ;;\n  start) cat >> '{0}'; echo >> '{0}'; echo '{{\"session_id\":\"ext-1\"}}' ;;\n  send) cat >/dev/null; echo send >> '{1}'; echo '{{\"ok\":true}}' ;;\n  status) n=$(cat '{0}' '{1}' 2>/dev/null | wc -l | tr -d ' '); echo \"{{\\\"state\\\":\\\"completed\\\",\\\"messages\\\":[{{\\\"role\\\":\\\"assistant\\\",\\\"text\\\":\\\"r$n\\\"}}]}}\" ;;\n  *) echo '{{}}' ;;\nesac\n",
         starts.display(), sends.display()));
     write_brain(r, json!({"mode": "disabled"}));
     crate::testkit::set_runner_models(r, "external:t3", json!({"general": {"provider": "pi", "model": "m1"}}));
@@ -2279,6 +2279,125 @@ fn external_engine_restarts_on_a_model_change_and_default_clears_the_choice() {
     for want in [Some(pref("local_cli", "claude", "opus", "")), None] {
         persist_main_turn(r, &[record("user", "hi")], want.as_ref(), None, &iso_now(), || false).unwrap();
         assert_eq!(stored("main"), want);
+    }
+}
+
+/// A plugin whose sessions rest at `idle`: a new reply ends the turn; no reply yet, or only the earlier one, does not.
+#[test]
+fn external_engine_that_rests_at_idle_ends_the_turn_with_its_new_reply() {
+    let root = two_domain_root();
+    let r = root.path();
+    crate::testkit::hide_builtin_clis(r);
+    // Polls: 1 not started, 2 first reply; 3 before the follow-up, 4 follow-up not started, 5 second reply. `failed` stops a turn that never ends.
+    crate::testkit::set_external_runner(r, "rest", "rest.sh", &format!(r#"#!/bin/sh
+u1='{{"role":"user","text":"q1"}}'; a1='{{"role":"assistant","text":"first reply"}}'; u2='{{"role":"user","text":"q2"}}'
+case "$1" in
+  manifest) echo '{{"supports_read_only":true}}' ;;
+  start) cat >/dev/null; echo '{{"session_id":"rest-1"}}' ;;
+  send) cat >/dev/null; echo '{{"ok":true}}' ;;
+  status)
+    echo x >> '{0}'; state=idle
+    case $(wc -l < '{0}' | tr -d ' ') in
+      1) m='' ;;
+      2|3) m="$u1,$a1" ;;
+      4) m="$u1,$a1,$u2" ;;
+      5) m="$u1,$a1,$u2,"'{{"role":"assistant","text":"second reply"}}' ;;
+      *) m=''; state=failed ;;
+    esac
+    echo "{{\"state\":\"$state\",\"messages\":[$m]}}" ;;
+  *) echo '{{}}' ;;
+esac
+"#, r.join("polls.log").display()));
+    write_brain(r, json!({"mode": "disabled"}));
+    for want in ["first reply", "second reply"] {
+        let evs = collect_stream(r, json!({"domain": "work", "session_id": "s_rest01", "engine": "local_cli", "provider": "external:rest", "message": "go"}));
+        let streamed: String = evs.iter().filter(|(e, _)| e == "delta").map(|(_, v)| s(&v["text"])).collect();
+        let done = &evs.iter().find(|(e, _)| e == "done").unwrap_or_else(|| panic!("{evs:?}")).1;
+        assert_eq!((s(&done["full_text"]).as_str(), streamed.as_str()), (want, want));
+    }
+}
+
+/// Review mode ("Ask each time") needs a plugin that runs read-only: checked for a new session and for one that goes on.
+#[test]
+fn a_plugin_that_cannot_run_read_only_never_gets_a_review_mode_turn() {
+    let root = two_domain_root();
+    let r = root.path();
+    crate::testkit::hide_builtin_clis(r);
+    let (manifest, log) = (r.join("manifest.json"), r.join("calls.log"));
+    crate::testkit::set_external_runner(r, "acme", "acme.sh", &format!(r#"#!/bin/sh
+echo "$1" >> '{1}'
+case "$1" in
+  manifest) cat '{0}' ;;
+  start) cat >/dev/null; echo '{{"session_id":"acme-1"}}' ;;
+  send) cat >/dev/null; echo '{{"ok":true}}' ;;
+  status) echo '{{"state":"completed","messages":[{{"role":"assistant","text":"r'$(wc -l < '{1}' | tr -d ' ')'"}}]}}' ;;
+  *) echo '{{}}' ;;
+esac
+"#, manifest.display(), log.display()));
+    let turn = |sid: &str| {
+        let _ = fs::remove_file(&log);
+        let evs = collect_stream(r, json!({"domain": "work", "session_id": sid, "engine": "local_cli", "provider": "external:acme", "message": "go"}));
+        let calls = fs::read_to_string(&log).unwrap_or_default();
+        let calls: Vec<String> = calls.lines().filter(|c| *c != "models").map(str::to_string).collect();
+        (evs.iter().find(|(e, _)| e == "error").map(|(_, v)| v.to_string()), calls)
+    };
+
+    write_brain(r, json!({"mode": "disabled"}));
+    fs::write(&manifest, r#"{"label":"Acme","supports_read_only":true}"#).unwrap();
+    assert_eq!(turn("s_ro_old1"), (None, ["manifest", "start", "status"].map(String::from).to_vec()));
+    assert_eq!(turn("s_ro_old1"), (None, ["manifest", "status", "send", "status"].map(String::from).to_vec()));
+
+    fs::write(&manifest, r#"{"label":"Acme"}"#).unwrap();
+    for sid in ["s_ro_old1", "s_ro_new1"] {
+        let (error, calls) = turn(sid);
+        assert!(error.as_deref().is_some_and(|e| e.contains("Acme 无法以只读方式运行")), "{sid}: {error:?}");
+        assert_eq!(calls, ["manifest"], "{sid}");
+    }
+
+    // Any other mode does not ask.
+    write_brain(r, json!({"mode": "disabled", "chat_permission_mode": "sandbox"}));
+    assert_eq!(turn("s_ro_new2"), (None, ["start", "status"].map(String::from).to_vec()));
+}
+
+/// A session that waits for the owner is one step of the reply's process trail; the reply streams as before.
+#[test]
+fn an_external_session_that_waits_for_the_owner_is_a_step_of_the_reply() {
+    let root = two_domain_root();
+    let r = root.path();
+    crate::testkit::hide_builtin_clis(r);
+    let polls = r.join("polls.log");
+    crate::testkit::set_external_runner(r, "ask", "ask.sh", &format!(r#"#!/bin/sh
+case "$1" in
+  manifest) echo '{{"supports_read_only":true}}' ;;
+  start) cat >/dev/null; rm -f '{0}'; echo '{{"session_id":"ask-1"}}' ;;
+  status)
+    echo x >> '{0}'; state=running; wait=true
+    case $(wc -l < '{0}' | tr -d ' ') in
+      1) text='' ;;
+      2) text='one' ;;
+      3) text='one'; wait=false ;;
+      4) text='one two' ;;
+      *) text='one two three'; state=END ;;
+    esac
+    [ "$state" = END ] && {{ state=$(cat '{1}'); }}
+    echo "{{\"state\":\"$state\",\"waiting_for_owner\":$wait,\"link\":\"https://app.example.com/t/1\",\"error\":\"broke\",\"messages\":[{{\"role\":\"user\",\"text\":\"q\"}},{{\"role\":\"assistant\",\"text\":\"$text\"}}]}}" ;;
+  *) echo '{{}}' ;;
+esac
+"#, polls.display(), r.join("end.txt").display()));
+    write_brain(r, json!({"mode": "disabled"}));
+    for (sid, end) in [("s_wait01", "completed"), ("s_wait02", "failed")] {
+        fs::write(r.join("end.txt"), end).unwrap();
+        let evs = collect_stream(r, json!({"domain": "work", "session_id": sid, "engine": "local_cli", "provider": "external:ask", "message": "go"}));
+        let steps: Vec<_> = evs.iter().filter(|(e, _)| e == "tool").map(|(_, v)| (s(&v["id"]), s(&v["status"]))).collect();
+        let (one, two) = ("waiting_for_owner-1", "waiting_for_owner-2");
+        assert_eq!(steps, [(one, "running"), (one, "done"), (two, "running"), (two, "done")].map(|(i, st)| (i.to_string(), st.to_string())), "{end}");
+        let streamed: String = evs.iter().filter(|(e, _)| e == "delta").map(|(_, v)| s(&v["text"])).collect();
+        assert_eq!(streamed, "one two three", "{end}");
+
+        let saved = read_session(r, sid).unwrap().unwrap().messages.pop().unwrap();
+        assert!(saved.content.starts_with("one two three") && !saved.content.contains("app.example.com"), "{}", saved.content);
+        let stored: Vec<_> = saved.tool_calls.iter().map(|t| (t.name.as_str(), t.status.as_str(), s(&t.arguments["url"]))).collect();
+        assert_eq!(stored, vec![("waiting_for_owner", "complete", "https://app.example.com/t/1".to_string()); 2], "{end}");
     }
 }
 

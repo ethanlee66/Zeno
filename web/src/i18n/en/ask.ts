@@ -452,7 +452,7 @@ const ask = {
       read_file: "Read file", write_file: "Write file", edit_file: "Edit file",
       run_command: "Run command", search_web: "Web search", read_url_content: "Read web page",
       grep_search: "Code search", find_by_name: "Find files", list_dir: "Browse folder",
-      invoke_subagent: "Call subagent", update_steps: "Update progress", show_html: "Show page",
+      invoke_subagent: "Call subagent", update_steps: "Update progress", show_html: "Show page", waiting_for_owner: "Waiting for you",
       read: "Read file", write: "Write file", edit: "Edit file", multiedit: "Batch edit",
       bash: "Run command", websearch: "Web search", webfetch: "Read web page",
       grep: "Code search", glob: "Find files", agent: "Call subagent", task: "Delegate task", todowrite: "Update progress",

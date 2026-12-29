@@ -16,7 +16,7 @@ import { readOwnerMessage } from "./ownerText";
 import { lastNextInput, stripNextInput } from "./nextInput";
 import { SessionTurnRow } from "./SessionTurnRow";
 import type { EditableTurn, ResendTurn, SessionTurnItem, TurnRef } from "./sessionTypes";
-import { answersOf, splitTurn } from "./turnParts";
+import { answersOf, splitTurn, waitingCall } from "./turnParts";
 
 /** Name of the engine a session was started on ("" when unknown). */
 function sessionEngineName(p: ActionProposal, runners?: RunnerSummary[]): string {
@@ -185,7 +185,9 @@ function SessionSegmentStream({
   }, [stream.events]);
 
   const prevTurnsRef = useRef<Map<number, SessionTurnItem>>(new Map());
+  const { waiting_for_owner: isWaiting, link: sessionLink } = stream.snapshot ?? {};
   const turns = useMemo<SessionTurnItem[]>(() => {
+    const waiting = isActive ? waitingCall({ waiting_for_owner: isWaiting, link: sessionLink }) : undefined;
     const groupByTurn = new Map(groups.map((g) => [g.turn, g]));
     const hasStampedTurns = messages.some((m) => typeof m.turn === "number" && m.turn > 0);
     const userByTurn = new Map<number, SessionMessageItem>();
@@ -255,7 +257,7 @@ function SessionSegmentStream({
         // Every snapshot is parsed anew: the same pictures keep their object, so shown replies do not render again.
         images: images && prev?.images && stableStringify(prev.images) === stableStringify(images) ? prev.images : images,
         before,
-        toolCalls: last.toolCalls,
+        toolCalls: waiting && turnNum === maxTurn ? [...last.toolCalls, waiting] : last.toolCalls,
         thoughts: last.thoughts,
         previewItems,
         turnError: recordedErr && recordedErr.kind === "error" ? recordedErr.text : undefined,
@@ -301,11 +303,13 @@ function SessionSegmentStream({
     groups,
     isActive,
     isFailed,
+    isWaiting,
     messages,
     proposal.payload.inputs,
     proposal.receipt?.executed_at,
     proposal.receipt?.result_summary,
     proposal.updated_at,
+    sessionLink,
     stream.snapshot?.progress?.started_at,
     stream.summary,
     stream.turnCount,

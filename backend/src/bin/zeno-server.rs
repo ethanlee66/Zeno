@@ -100,7 +100,7 @@ async fn stream_session_events(
                 StreamPollTick { snap: read.snapshot, events, turn_count: read.turn_count }
             } else {
                 let r_opt = (!rid.trim().is_empty()).then_some(rid.as_str());
-                let snap = zeno::runners::poll_status(&r, r_opt, &sid, 200, 15.0)?;
+                let snap = zeno::runners::poll_status(&r, r_opt, &sid, zeno::runners::MAX_STATUS_MESSAGES, 15.0)?;
                 let turn_count = (snap.messages.iter().filter(|m| m.role == "user").count() as u32).max(1);
                 StreamPollTick { snap, events: vec![], turn_count }
             };
@@ -141,8 +141,9 @@ async fn stream_session_events(
         }
 
         let snap_sig = format!(
-            "{}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}",
+            "{}|{}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}",
             snap.state.as_str(),
+            snap.waiting_for_owner,
             snap.updated_at,
             snap.error,
             snap.branch,

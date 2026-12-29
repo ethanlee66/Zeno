@@ -1,5 +1,6 @@
-import type { SessionMessageItem } from "../../sessionDetailTypes";
+import type { SessionMessageItem, SessionSnapshotData } from "../../sessionDetailTypes";
 import type { ChatThoughtRecord, ChatToolRecord } from "../../types";
+import { WAITING_STEP } from "../ask/agentTraceHelpers";
 import type { TimelineItem, TimelineToolStep } from "../sessionDetailHelpers";
 import { stripNextInput } from "./nextInput";
 
@@ -61,3 +62,9 @@ export function answersOf(messages: SessionMessageItem[]): string[] {
   }
   return answers;
 }
+
+/** The step of a running session that waits for the owner, as a chat stores it. */
+export const waitingCall = (snapshot: SessionSnapshotData | null): ChatToolRecord | undefined =>
+  snapshot?.waiting_for_owner
+    ? { id: WAITING_STEP, name: WAITING_STEP, status: "running", arguments: snapshot.link ? { url: snapshot.link } : undefined }
+    : undefined;

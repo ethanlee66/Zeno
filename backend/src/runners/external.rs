@@ -1,7 +1,7 @@
 //! External pluggable runner adapter speaking the `zeno-runner-v1` JSON CLI protocol.
 //! Executes the configured command directly (no shell) with stripped host-agent env vars.
 use super::{
-    ModelCatalog, package, RUNNER_STRIP_ENV, RunnerCapabilities, SessionSnapshot, StartSessionRequest,
+    MAX_STATUS_MESSAGES, ModelCatalog, package, RUNNER_STRIP_ENV, RunnerCapabilities, SessionSnapshot, StartSessionRequest,
     StartSessionResult, TaskRunner, parse_json_output, snapshot_from_json, trim_opt,
     valid_session_id,
 };
@@ -121,6 +121,7 @@ impl ExternalRunner {
             supports_followup: true,
             supports_model_catalog: true,
             supports_open_external: false,
+            supports_read_only: false,
             worktree_root: None,
         }
     }
@@ -191,7 +192,7 @@ impl TaskRunner for ExternalRunner {
             "status".into(),
             session_id.into(),
             "--messages".into(),
-            messages.clamp(1, 50).to_string(),
+            messages.clamp(1, MAX_STATUS_MESSAGES).to_string(),
         ];
         let doc = self.run_json(root, &args, timeout_secs, None, &format!("外部执行器 {} status 失败", self.name))?;
         snapshot_from_json(&doc)

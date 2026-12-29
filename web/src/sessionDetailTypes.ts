@@ -51,6 +51,8 @@ export interface SessionMessageItem {
 export interface SessionSnapshotData {
   state?: string;
   status?: string;
+  /** The running turn needs an answer or an approval, given in the runner's own app (`link`). */
+  waiting_for_owner?: boolean;
   started_at?: string;
   updated_at?: string;
   messages?: SessionMessageItem[];

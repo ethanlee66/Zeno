@@ -28,6 +28,7 @@ mod tests;
 use crate::{
     http::Http,
     brain::providers,
+    events::redact,
     runtime,
     util::{Result, first_str, s},
 };
@@ -347,6 +348,9 @@ pub struct RunnerCapabilities {
     pub supports_followup: bool,
     pub supports_model_catalog: bool,
     pub supports_open_external: bool,
+    /// A session started with `design_only` stays read-only, in its follow-ups too. A review-mode chat needs it of a
+    /// plugin; the chats of built-in runners set their access per turn, and follow-ups of their task sessions have full access.
+    pub supports_read_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_root: Option<PathBuf>,
 }
@@ -451,10 +455,10 @@ impl SessionState {
 
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "running" | "working" | "in_progress" | "executing" | "queued" | "pending" | "waiting" | "starting" => Self::Running,
+            "running" | "working" | "in_progress" | "executing" | "queued" | "pending" | "waiting" | "preparing" | "starting" => Self::Running,
             "completed" | "done" | "succeeded" | "success" => Self::Completed,
             "failed" | "error" => Self::Failed,
-            "cancelled" | "canceled" | "aborted" => Self::Cancelled,
+            "cancelled" | "canceled" | "aborted" | "interrupted" | "rolled_back" => Self::Cancelled,
             _ => Self::Idle,
         }
     }
@@ -510,6 +514,9 @@ pub struct FollowupMeta<'a> {
 #[serde(default)]
 pub struct SessionSnapshot {
     pub state: SessionState,
+    /// The running turn needs an answer or an approval, given in the runner's own app (`link`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub waiting_for_owner: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -599,6 +606,9 @@ pub trait TaskRunner: Send + Sync {
         Err(format!("执行器 {} 不支持在外部应用打开会话", self.id()))
     }
 }
+
+/// Most messages one status answer carries.
+pub const MAX_STATUS_MESSAGES: usize = 200;
 
 pub fn trim_opt(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|v| !v.is_empty())
@@ -715,6 +725,7 @@ pub fn snapshot_from_json(doc: &Value) -> Result<SessionSnapshot> {
     let pick = |keys: &[&str]| first_str(root_obj, keys).or_else(|| first_str(doc, keys)).map(str::to_string);
     Ok(SessionSnapshot {
         state,
+        waiting_for_owner: state == SessionState::Running && root_obj["waiting_for_owner"] == true,
         started_at: pick(&["started_at", "startedAt", "created_at", "createdAt"]),
         updated_at: pick(&["updated_at", "updatedAt"]),
         messages,
@@ -723,7 +734,7 @@ pub fn snapshot_from_json(doc: &Value) -> Result<SessionSnapshot> {
         model: pick(&["model"]),
         branch: pick(&["branch"]),
         worktree_path: pick(&["worktree_path", "worktreePath"]),
-        error: pick(&["error"]),
+        error: pick(&["error"]).map(|e| redact(&e, 320)),
         progress: None,
     })
 }
@@ -880,7 +891,7 @@ pub fn poll_status(root: &Path, runner_id: Option<&str>, session_id: &str, messa
     let sid = session_id.trim();
     if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
     let runner = registry::resolve(root, runner_id)?;
-    let mut snap = runner.poll_status(root, sid, messages.clamp(1, 200), timeout_secs)?;
+    let mut snap = runner.poll_status(root, sid, messages.clamp(1, MAX_STATUS_MESSAGES), timeout_secs)?;
     // Managed sessions store clean text; an external runner returns what the agent wrote and what it was sent.
     for m in &mut snap.messages {
         if m.role == "user" {

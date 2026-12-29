@@ -116,7 +116,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
       if (!byId.has(id)) {
         out.push({
           id, label: cfg.label || name, active: active === id, available: true, builtin: false,
-          capabilities: { id, label: cfg.label || name, manages_worktree: false, supports_followup: false, supports_model_catalog: false, supports_open_external: false },
+          capabilities: { id, label: cfg.label || name, manages_worktree: false, supports_followup: false, supports_model_catalog: false, supports_open_external: false, supports_read_only: false },
         });
       }
     }

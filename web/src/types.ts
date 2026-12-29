@@ -375,7 +375,7 @@ export interface DomainRepo { name: string; path: string; exists: boolean; is_gi
 
 export interface RunnerCapabilities {
   id: string; label: string; manages_worktree: boolean; supports_followup: boolean;
-  supports_model_catalog: boolean; supports_open_external: boolean;
+  supports_model_catalog: boolean; supports_open_external: boolean; supports_read_only: boolean;
   worktree_root?: string | null;
 }
 export interface RunnerSummary {

@@ -83,7 +83,9 @@ Drop the resulting `t3-1.0.0-<os>-<arch>.zip` into *Settings → Runners* and ch
 
 Optional settings in `config/runtime.json` → `task_runner.runners.t3`: `bin` (path of `t3`, if Zeno does not find it), `base_dir` (T3 Code's data folder, if not `$T3CODE_HOME` or `~/.t3`) and `models` (models to add to the list, `{"<provider instance>": ["<model>"]}`).
 
-T3 Code threads use T3 Code's own permission settings, which Zeno cannot see. The model list comes from files T3 Code keeps for itself, so it can become incomplete after a T3 Code update ([details](design/t3-runner.md)).
+T3 Code threads use T3 Code's own permission settings, which Zeno cannot see. They cannot run read-only, so Ask Zeno refuses T3 Code while its chat permission is **Ask each time** (the default). While a thread waits for an answer or an approval, the to-do or chat shows **Waiting for you** with a link; respond in T3 Code.
+
+The model list comes from files T3 Code keeps for itself, so it can become incomplete after a T3 Code update ([details](design/t3-runner.md)).
 
 ## Writing an External Runner Plugin (`zeno-runner-v1`)
 
@@ -98,11 +100,13 @@ Any executable or script can act as a runner by implementing these subcommands (
      "manages_worktree": false,
      "supports_followup": true,
      "supports_model_catalog": false,
-     "supports_open_external": false
+     "supports_open_external": false,
+     "supports_read_only": false
    }
    ```
+   `supports_read_only` (default `false`): a session started with `"design_only": true` changes nothing, and neither do its follow-ups. **Ask Zeno refuses a plugin that does not declare it while the chat permission is "Ask each time"**, the default, for new and for continued conversations.
 2. `<cmd> start` ← reads `StartSessionRequest` JSON on `stdin`, returns `StartSessionResult` JSON (`{ "session_id", "worktree_path?", "branch?", "link?", "provider?", "model?" }`).
-3. `<cmd> status <session_id> [--messages <N>]` → returns `SessionSnapshot` JSON (`{ "state": "running|idle|completed|failed|cancelled", "updated_at?", "messages": [{ "role", "text" }], "link?", "provider?", "model?", "branch?", "worktree_path?" }`).
+3. `<cmd> status <session_id> [--messages <N>]` → returns `SessionSnapshot` JSON (`{ "state": "running|idle|completed|failed|cancelled", "updated_at?", "messages": [{ "role", "text" }], "link?", "provider?", "model?", "branch?", "worktree_path?", "error?", "waiting_for_owner?" }`). Zeno removes secrets from `messages` and `error`. Set `"waiting_for_owner": true` while a `running` turn needs an answer or an approval in your own app; Zeno then shows "Waiting for you", with `link` (http or https; the phone opens https only) to open it. In Ask Zeno, `idle` ends a turn once its new reply is there; before that, Zeno keeps waiting.
 4. `<cmd> send <session_id>` *(optional, when `supports_followup: true`)* ← reads `{ "message", "mode?" }` JSON on `stdin`.
 5. `<cmd> stop <session_id>` *(optional)* → cancels a running turn while preserving partial output and resume handles.
 6. `<cmd> models` *(optional, when `supports_model_catalog: true`)* → returns `{ "default?", "providers": [...] }`.

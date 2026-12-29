@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle, Bot, CheckCircle2, ChevronRight, CirclePlay, ExternalLink, FileCode2,
-  FilePenLine, FileText, GitBranch, Loader2, Maximize2, Minimize2, RefreshCw,
+  FilePenLine, FileText, GitBranch, Hourglass, Loader2, Maximize2, Minimize2, RefreshCw,
   Sparkles, Workflow, X,
 } from "lucide-react";
 import { useDomains } from "../domains";
@@ -9,6 +9,7 @@ import { useT } from "../i18n";
 import type { ActionProposal, ReplyImage } from "../types";
 import { useCopyFeedback } from "../utils/common";
 import { stripMarkdownToPlain } from "../utils/richText";
+import { buildAgentTraceSteps } from "./ask/agentTraceHelpers";
 import { formatModelDisplay, getEffortDisplay, ProviderIcon } from "./ask/engineDisplay";
 import { MarkdownBody } from "./MarkdownBody";
 import { useReplyImages } from "./ReplyPictures";
@@ -17,6 +18,8 @@ import {
   formatStepDuration, type StepIconKind, type TimelineToolStep,
 } from "./sessionDetailHelpers";
 import { stripNextInput } from "./session/nextInput";
+import { waitingCall } from "./session/turnParts";
+import { ExtLink } from "./sources/AuthBannerBits";
 import { isSessionStateActive, useSessionDetailStream } from "./useSessionDetailStream";
 import { Button, Collapsible, CopyIcon, Dialog, DialogDescription, DialogTitle, SheetContent, Skeleton, Tooltip } from "./ui";
 
@@ -185,15 +188,18 @@ interface SessionFooterProps {
   branchText: string;
   activeStep: TimelineToolStep | null;
   liveActivity: string;
+  /** The session waits for the owner; `link`: where they answer. */
+  waiting?: { link?: string };
   rawProvider: string;
   modelShort: string;
   effortLabel?: string;
 }
 
 const SessionFooter = memo(function SessionFooter({
-  open, isActive, isFailed, startedAt, endedAt, fallbackSec, branchText, activeStep, liveActivity, rawProvider, modelShort, effortLabel,
+  open, isActive, isFailed, startedAt, endedAt, fallbackSec, branchText, activeStep, liveActivity, waiting, rawProvider, modelShort, effortLabel,
 }: SessionFooterProps) {
   const td = useT().verify.card.detail;
+  const { open: openLabel } = useT().ask.htmlView;
   const nowMs = useLiveTick(open && isActive);
   const elapsedClock = formatElapsedClock(deriveElapsedSeconds(startedAt, endedAt, isActive, nowMs, fallbackSec));
   return (
@@ -210,12 +216,15 @@ const SessionFooter = memo(function SessionFooter({
 
       {isActive && (
         <div className="flex items-center gap-2 text-sm text-stone-600">
-          {activeStep ? (
+          {waiting ? (
+            <Hourglass className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
+          ) : activeStep ? (
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-500" aria-hidden="true" />
           ) : (
             <Sparkles className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
           )}
           <span className="truncate">{liveActivity}</span>
+          {waiting?.link && <span className="text-xs"><ExtLink href={waiting.link} label={openLabel} /></span>}
         </div>
       )}
 
@@ -300,12 +309,18 @@ export function SessionDetailDrawer({
     return null;
   }, [groups]);
 
-  const statusText = isActive ? td.running : isFailed ? td.failed : isCancelled ? td.cancelled : isCompleted ? td.completed : td.idle;
-  const liveActivity = activeStep
-    ? td.executingNow(activeStep.chip ? `${activeStep.label} ${activeStep.chip}` : activeStep.label)
-    : stream.snapshot?.progress?.current_label === "responding"
-      ? td.respondingNow
-      : td.thinkingNow;
+  const waitingStep = useMemo(() => {
+    const call = isActive ? waitingCall(stream.snapshot) : undefined;
+    return call && buildAgentTraceSteps([call])[0];
+  }, [isActive, stream.snapshot]);
+  const statusText = waitingStep ? waitingStep.prefix : isActive ? td.running : isFailed ? td.failed : isCancelled ? td.cancelled : isCompleted ? td.completed : td.idle;
+  const liveActivity = waitingStep
+    ? waitingStep.prefix
+    : activeStep
+      ? td.executingNow(activeStep.chip ? `${activeStep.label} ${activeStep.chip}` : activeStep.label)
+      : stream.snapshot?.progress?.current_label === "responding"
+        ? td.respondingNow
+        : td.thinkingNow;
 
   // Keep scrolled to bottom as new events stream in, unless the user scrolled up manually.
   const handleScroll = () => {
@@ -545,6 +560,7 @@ export function SessionDetailDrawer({
           branchText={branchText}
           activeStep={activeStep}
           liveActivity={liveActivity}
+          waiting={waitingStep}
           rawProvider={rawProvider}
           modelShort={modelDisplay.short}
           effortLabel={effort?.label}

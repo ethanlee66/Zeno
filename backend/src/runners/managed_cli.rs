@@ -916,13 +916,13 @@ pub(super) fn snapshot(meta: ManagedSessionMeta, messages: Vec<SessionMessage>, 
         started_at: Some(meta.started_at),
         updated_at: Some(meta.updated_at),
         messages,
-        link: None,
         provider: meta.provider,
         model: meta.model,
         branch: meta.branch,
         worktree_path,
         error: meta.error,
         progress: Some(progress),
+        ..Default::default()
     }
 }
 

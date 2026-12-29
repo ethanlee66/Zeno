@@ -13,6 +13,7 @@ export type TraceVisualKind =
   | "web"
   | "subagent"
   | "plan"
+  | "waiting"
   | "action";
 
 export type TraceSummaryBucket = "commands" | "reads" | "edits" | "searches" | "actions";
@@ -42,6 +43,8 @@ export interface AgentTraceStep {
   toolOutput?: string;
   /** Set when a progress update carries a readable step list; replaces the raw argument. */
   plan?: TracePlan;
+  /** Where the owner answers, for a run that waits for them. */
+  link?: string;
 }
 
 const COMMAND_TOOLS = new Set(["run_command", "bash", "command_execution"]);
@@ -54,6 +57,8 @@ const MSG_SEARCH_TOOLS = new Set(["search_messages", "search_wechat", "search_hi
 const WEB_TOOLS = new Set(["search_web", "websearch", "read_url_content", "webfetch"]);
 const SUBAGENT_TOOLS = new Set(["invoke_subagent", "spawn_agent", "propose_task_session", "propose_task_group", "agent", "task"]);
 const PLAN_TOOLS = new Set(["update_steps", "todowrite"]);
+/** Not a tool: the step an external session shows while it waits for the owner. The backend writes the same name. */
+export const WAITING_STEP = "waiting_for_owner";
 const MUTATION_ACTION_TOOLS = new Set([
   "add_todo", "complete_todo", "update_todo", "attach_artifact",
   "draft_reply", "save_todo_draft", "save_note", "configure_domains", "configure_source",
@@ -239,6 +244,7 @@ function buildToolTraceStep(tc: ChatToolRecord, fallbackIndex: number): AgentTra
   let primary = "";
   let monoPrimary = false;
   let plan: TracePlan | undefined;
+  let link: string | undefined;
 
   if (COMMAND_TOOLS.has(bare)) {
     visualKind = "command";
@@ -304,6 +310,10 @@ function buildToolTraceStep(tc: ChatToolRecord, fallbackIndex: number): AgentTra
       if (!truncated) prefix = `${toolLabel} ${items.filter((i) => i.status === "done").length}/${items.length}`;
       primary = currentPlanItem(plan)?.title ?? "";
     }
+  } else if (bare === WAITING_STEP) {
+    visualKind = "waiting";
+    const url = strArg(args, ["url"]);
+    if (/^https?:\/\//i.test(url)) link = url;
   } else {
     bucket = "actions";
     if (bare === "prepare_worktree") {
@@ -345,6 +355,7 @@ function buildToolTraceStep(tc: ChatToolRecord, fallbackIndex: number): AgentTra
     toolArgs: argEntries,
     toolOutput: outputText || (t.resultFallback[tc.status] ?? t.completed),
     plan,
+    link,
   };
 }
 
@@ -366,9 +377,11 @@ export function withoutPlanUpdates(steps: AgentTraceStep[]): AgentTraceStep[] {
 }
 
 /** The one line shown while a run works: the step in hand, else what Zeno is doing between steps. */
-export function liveActivity(steps: AgentTraceStep[], hasText: boolean): { prefix: string; primary: string; mono: boolean; kind: TraceVisualKind } {
+export function liveActivity(steps: AgentTraceStep[], hasText: boolean): { prefix: string; primary: string; mono: boolean; kind: TraceVisualKind; link?: string } {
   const t = tr().ask.process;
-  const step = steps.filter((s) => s.status === "running").at(-1) ?? (hasText ? undefined : steps.at(-1));
+  // Once the owner has answered, the wait is no longer what the run is at.
+  const step = steps.filter((s) => s.status === "running").at(-1)
+    ?? (hasText ? undefined : steps.filter((s) => s.visualKind !== "waiting").at(-1));
   if (!step) return { prefix: hasText ? t.composing : t.preparing, primary: "", mono: false, kind: "thinking" };
   const isBareCommand = step.visualKind === "command" && !step.prefix;
   return {
@@ -376,6 +389,7 @@ export function liveActivity(steps: AgentTraceStep[], hasText: boolean): { prefi
     primary: step.primary,
     mono: step.monoPrimary,
     kind: step.visualKind,
+    link: step.link,
   };
 }
 

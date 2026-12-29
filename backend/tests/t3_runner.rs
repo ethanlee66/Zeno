@@ -109,6 +109,7 @@ esac
     assert!(caps.supports_followup);
     assert!(caps.supports_model_catalog);
     assert!(caps.supports_open_external);
+    assert!(!caps.supports_read_only);
     assert_eq!(caps.worktree_root, Some(t3_home.join("worktrees")));
 
     let catalog = runner.list_models(r);
@@ -158,4 +159,90 @@ esac
 
     let opened = runner.open_external(r, "thr-12345678", Path::new("/tmp/repo")).unwrap();
     assert_eq!(opened["ok"], true);
+}
+
+/// A fake `t3` in `root`: `thread start` knows a folder once `project add` ran, except `shared/…`; `thread show`
+/// prints `show.json`. Every call is a line in `calls.log`.
+fn scripted_t3(root: &Path) -> Box<dyn runners::TaskRunner> {
+    let fake = write_exec_script(
+        root,
+        "scripted-t3.sh",
+        r#"#!/bin/sh
+cd "$(dirname "$0")"
+echo "$1 $2" >> calls.log
+case "$1 $2" in
+  "thread start")
+    cat >/dev/null
+    case "$*" in *shared/repo*)
+      echo "'/tmp/shared/repo' is in a git worktree shared by several projects: a, b. Pass a project id instead." >&2; exit 1 ;;
+    esac
+    [ -f registered ] || { echo "No T3 Code project matches '/tmp/repo'. Pass a project id or a path inside a project." >&2; exit 1; }
+    echo '{"threadId":"thr-12345678"}' ;;
+  "project add") touch registered ;;
+  "thread show") cat show.json ;;
+  *) exit 9 ;;
+esac
+"#,
+    );
+    util::write_json(
+        &root.join("config/runtime.json"),
+        &json!({"locale": "en", "task_runner": {
+            "active": "external:t3",
+            "runners": {"t3": {"bin": fake, "base_dir": root.join("t3home")}},
+            "external": {"t3": {"command": env!("CARGO_BIN_EXE_zeno-runner-t3")}}
+        }}),
+    )
+    .unwrap();
+    runners::registry::resolve(root, None).unwrap()
+}
+
+#[test]
+fn start_registers_an_unknown_folder_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let runner = scripted_t3(r);
+    let calls = || fs::read_to_string(r.join("calls.log")).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>();
+    let start = |path: &str| {
+        let _ = fs::remove_file(r.join("calls.log"));
+        runner
+            .start_session(r, &StartSessionRequest { workspace_path: path.into(), title: "t".into(), prompt: "p".into(), ..Default::default() })
+            .map(|s| s.session_id)
+    };
+
+    let shared = start("/tmp/shared/repo").unwrap_err();
+    assert!(shared.contains("shared by several projects"), "{shared}");
+    assert_eq!(calls(), ["thread start"]);
+
+    assert_eq!(start("/tmp/repo").unwrap(), "thr-12345678");
+    assert_eq!(calls(), ["thread start", "project add", "thread start"]);
+}
+
+#[test]
+fn status_maps_states_errors_waiting_and_long_histories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let runner = scripted_t3(r);
+    let show = |thread: serde_json::Value, messages: serde_json::Value, error: Option<&str>| {
+        util::write_json(&r.join("show.json"), &json!({"thread": thread, "messages": messages, "error": error})).unwrap();
+        runner.poll_status(r, "thr-12345678", 200, 10.0).unwrap()
+    };
+
+    use runners::SessionState::{Cancelled, Failed, Running};
+    for (status, want) in [("preparing", Running), ("interrupted", Cancelled), ("rolled_back", Cancelled)] {
+        assert_eq!(show(json!({"status": status}), json!([]), None).state, want, "{status}");
+    }
+
+    let failed = show(json!({"status": "failed"}), json!([]), Some("Provider quota exceeded"));
+    assert_eq!((failed.state, failed.error.as_deref()), (Failed, Some("Provider quota exceeded")));
+
+    let many: Vec<_> = (0..120).map(|i| json!({"role": "assistant", "text": format!("m{i}")})).collect();
+    assert_eq!(show(json!({"status": "completed"}), json!(many), None).messages.len(), 120);
+
+    let link = "https://app.example.com/threads/11111111-2222-3333-4444-555555555555";
+    let messages = json!([{"role": "user", "text": "q"}, {"role": "assistant", "text": "a"}]);
+    for (pending, waiting) in [(1, true), (0, false)] {
+        let snap = show(json!({"status": "running", "pendingRequestCount": pending, "link": link}), messages.clone(), None);
+        assert_eq!((snap.state, snap.waiting_for_owner, snap.link.as_deref()), (Running, waiting, Some(link)));
+        assert_eq!(snap.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["q", "a"]);
+    }
 }

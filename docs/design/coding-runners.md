@@ -107,6 +107,7 @@ pub struct RunnerCapabilities {
     pub supports_followup: bool,        // 是否支持同会话续接（返工 / 两阶段批复）
     pub supports_model_catalog: bool,   // 是否可枚举模型列表
     pub supports_open_external: bool,   // 是否支持在外部桌面端打开
+    pub supports_read_only: bool,       // 遵守 design_only，跟进时也保持只读；缺省 false。「审阅」档对话只用声明了它的外部插件
     pub worktree_root: Option<PathBuf>, // 若自管 worktree，声明其根目录供盘点与回收
 }
 
@@ -162,6 +163,7 @@ pub struct SessionMessage {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     pub state: SessionState,
+    pub waiting_for_owner: bool,         // 正在运行的回合等主人回答或批准（在执行器自己的应用里，见 link）；false 时省略
     pub updated_at: Option<String>,
     pub messages: Vec<SessionMessage>,   // 最近 N 条消息（按时间正序）
     pub link: Option<String>,
@@ -169,6 +171,7 @@ pub struct SessionSnapshot {
     pub model: Option<String>,
     pub branch: Option<String>,
     pub worktree_path: Option<String>,
+    pub error: Option<String>,
 }
 ```
 
@@ -356,7 +359,12 @@ Zeno 以 `Command::new(command)` 直接调用（不经过 shell），并附加�
 
 1. **命令不可注入**：`command` 必须为绝对路径或受控 PATH 可执行文件，禁止经 `sh -c` 执行；`session_id`、`branch`、`base_ref`、`model` 传给插件前一律通过 Zeno 通用校验器。
 2. **环境隔离**：复用 `STRIPPED_ENV` 剥离宿主 Agent 内部变量，仅透传显式允许的 `env`。
-3. **脱敏边界**：Zeno 在写入 `start` / `send` 的 stdin 前强制 `redact_secrets`，并对插件返回的 `messages` 再次脱敏。
+3. **脱敏边界**：Zeno 在写入 `start` / `send` 的 stdin 前强制 `redact_secrets`，并对插件返回的 `messages` 与 `error` 再次脱敏（`error` 同时截短），插件不必自己处理。
+4. **只读**：由 Zeno 检查，不靠插件自觉。对话权限为「逐项确认」（`review`）时，问 Zeno 在续接或启动会话之前读取 `manifest`，没有声明 `supports_read_only` 的插件直接拒绝；读不到 `manifest` 也按不支持处理。
+
+#### 等待主人
+
+`waiting_for_owner` 是状态，不是回复文字：`state` 仍为 `running`，回合不结束，只在 `running` 时有效。待办会话的实时行显示「等你处理」，并用 `link` 提供打开入口；问 Zeno 把它记为处理过程里的一个步骤（`waiting_for_owner`），主人处理后或回合结束时完成。
 
 ### 5.4 插件包安装
 

@@ -14,16 +14,20 @@ T3 Code 自己管理线程、worktree 和多家模型供应商。它和别的外
 
 | `zeno-runner-v1` 子命令 | 做什么 |
 |---|---|
-| `manifest` | 返回 `id: "external:t3"`，声明自行管理 worktree、支持跟进、模型目录与外部打开；`worktree_root` 为 T3 Code 的 `worktrees` 目录 |
+| `manifest` | 返回 `id: "external:t3"`，声明自行管理 worktree、支持跟进、模型目录与外部打开，`supports_read_only: false`；`worktree_root` 为 T3 Code 的 `worktrees` 目录 |
 | `models` | 汇总 T3 Code 中启用的供应商实例与模型（见第 4 节） |
 | `start` | `t3 thread start --json`；仓库还没登记为项目时，先 `t3 project add` 再重试一次 |
-| `status <id> --messages <N>` | `t3 thread show --json`，归一化为 `running` / `idle` / `completed` / `failed` / `cancelled` |
+| `status <id> --messages <N>` | `t3 thread show --json`，归一化为 `running` / `idle` / `completed` / `failed` / `cancelled`：`preparing` 等启动阶段算 `running`，`interrupted` 与 `rolled_back` 算 `cancelled`。`N` 最多 200 |
 | `send <id>` | `t3 thread send --json` |
 | `open` | `t3 app <工作目录>`，在 T3 Code 桌面端打开 |
 
 没有 `stop`：要中止，请在 T3 Code 里操作。
 
-会话以 T3 Code 自己的权限设置运行，Zeno 看不到它的沙箱，所以「允许问 Zeno 派活」默认关闭。
+线程在等主人回答或批准时（`pendingRequestCount` 大于 0），状态仍是 `running`，`status` 另外返回 `waiting_for_owner: true` 和线程链接；怎么显示由 Zeno 决定，回复文字保持原样。
+
+会话以 T3 Code 自己的权限设置运行，Zeno 看不到它的沙箱，所以「允许问 Zeno 派活」默认关闭。`t3` 也没有只读选项，所以插件不声明 `supports_read_only`；问 Zeno 处于「逐项确认」模式（默认）时，Zeno 会在调用插件的 `start` 或 `send` 之前拒绝。
+
+`t3` 只是向运行中的 T3 Code 发请求，它的环境变量到不了线程里的 Agent，所以插件不传 `ZENO_BIND_*`。
 
 `start`、`send` 与 `status` 需要 T3 Code 正在运行。
 
@@ -53,4 +57,6 @@ T3 Code 没有列出模型的命令，所以 `models` 只读地读取它自己�
 ## 5. 已知限制
 
 - `t3` 按不带扩展名的文件名查找，只在 macOS 与 Linux 上有效；Windows 需要用 `bin` 写明路径，未经测试。
+- 不能只读运行：问 Zeno 处于「逐项确认」模式时不能用 T3 Code。
+- 线程等待回答或批准时，Zeno 只能显示「等你处理」，要到 T3 Code 里处理。
 - 插件的报错信息目前只有中文。

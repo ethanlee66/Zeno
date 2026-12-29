@@ -11,6 +11,7 @@ use crate::{session_store::chat as store_chat, util::iso_now};
 mod cli;
 mod compaction;
 mod engine_pref;
+mod external;
 mod history;
 mod old_cards;
 mod pi;

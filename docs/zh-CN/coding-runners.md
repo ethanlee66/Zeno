@@ -83,7 +83,9 @@ node scripts/pack-runner-plugin.mjs /tmp/t3-runner --id t3 --label "T3 Code" --v
 
 `config/runtime.json` → `task_runner.runners.t3` 里的可选项：`bin`（Zeno 找不到 `t3` 时写明路径）、`base_dir`（T3 Code 的数据目录，默认 `$T3CODE_HOME` 或 `~/.t3`）、`models`（要补充到列表里的模型，`{"<供应商实例>": ["<模型>"]}`）。
 
-T3 Code 线程使用 T3 Code 自己的权限设置，Zeno 看不到。模型列表来自 T3 Code 自己保存的文件，T3 Code 更新后可能不完整（[说明](../design/t3-runner.md)）。
+T3 Code 线程使用 T3 Code 自己的权限设置，Zeno 看不到。它不能只读运行，所以问 Zeno 的对话权限为「逐项确认」（默认）时会拒绝使用 T3 Code。线程等待回答或批准时，待办和对话里会显示「等你处理」和链接，请到 T3 Code 里处理。
+
+模型列表来自 T3 Code 自己保存的文件，T3 Code 更新后可能不完整（[说明](../design/t3-runner.md)）。
 
 ## 编写外部执行器插件（`zeno-runner-v1`）
 
@@ -98,11 +100,13 @@ T3 Code 线程使用 T3 Code 自己的权限设置，Zeno 看不到。模型列�
      "manages_worktree": false,
      "supports_followup": true,
      "supports_model_catalog": false,
-     "supports_open_external": false
+     "supports_open_external": false,
+     "supports_read_only": false
    }
    ```
+   `supports_read_only`（默认 `false`）：以 `"design_only": true` 启动的会话不做任何改动，后续跟进也一样。**没有声明它的插件，在对话权限为「逐项确认」（默认）时会被问 Zeno 拒绝**，新对话和续接的对话都是如此。
 2. `<cmd> start` ← 从 `stdin` 读取 `StartSessionRequest` JSON，返回 `{ "session_id", "worktree_path?", "branch?", "link?", "provider?", "model?" }`。
-3. `<cmd> status <session_id> [--messages <N>]` → 返回 `SessionSnapshot` JSON（`state` 为 `running|idle|completed|failed|cancelled`，以及 `messages`、`provider`、`model`、`branch`、`worktree_path` 等）。
+3. `<cmd> status <session_id> [--messages <N>]` → 返回 `SessionSnapshot` JSON（`state` 为 `running|idle|completed|failed|cancelled`，以及 `messages`、`provider`、`model`、`branch`、`worktree_path`、`error`、`waiting_for_owner` 等）。Zeno 会去除 `messages` 与 `error` 里的敏感信息。`running` 的回合需要主人在你的应用里回答或批准时，返回 `"waiting_for_owner": true`；Zeno 会显示「等你处理」，并用 `link`（http 或 https，手机端只打开 https）提供打开入口。在问 Zeno 里，`idle` 要等本轮的新回复出现后才算结束，此前 Zeno 会继续等待。
 4. `<cmd> send <session_id>`（当 `supports_followup: true` 时可选）← 从 `stdin` 读取 `{ "message", "mode?" }`。
 5. `<cmd> stop <session_id>`（可选）→ 中止正在运行的回合并保留已流式输出的内容与续接句柄。
 6. `<cmd> models`（当 `supports_model_catalog: true` 时可选）→ 返回 `{ "default?", "providers": [...] }`。

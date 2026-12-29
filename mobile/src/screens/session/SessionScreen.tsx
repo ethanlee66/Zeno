@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { cardState, t } from "../../i18n";
+import { cardState, t, toolTitle } from "../../i18n";
 import { Icon } from "../../Icons";
 import { latestQuestion } from "../../logic/choice.ts";
 import { isLongRich, type Card, type Delivered, type Snapshot } from "../../logic/model.ts";
 import { ownerText, withLead, withoutPlan, type NextInput } from "../../logic/session.ts";
+import { WAITING_STEP } from "../../logic/trace.ts";
 import type { Desk, Route } from "../../nav";
 import { Fold, Rich } from "../../Rich";
 import { TopBar } from "../../Screen";
@@ -32,6 +33,7 @@ import { Dictating } from "../../voice/useVoice";
 function SessionState({ card, session, planReady }: { card: Card; session: TaskSession; planReady: boolean }) {
   const phase = session.state.reading?.phase;
   if (session.running) {
+    if (session.state.reading?.waiting) return <StateLine text={toolTitle(WAITING_STEP)} tone="amber" small />;
     if (card.designPhase === "design") return <StateLine text={t.session.planWriting} tone="live" small />;
     if (card.designPhase === "dispatching") return <StateLine text={t.session.planDispatching} tone="live" small />;
     return <StateLine text={t.state.session.running} tone="live" small />;

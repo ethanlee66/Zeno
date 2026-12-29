@@ -460,7 +460,7 @@ const ask = {
       read_file: "读取文件", write_file: "写入文件", edit_file: "编辑文件",
       run_command: "运行命令", search_web: "网络搜索", read_url_content: "读取网页",
       grep_search: "代码搜索", find_by_name: "查找文件", list_dir: "浏览目录",
-      invoke_subagent: "调用子代理", update_steps: "更新任务进度", show_html: "展示页面",
+      invoke_subagent: "调用子代理", update_steps: "更新任务进度", show_html: "展示页面", waiting_for_owner: "等你处理",
       read: "读取文件", write: "写入文件", edit: "编辑文件", multiedit: "批量编辑",
       bash: "运行命令", websearch: "网络搜索", webfetch: "读取网页",
       grep: "代码搜索", glob: "查找文件", agent: "调用子代理", task: "委派任务", todowrite: "更新任务进度",

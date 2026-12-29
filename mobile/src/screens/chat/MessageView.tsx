@@ -10,10 +10,10 @@ import { pickedOptions, splitChoices, type Choice } from "../../logic/choice.ts"
 import type { Child } from "../../logic/children.ts";
 import { findCard, type Card, type Snapshot } from "../../logic/model.ts";
 import { routeOf } from "../../logic/spawns.ts";
-import { countSteps, formatStepArgs, latestPlan, visibleSteps, type PlanItem, type TracePlan } from "../../logic/trace.ts";
+import { countSteps, formatStepArgs, isWaitingStep, latestPlan, visibleSteps, waitingLink, type PlanItem, type TracePlan } from "../../logic/trace.ts";
 import { animateLayout } from "../../motion";
 import type { Route } from "../../nav";
-import { Rich } from "../../Rich";
+import { Rich, openLink } from "../../Rich";
 import { useTheme } from "../../theme";
 import { useReveal } from "../../useReveal";
 import { Dot, ItemCard, Link, Press, Txt, styles } from "../../ui";
@@ -83,7 +83,7 @@ function StepMark({ step }: { step: Step }) {
   if (step.kind === "thinking") return <Dot color={c.inkMuted} size={5} />;
   switch (step.state) {
     case "running":
-      return <Spinner size={14} />;
+      return isWaitingStep(step) ? <Dot color={c.amberDot} size={6} /> : <Spinner size={14} />;
     case "failed":
       return <Icon name="close" size={14} color={c.danger} />;
     case "stopped":
@@ -267,6 +267,7 @@ function Steps({ steps, running, failed }: { steps: Step[]; running: boolean; fa
   const liveLine = current
     ? [toolTitle(current.tool), current.detail].filter(Boolean).join(" · ")
     : summarizeSteps(shown);
+  const link = current ? waitingLink(current) : null;
   const toggle = () => {
     animateLayout(220);
     setOpen(!open);
@@ -276,17 +277,20 @@ function Steps({ steps, running, failed }: { steps: Step[]; running: boolean; fa
       {plan && <PlanBox plan={plan} running={running} />}
       {shown.length > 0 && (
         <View>
-          <Press onPress={toggle} expanded={open}>
-            <View style={[styles.line, local.steps]}>
-              {current && <Spinner size={14} />}
-              <Txt size="small" tone="inkMuted" lines={1} style={local.factText}>
-                {liveLine}
-              </Txt>
-              <View style={open && local.turned}>
-                <Icon name="down" size={15} color={c.inkMuted} />
+          <View style={[styles.line, local.live]}>
+            <Press onPress={toggle} expanded={open} style={link ? local.factText : styles.shrink}>
+              <View style={[styles.line, local.steps]}>
+                {current && <StepMark step={current} />}
+                <Txt size="small" tone="inkMuted" lines={1} style={local.factText}>
+                  {liveLine}
+                </Txt>
+                <View style={open && local.turned}>
+                  <Icon name="down" size={15} color={c.inkMuted} />
+                </View>
               </View>
-            </View>
-          </Press>
+            </Press>
+            {link && <Link label={t.chat.htmlOpen} onPress={() => openLink(link)} />}
+          </View>
           {open && (
             <View style={[local.stepList, { borderLeftColor: c.line }]}>
               {shown.map((s) => (
@@ -594,6 +598,7 @@ const local = StyleSheet.create({
   factText: { flexShrink: 1 },
   reply: { gap: 8, paddingHorizontal: 4 },
   steps: { gap: 6, minHeight: 28 },
+  live: { gap: 14 },
   traceWrap: { gap: 6 },
   planBox: { borderRadius: 12, borderCurve: "continuous", borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 6 },
   planHead: { gap: 6, minHeight: 24 },

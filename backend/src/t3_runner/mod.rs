@@ -4,8 +4,8 @@
 use crate::{
     events::redact,
     runners::{
-        DefaultModelSelection, ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
-        RunnerCapabilities, SessionMessage, SessionSnapshot, SessionState, StartSessionRequest,
+        DefaultModelSelection, MAX_STATUS_MESSAGES, ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
+        RUNNER_STRIP_ENV, RunnerCapabilities, SessionMessage, SessionSnapshot, SessionState, StartSessionRequest,
         parse_json_output, trim_opt, valid_git_ref, valid_model_token, valid_option_token,
         valid_session_id,
     },
@@ -81,36 +81,24 @@ pub fn find_t3_bin(root: &Path) -> Result<PathBuf> {
         })
 }
 
-fn run_t3_for_domain(
-    root: &Path,
-    sub_args: &[String],
-    timeout: f64,
-    stdin: Option<&str>,
-    domain: Option<&str>,
-) -> Result<runtime::Output> {
-    let mut args = vec![find_t3_bin(root)?.to_string_lossy().into_owned()];
-    args.extend_from_slice(sub_args);
-    let (extra_env, base_strip) = crate::runners::session_env_and_strip_for(root, domain, None, None);
-    let mut strip: Vec<&str> = base_strip.to_vec();
-    strip.push("T3_ACP_*");
-    Ok(runtime::run_with_env(
-        root,
-        &args,
-        timeout,
-        None,
-        stdin,
-        &extra_env,
-        &strip,
-    ))
-}
-
 fn run_t3(
     root: &Path,
     sub_args: &[String],
     timeout: f64,
     stdin: Option<&str>,
 ) -> Result<runtime::Output> {
-    run_t3_for_domain(root, sub_args, timeout, stdin, None)
+    let mut args = vec![find_t3_bin(root)?.to_string_lossy().into_owned()];
+    args.extend_from_slice(sub_args);
+    let strip = [RUNNER_STRIP_ENV, &["T3_ACP_*"]].concat();
+    Ok(runtime::run_with_env(
+        root,
+        &args,
+        timeout,
+        None,
+        stdin,
+        &BTreeMap::new(),
+        &strip,
+    ))
 }
 
 fn run_t3_ok(
@@ -133,6 +121,7 @@ fn looks_like_unregistered_project(stderr: &str, stdout: &str) -> bool {
         "not a project",
         "project not found",
         "no project",
+        "no t3 code project matches",
         "add the project",
         "t3 project add",
         "unknown project",
@@ -185,6 +174,8 @@ pub fn manifest(root: &Path) -> Value {
         supports_followup: true,
         supports_model_catalog: true,
         supports_open_external: true,
+        // The CLI has no read-only switch: its threads run with full access.
+        supports_read_only: false,
         worktree_root: Some(worktree_root(root)),
     };
     let mut val = serde_json::to_value(caps).unwrap_or_else(|_| json!({}));
@@ -234,10 +225,10 @@ pub fn start(root: &Path, req: &StartSessionRequest) -> Result<Value> {
         }
     }
     let args = build_start_args(root, req, effective_base.as_deref());
-    let mut out = run_t3_for_domain(root, &args, 25.0, Some(prompt), req.domain.as_deref())?;
+    let mut out = run_t3(root, &args, 25.0, Some(prompt))?;
     if out.code != 0 && looks_like_unregistered_project(&out.stderr, &out.stdout) {
         register_project(root, &req.workspace_path, req.project_title.as_deref())?;
-        out = run_t3_for_domain(root, &args, 25.0, Some(prompt), req.domain.as_deref())?;
+        out = run_t3(root, &args, 25.0, Some(prompt))?;
     }
     if out.code != 0 {
         return Err(format!(
@@ -283,21 +274,6 @@ pub fn start(root: &Path, req: &StartSessionRequest) -> Result<Value> {
     }))
 }
 
-pub fn is_thread_active(t3_doc: &Value) -> bool {
-    let t = if t3_doc["thread"].is_object() {
-        &t3_doc["thread"]
-    } else {
-        t3_doc
-    };
-    !s(&t["activeRunId"]).trim().is_empty()
-        || t["blockedOnThreadWait"] == true
-        || t["pendingRequestCount"].as_u64().unwrap_or(0) > 0
-        || matches!(
-            s(&t["status"]).trim().to_ascii_lowercase().as_str(),
-            "running" | "working" | "in_progress" | "executing" | "queued" | "pending" | "waiting" | "starting"
-        )
-}
-
 pub fn status(root: &Path, session_id: &str, messages: usize) -> Result<Value> {
     let tid = session_id.trim();
     if !valid_session_id(tid) {
@@ -306,7 +282,7 @@ pub fn status(root: &Path, session_id: &str, messages: usize) -> Result<Value> {
     let mut args = base_args(root, &["thread", "show"]);
     args.extend([
         "--messages".into(),
-        messages.clamp(1, 20).to_string(),
+        messages.clamp(1, MAX_STATUS_MESSAGES).to_string(),
         "--json".into(),
         tid.into(),
     ]);
@@ -324,16 +300,9 @@ pub fn status(root: &Path, session_id: &str, messages: usize) -> Result<Value> {
     if !known {
         return Err("T3 返回的会话状态缺少状态字段".into());
     }
-    let state = if is_thread_active(&doc) {
-        SessionState::Running
-    } else {
-        match s(&t["status"]).trim().to_ascii_lowercase().as_str() {
-            "failed" | "error" => SessionState::Failed,
-            "cancelled" | "canceled" | "aborted" => SessionState::Cancelled,
-            "completed" | "done" => SessionState::Completed,
-            _ => SessionState::Idle,
-        }
-    };
+    let waiting_for_owner = t["pendingRequestCount"].as_u64().unwrap_or(0) > 0;
+    let active = waiting_for_owner || !s(&t["activeRunId"]).trim().is_empty() || t["blockedOnThreadWait"] == true;
+    let state = if active { SessionState::Running } else { SessionState::parse(&s(&t["status"])) };
     let raw_msgs = doc["messages"]
         .as_array()
         .or_else(|| t["messages"].as_array());
@@ -347,6 +316,7 @@ pub fn status(root: &Path, session_id: &str, messages: usize) -> Result<Value> {
     }
     let snap = SessionSnapshot {
         state,
+        waiting_for_owner,
         started_at: first_str(t, &["createdAt", "created_at", "startedAt", "started_at"]).map(str::to_string),
         updated_at: first_str(t, &["updatedAt", "updated_at"]).map(str::to_string),
         messages: msgs,
@@ -355,7 +325,9 @@ pub fn status(root: &Path, session_id: &str, messages: usize) -> Result<Value> {
         model: first_str(t, &["model"]).map(str::to_string),
         branch: first_str(t, &["branch"]).map(str::to_string),
         worktree_path: first_str(t, &["worktreePath", "worktree_path"]).map(str::to_string),
-        error: first_str(t, &["error", "lastError"]).map(str::to_string),
+        error: first_str(&doc, &["error"])
+            .or_else(|| first_str(t, &["error", "lastError"]))
+            .map(str::to_string),
         progress: None,
     };
     serde_json::to_value(snap).map_err(|e| e.to_string())
@@ -370,12 +342,9 @@ pub fn send(root: &Path, session_id: &str, message: &str) -> Result<Value> {
     if msg.is_empty() {
         return Err("消息内容不能为空".into());
     }
-    let bound_domain = crate::proposals::list(root, None, None, Some(tid))
-        .ok()
-        .and_then(|v| v["proposals"].as_array().and_then(|arr| arr.first()).and_then(|p| p["domain"].as_str()).map(str::to_string));
     let mut args = base_args(root, &["thread", "send"]);
     args.extend(["--json".into(), tid.into(), "-".into()]);
-    let out = run_t3_for_domain(root, &args, 25.0, Some(msg), bound_domain.as_deref())?;
+    let out = run_t3(root, &args, 25.0, Some(msg))?;
     if out.code != 0 {
         return Err(format!(
             "t3 thread send 失败（exit {}）：{}",

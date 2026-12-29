@@ -1,13 +1,14 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle, ChevronRight, Circle, CircleCheck, CircleDot, CirclePlay, CircleSlash, Compass, FilePenLine, FileText,
-  FolderOpen, GitFork, Globe, ListChecks, Loader2, Search, Sparkles,
+  FolderOpen, GitFork, Globe, Hourglass, ListChecks, Loader2, Search, Sparkles,
 } from "lucide-react";
 import { useT } from "../../i18n";
 import type { ChatThoughtRecord, ChatToolRecord } from "../../types";
 import { cn } from "../../utils/cn";
 import { useCopyFeedback } from "../../utils/common";
 import { MarkdownBody } from "../MarkdownBody";
+import { ExtLink } from "../sources/AuthBannerBits";
 import { Collapsible, CopyIcon, Tooltip } from "../ui";
 import {
   buildAgentTraceSteps, buildTraceSummaryText, currentPlanItem, formatWorkDuration, latestPlan, liveActivity, withoutPlanUpdates,
@@ -33,7 +34,7 @@ function RowChevron({ open, quiet = false }: { open: boolean; quiet?: boolean })
 }
 
 function TraceKindIcon({ kind, status }: { kind: TraceVisualKind; status: AgentTraceStep["status"] }) {
-  if (status === "running") {
+  if (status === "running" && kind !== "waiting") {
     return <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-2" aria-hidden="true" />;
   }
   if (status === "error") {
@@ -50,6 +51,7 @@ function TraceKindIcon({ kind, status }: { kind: TraceVisualKind; status: AgentT
     case "web": return <Globe className={cls} aria-hidden="true" />;
     case "subagent": return <GitFork className={cls} aria-hidden="true" />;
     case "plan": return <ListChecks className={cls} aria-hidden="true" />;
+    case "waiting": return <Hourglass className={cls} aria-hidden="true" />;
     default: return <Compass className={cls} aria-hidden="true" />;
   }
 }
@@ -57,9 +59,12 @@ function TraceKindIcon({ kind, status }: { kind: TraceVisualKind; status: AgentT
 const LiveWorkingTimer = memo(function LiveWorkingTimer({
   startedAt,
   fallbackSeconds,
+  waiting,
 }: {
   startedAt?: string;
   fallbackSeconds?: number;
+  /** Nothing is being worked on until the owner answers. */
+  waiting: boolean;
 }) {
   const t = useT().ask.process;
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -79,7 +84,7 @@ const LiveWorkingTimer = memo(function LiveWorkingTimer({
 
   return (
     <span role="status" className="text-xs tabular-nums text-ink-3">
-      {t.workingFor(formatWorkDuration(elapsed))}
+      {(waiting ? t.workedFor : t.workingFor)(formatWorkDuration(elapsed))}
     </span>
   );
 });
@@ -330,7 +335,7 @@ export function AgentProcessPanel({
   startedAt,
   headerExtra,
 }: AgentProcessPanelProps) {
-  const t = useT().ask.process;
+  const { process: t, htmlView } = useT().ask;
   const [manualOpen, setManualOpen] = useState<{ open: boolean; follow: boolean } | null>(null);
 
   const { steps, plan } = useMemo(() => {
@@ -356,24 +361,27 @@ export function AgentProcessPanel({
     return (
       <section className="w-full min-w-0">
         <div className="flex min-h-7 min-w-0 items-center justify-between gap-2">
-          <LiveWorkingTimer startedAt={startedAt} fallbackSeconds={durationSeconds} />
+          <LiveWorkingTimer startedAt={startedAt} fallbackSeconds={durationSeconds} waiting={live.kind === "waiting"} />
           {headerExtra}
         </div>
         {plan && <TaskList plan={plan} />}
-        <button
-          type="button"
-          disabled={!hasSteps}
-          aria-expanded={hasSteps ? expanded : undefined}
-          onClick={toggle}
-          className={cn(ROW_CLS, hasSteps ? OPENS_CLS : "cursor-default")}
-        >
-          <TraceKindIcon kind={live.kind} status="running" />
-          <span className="min-w-0 truncate">
-            {live.prefix}
-            {live.primary && <span className={cn(live.mono && "font-mono")}>{live.prefix ? " " : ""}{live.primary}</span>}
-          </span>
-          {hasSteps && <RowChevron open={expanded} />}
-        </button>
+        <div className="flex min-w-0 items-center gap-3 text-xs">
+          <button
+            type="button"
+            disabled={!hasSteps}
+            aria-expanded={hasSteps ? expanded : undefined}
+            onClick={toggle}
+            className={cn(ROW_CLS, hasSteps ? OPENS_CLS : "cursor-default")}
+          >
+            <TraceKindIcon kind={live.kind} status="running" />
+            <span className="min-w-0 truncate">
+              {live.prefix}
+              {live.primary && <span className={cn(live.mono && "font-mono")}>{live.prefix ? " " : ""}{live.primary}</span>}
+            </span>
+            {hasSteps && <RowChevron open={expanded} />}
+          </button>
+          {live.link && <ExtLink href={live.link} label={htmlView.open} className="text-ink-2 hover:text-ink" />}
+        </div>
         <Collapsible open={expanded} mountOnFirstOpen className="grid-cols-[minmax(0,1fr)]" innerClassName="min-w-0">
           {stepList}
         </Collapsible>

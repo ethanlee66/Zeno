@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { load } from "./load.mjs";
 
-const { answersOf, splitTurn } = await load("src/components/session/turnParts.ts");
+const { answersOf, splitTurn, waitingCall } = await load("src/components/session/turnParts.ts");
+const { buildAgentTraceSteps, liveActivity } = await load("src/components/ask/agentTraceHelpers.ts");
+const { tr } = await load("src/i18n/index.tsx");
 const { buildTurnGroups } = await load("src/components/sessionDetailHelpers.ts");
 const ev = (seq, kind, over = {}) => ({ seq, turn: 1, kind, ts: `t${seq}`, ...over });
 const split = (events, messages = []) => {
@@ -26,4 +28,21 @@ test("a reply that was complete before the message is shown as it is stored", ()
   const messages = [{ role: "user", text: "go" }, { role: "assistant", text: "All fine." }, { role: "user", text: "sure?", steer: true }, { role: "assistant", text: "Yes" }];
   assert.deepEqual(split(events, messages).before, [[[], "All fine.", "sure?", "t3"]]);
   assert.deepEqual(answersOf([{ role: "user", text: "go" }, { role: "assistant", text: "x" }]), []);
+});
+
+test("a session that waits for the owner says so in its live line, with a link that can be opened", () => {
+  const live = (link, before = []) => {
+    const { prefix, kind, link: open } = liveActivity(buildAgentTraceSteps([...before, waitingCall({ state: "running", waiting_for_owner: true, link })]), true);
+    return [prefix, kind, open];
+  };
+  const label = tr().ask.process.tools.waiting_for_owner;
+  const ran = { id: "1", name: "run_command", status: "complete", order: 1, arguments: { CommandLine: "ls" } };
+  assert.deepEqual(live("https://app.example.com/t/1", [ran]), [label, "waiting", "https://app.example.com/t/1"]);
+  assert.deepEqual(live(undefined), [label, "waiting", undefined]);
+  assert.deepEqual(live("javascript:alert(1)"), [label, "waiting", undefined]);
+  const answered = { ...waitingCall({ waiting_for_owner: true }), status: "complete" };
+  assert.equal(liveActivity(buildAgentTraceSteps([ran, answered]), false).primary, "ls");
+  assert.equal(liveActivity(buildAgentTraceSteps([answered]), false).prefix, tr().ask.process.preparing);
+  assert.equal(waitingCall({ state: "running" }), undefined);
+  assert.equal(waitingCall(null), undefined);
 });

@@ -1,7 +1,7 @@
 //! Turns answered by a local CLI or a task runner.
 use super::{
     ChatToolRecord, EnginePref, HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, RETRIEVAL_MAX_CHARS,
-    engine_pref::{chat_cli_config, external_effort_options}, history::{history_window_indexed, main_context_block},
+    engine_pref::chat_cli_config, external::run_external_chat, history::{history_window_indexed, main_context_block},
     records::{NativeHandle, RULES_REV}, retrieval::retrieval_block_capped, rewind, runs::{DeliveredSteer, SteerMode, steer_engine_text},
     system_context::cli_permission_rules, tools::{audit_snapshot_diff, record_chat_usage, todo_snapshot},
     turn::{
@@ -12,10 +12,10 @@ use super::{
 };
 use crate::{
     brain::{self, providers}, chat_attachments::{self, StoredAttachment}, chat_permissions, dispatch::turns,
-    events::redact, i18n::Locale, prompts, runners::ModelCatalog, util,
+    events::redact, i18n::Locale, prompts, util,
 };
 use serde_json::{Value, json};
-use std::{fs, path::{Path, PathBuf}, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::Arc};
 
 pub(super) const HISTORY_MIN_CHARS: usize = 2000;
 const CONTEXT_BUDGET_CHARS: usize = 24_000;
@@ -86,6 +86,10 @@ fn cli_resumed_turn_prompt(main_events: &str, retrieval: &str, permission_rules:
     parts.join("\n\n")
 }
 
+pub(super) fn session_title(ctx: &TurnCtx) -> String {
+    if ctx.session.title.trim().is_empty() { format!("问 Zeno ({})", ctx.session_id) } else { ctx.session.title.clone() }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_task_runner_chat(
     root: &Path,
@@ -102,121 +106,9 @@ fn run_task_runner_chat(
 ) -> std::result::Result<(), TurnError> {
     let stop = || ctx.run_cancel.is_cancelled();
     let provider = local_pref.provider.as_str();
-    let title = if ctx.session.title.trim().is_empty() {
-        format!("问 Zeno ({})", ctx.session_id)
-    } else {
-        ctx.session.title.clone()
-    };
+    let title = session_title(ctx);
 
     let native_ctx = local_pref.native_context(run_cfg.chat_permission_mode);
-
-    if provider.starts_with("external:") {
-        let runner = crate::runners::registry::get_by_id(root, provider)
-            .ok_or_else(|| TurnError::msg(format!("外部执行器未注册或不可用：{provider}")))?;
-        let mut gate = CliDeltaGate::default();
-        let mut active_sid = resume_id.map(str::to_string);
-        let mut baseline_msg_count = 0usize;
-        let mut baseline_last_asst = String::new();
-        if let Some(ref sid) = active_sid {
-            if let Ok(prev_snap) = runner.poll_status(root, sid, 50, 5.0) {
-                baseline_msg_count = prev_snap.messages.len();
-                if let Some(prev_asst) = prev_snap.messages.iter().rfind(|m| m.role == "assistant") {
-                    baseline_last_asst = prev_asst.text.clone();
-                }
-            }
-            let prompt_to_send = resumed_prompt.unwrap_or(full_prompt);
-            if runner.send_followup(root, sid, prompt_to_send).is_err() {
-                active_sid = None;
-                baseline_msg_count = 0;
-                baseline_last_asst.clear();
-            }
-        }
-        if active_sid.is_none() {
-            let cat = if local_pref.effort.is_empty() { ModelCatalog::default() } else { runner.list_models(root) };
-            let ext_ws = crate::runners::managed_cli::chat_workspace_dir(root, &ctx.session_id);
-            let _ = fs::create_dir_all(&ext_ws);
-            let req = crate::runners::StartSessionRequest {
-                workspace_path: ext_ws.to_string_lossy().into_owned(),
-                title,
-                prompt: full_prompt.to_string(),
-                workspace_kind: crate::task_session::SESSION_DIR.into(),
-                design_only: run_cfg.chat_permission_mode == brain::ChatPermissionMode::Review,
-                use_worktree: false,
-                domain: Some(ctx.domain.clone()),
-                todo_id: ctx.effective_todo_id.clone(),
-                provider: (!local_pref.instance.is_empty()).then(|| local_pref.instance.clone()),
-                model: (!local_pref.model.trim().is_empty()).then(|| local_pref.model.clone()),
-                model_options: external_effort_options(&cat, local_pref),
-                ..Default::default()
-            };
-            let started = runner.start_session(root, &req).map_err(TurnError::msg)?;
-            active_sid = Some(started.session_id);
-        }
-        let sid = active_sid.unwrap();
-        let mut last_reply = String::new();
-        let mut saw_new_turn_asst = baseline_msg_count == 0 && baseline_last_asst.is_empty();
-        let deadline = (run_cfg.timeout_seconds > 0)
-            .then(|| std::time::Instant::now() + std::time::Duration::from_secs(run_cfg.timeout_seconds));
-        loop {
-            if stop() {
-                let _ = runner.stop_session(root, &sid);
-                st.cancelled = true;
-                break;
-            }
-            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-                let _ = runner.stop_session(root, &sid);
-                st.error = Some(format!("本轮执行超过 {} 分钟上限，已被中断", (run_cfg.timeout_seconds / 60).max(1)));
-                break;
-            }
-            match runner.poll_status(root, &sid, 50, 10.0) {
-                Ok(snap) => {
-                    if let Some(asst) = snap.messages.iter().rfind(|m| m.role == "assistant") {
-                        if !saw_new_turn_asst
-                            && (snap.messages.len() > baseline_msg_count || asst.text != baseline_last_asst)
-                        {
-                            saw_new_turn_asst = true;
-                        }
-                        if saw_new_turn_asst && asst.text != last_reply {
-                            if asst.text.len() > last_reply.len() && asst.text.starts_with(&last_reply) {
-                                let chunk = &asst.text[last_reply.len()..];
-                                let delta = gate.push(chunk);
-                                if !delta.is_empty() { emit("delta", json!({"text": delta})); }
-                            }
-                            last_reply = asst.text.clone();
-                        }
-                    }
-                    if snap.state.is_terminal() {
-                        if snap.state == crate::runners::SessionState::Failed {
-                            st.error = Some(redact(&snap.error.unwrap_or_else(|| "外部执行器执行失败".into()), 220));
-                        } else if snap.state == crate::runners::SessionState::Cancelled {
-                            st.cancelled = true;
-                        }
-                        break;
-                    }
-                }
-                Err(e) => {
-                    st.error = Some(redact(&e, 220));
-                    break;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(180));
-        }
-        let tail = gate.finish();
-        if !tail.is_empty() { emit("delta", json!({"text": tail})); }
-        st.native_handle = Some(NativeHandle {
-            provider: provider.to_string(),
-            session_id: sid,
-            context: Some(native_ctx),
-        });
-        if st.error.is_none() && !st.cancelled {
-            st.final_text = providers::redact_secrets(&last_reply).trim().into();
-            if !st.final_text.is_empty() && !gate.emitted { emit("delta", json!({"text": st.final_text})); }
-            st.handled = true;
-        } else {
-            st.final_text = gate.streamed;
-        }
-        return Ok(());
-    }
 
     let spawn_pair = spawn.and_then(|g| turns::url().map(|url| (g.nonce.clone(), url)));
     let spawn_ref = spawn_pair.as_ref().map(|(n, u)| (n.as_str(), u.as_str()));
@@ -440,11 +332,16 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     });
 
     if !providers::STREAMING_CHAT_PROVIDERS.contains(&run_cfg.provider.as_str()) {
-        let res = run_task_runner_chat(
-            root, ctx, &run_cfg, local_pref, resume_id.as_deref(),
-            &full_prompt, resumed_prompt.as_deref(), staged.as_ref().map(|s| s.dir.as_path()),
-            spawn, st, emit,
-        );
+        let res = if external {
+            let resume = resume_id.as_deref().zip(resumed_prompt.as_deref());
+            run_external_chat(root, ctx, &run_cfg, &full_prompt, resume, st, emit)
+        } else {
+            run_task_runner_chat(
+                root, ctx, &run_cfg, local_pref, resume_id.as_deref(),
+                &full_prompt, resumed_prompt.as_deref(), staged.as_ref().map(|s| s.dir.as_path()),
+                spawn, st, emit,
+            )
+        };
         drop(staged);
         res?;
         for tc in st.tools_used.iter_mut().filter(|t| t.status == "running") {

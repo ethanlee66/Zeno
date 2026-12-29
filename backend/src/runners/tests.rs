@@ -217,7 +217,8 @@ case "$cmd" in
     echo '{"session_id":"ext-sess-101","title":"Demo task","branch":"feat/demo","link":"https://example.invalid/s/101"}'
     ;;
   status)
-    echo '{"state":"completed","updated_at":"2026-12-12T10:00:00Z","messages":[{"role":"user","text":"hi [ref:x1]"},{"role":"assistant","text":"completed cleanly"}]}'
+    long=$(printf 'x%.0s' $(seq 400))
+    echo '{"state":"completed","waiting_for_owner":true,"error":"quota exceeded, token=sk-abcdefghijklmnopqrstuvwxyz0123 '"$long"'","messages":[{"role":"user","text":"hi [ref:x1]"},{"role":"assistant","text":"completed cleanly"}]}'
     ;;
   send)
     cat >/dev/null
@@ -245,6 +246,7 @@ esac
     assert_eq!(active_runner_id(r), "external:demo");
     let caps = capabilities(r, None).unwrap();
     assert!(caps.manages_worktree && caps.supports_open_external);
+    assert!(!caps.supports_read_only, "a plugin that does not say so cannot run read-only");
     let started = start_session(r, None, &StartSessionRequest {
         workspace_path: r.to_string_lossy().into(),
         title: "Demo task".into(),
@@ -253,8 +255,10 @@ esac
     }).unwrap();
     assert_eq!(started.session_id, "ext-sess-101");
     let snap = poll_status(r, Some("external:demo"), "ext-sess-101", 6, 5.0).unwrap();
-    assert_eq!(snap.state, SessionState::Completed);
+    assert_eq!((snap.state, snap.waiting_for_owner), (SessionState::Completed, false), "only a running turn can wait");
     assert!(replied_after_nonce(&snap, "x1", &util::iso_now()));
+    let error = snap.error.unwrap();
+    assert!(error.starts_with("quota exceeded") && !error.contains("sk-abcdef") && error.chars().count() <= 321, "{error}");
     assert_eq!(send_followup(r, Some("external:demo"), "ext-sess-101", "follow up").unwrap()["ok"], true);
     assert_eq!(open_external(r, Some("external:demo"), "ext-sess-101", r).unwrap()["ok"], true);
 }

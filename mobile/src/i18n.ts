@@ -6,7 +6,7 @@ import * as todos from "./i18n/todos.ts";
 import type { Notice } from "./logic/chatter.ts";
 import type { Card, Target } from "./logic/model.ts";
 import type { Outcome, SessionPhase } from "./logic/results.ts";
-import { canonicalTool } from "./logic/trace.ts";
+import { WAITING_STEP, canonicalTool } from "./logic/trace.ts";
 import { largestUnit } from "./logic/time.ts";
 
 type AlertType = Exclude<Attention["type"], "resolved">;
@@ -159,6 +159,7 @@ const zh = {
       read: "读取文件",
       web: "访问网页",
       search: "联网搜索",
+      waiting: "等你处理",
       other: "调用工具",
     },
     fallbackChat: "本次对话都允许",
@@ -486,6 +487,7 @@ const en: Strings = {
       read: "Read a file",
       web: "Open a web page",
       search: "Search the web",
+      waiting: "Waiting for you",
       other: "Use a tool",
     },
     fallbackChat: "Allow for this chat",
@@ -689,6 +691,7 @@ const TOOLS: Record<string, ToolKind> = {
   Grep: "read",
   WebFetch: "web",
   WebSearch: "search",
+  [WAITING_STEP]: "waiting",
 };
 /** The computer's own titles are Chinese only, so both languages go by the normalized tool name. */
 export const toolTitle = (tool: string, s: Strings = t): string =>

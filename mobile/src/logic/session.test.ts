@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { stringsFor, toolTitle } from "../i18n.ts";
 import { parseCard, type Json } from "./model.ts";
 import {
   EVENTS,
@@ -20,6 +21,7 @@ import {
   withoutPlan,
   type Reading,
 } from "./session.ts";
+import { waitingLink } from "./trace.ts";
 
 const PROMPT = "## 任务\nFix the auth timeout.";
 let seq = 0;
@@ -193,6 +195,18 @@ test("other runners: messages without turns or events", () => {
     ["t2:u", "user", "q2", ""],
     ["t2:a", "assistant", "", "running"],
   ]);
+});
+
+test("a session that waits for the owner says so in its live line, with a link that can be opened", () => {
+  const messages = [{ role: "user", text: "q" }, { role: "assistant", text: "a" }];
+  const steps = (state: string, link: string, waiting = true) =>
+    lines(read(state, [], messages, {}, { waiting_for_owner: waiting, link })).at(-1)?.message.steps.map((s) => [toolTitle(s.tool, stringsFor("zh")), s.detail, s.state, waitingLink(s)]);
+  assert.deepEqual(steps("running", "https://app.example.com/t/1"), [["等你处理", "", "running", "https://app.example.com/t/1"]]);
+  assert.deepEqual(steps("running", ""), [["等你处理", "", "running", null]]);
+  assert.deepEqual(steps("running", "javascript:alert(1)"), [["等你处理", "", "running", null]]);
+  assert.deepEqual(steps("running", "https://app.example.com/t/1", false), []);
+  assert.deepEqual(steps("completed", ""), []);
+  assert.equal(read("completed", [], messages, {}, { waiting_for_owner: true }).waiting, false);
 });
 
 test("without a stored answer the summary stands in, only once it is over", () => {
