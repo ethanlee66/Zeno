@@ -55,7 +55,7 @@ const RATCHET_RULES = [
     id: "use-effect",
     title: "useEffect() call count",
     pattern: /\buseEffect\s*\(/g,
-    max: 179,
+    max: 178,
     fix: "Compute derived state during render and place event side effects in event handlers; do not net-increase useEffect(.",
   },
   {

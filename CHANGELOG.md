@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Materials, personalities and mecha suit-up for your Zeno**: in **Settings → General → Appearance**, pick a material (fur, smooth, metal, slime or a 3D-turning Iron Man–style mecha with suit-up and visor toggle), a sixth mecha preset, and a motion personality (classic, lively, quiet or tsundere). Existing `z2-` logos keep decoding; phones need the updated app to read the new `z3-` format (older builds fall back to the standard logo and theme color).
 - **Your Zeno is on the phone too**: the phone app now draws the Zeno from **Settings → General → Appearance** with your line, your colors and its fur, instead of the standard one. While Zeno works it writes your line, as in the console. The phone takes over a change when you open the app. It needs the new app and the new Zeno on the computer; the icon on the home screen stays as it is.
 - **Stop works for T3 Code**: **Stop** in a to-do or in Ask Zeno now interrupts the T3 Code thread; until now it kept working. It needs the new T3 Code plugin (build and install it again). Zeno uses a credential that is valid for one minute, on this computer only, and revokes it right away.
+- **To-do sessions have the same buttons under a reply as Ask Zeno**: next to **Copy** there are now **Save to Obsidian** and **Share as image**, in to-dos and in child threads. **Share as image** lets you pick messages, then **Copy as image** or **Download**, also while the agent is still working on the next reply. Replies from before a message you sent into a running turn have the buttons too; until now they could not be copied.
 
 ### Changed
 
@@ -25,6 +26,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- **Dictation survives sharing**: starting **Share as image** in Ask Zeno while you dictate no longer throws the recording away. It ends there, and its text goes in the message box, unsent even with **Auto-send** on.
+- **Esc while sharing**: with a menu or the results panel open, `Esc` closes that and keeps the messages you picked.
 - **Work shows as child threads again with T3 Code as the default runner**: choosing a runner plugin as the default also made it answer in Ask Zeno. It has none of Zeno's tools, so it did the work itself, in its own thread, and nothing appeared in the list. The plugin now only does the work, and Zeno keeps answering with the CLI from **Settings → AI engine**, with the default model you chose for that CLI, or with Fast Brain. Existing threads without a choice of their own switch with the next message. In the model picker a program Zeno runs itself is no longer hidden behind the same one of a plugin, and plugins are marked **cannot hand out work**. The phone app needs the new version to show the right default in to-dos.
 - **No empty "Done" on the phone**: below the to-dos, the phone app shows **Done** only when there are finished to-dos, with their number and an arrow, so it no longer looks like the heading of an empty group.
 - **Errors stay red**: error messages in agent steps took on the theme color, so they were blue or green with such a theme.

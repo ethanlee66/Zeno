@@ -6,30 +6,41 @@ import { AnimatePresence, motion } from "motion/react";
 import { Copy, Download, LoaderCircle, Paperclip, X } from "lucide-react";
 import { useT } from "../../i18n";
 import { cn } from "../../utils/cn";
-import { SPRING_POP } from "../../utils/motion";
+import { FAST_EASE, SPRING_POP } from "../../utils/motion";
 import { FileTile, removeBtnClass } from "../AttachmentTile";
 import { EditNotice } from "../composer/EditNotice";
 import type { EditTarget } from "../composer/messageEdit";
 import type { SendAction } from "../composer/sendAction";
+import { useOwnEscape } from "../composer/useOwnEscape";
 import { ExpiredImage } from "../ExpiredImage";
 import { Button, Checkbox, Tooltip } from "../ui";
 import {
   CHAT_ATTACH_ACCEPT, formatBytes,
   isReadyAttachment, type AskAttachment, type ComposerAttachment,
 } from "./chatAttachments";
+import type { ShareSelection } from "./useShareSelection";
 import { ZenoComposerBox } from "./ZenoComposerBox";
 
-export function ShareBar({ count, allSelected, canSelectAll, exporting, onToggleAll, onCancel, onDownload, onCopy }: {
-  count: number; allSelected: boolean; canSelectAll: boolean; exporting: "copy" | "download" | null;
-  onToggleAll: () => void; onCancel: () => void; onDownload: () => void; onCopy: () => void;
+/** Takes the place of the message box while messages are picked. */
+export function ShareBar({ selection, closePanel }: {
+  selection: ShareSelection;
+  /** Closes a panel open next to the messages; false when there was none. Esc does that first. */
+  closePanel?: () => boolean;
 }) {
+  const { count, allSelected, canSelectAll, exporting, toggleAll, cancel, run } = selection;
   const tt = useT(), t = tt.ask.shareBar;
   const busy = exporting !== null, blocked = count === 0 || busy;
+  const ref = useRef<HTMLDivElement>(null);
+  useOwnEscape(ref, () => { if (!closePanel?.() && !busy) cancel(); });
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-[20px] border border-line-strong bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgb(28_25_23_/_0.04)]">
+    <motion.div
+      ref={ref}
+      initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={FAST_EASE}
+      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-[20px] border border-line-strong bg-surface px-3.5 py-2.5 shadow-[0_1px_2px_rgb(28_25_23_/_0.04)]"
+    >
       <div className="flex min-w-0 items-center gap-3">
         <label className={`flex shrink-0 items-center gap-1.5 text-xs font-medium text-ink-2 ${canSelectAll && !busy ? "cursor-pointer" : ""}`}>
-          <Checkbox shape="circle" checked={allSelected} onCheckedChange={onToggleAll} disabled={!canSelectAll || busy} aria-label={t.selectAll} />
+          <Checkbox shape="circle" checked={allSelected} onCheckedChange={toggleAll} disabled={!canSelectAll || busy} aria-label={t.selectAll} />
           {t.selectAll}
         </label>
         <span aria-hidden="true" className="h-7 w-px shrink-0 bg-line" />
@@ -39,15 +50,15 @@ export function ShareBar({ count, allSelected, canSelectAll, exporting, onToggle
         </div>
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
-        <Button variant="ghost" size="md" onClick={onCancel} disabled={busy}>{tt.common.cancel}</Button>
-        <Button variant="secondary" size="md" onClick={onDownload} disabled={blocked} loading={exporting === "download"}>
+        <Button variant="ghost" size="md" onClick={cancel} disabled={busy}>{tt.common.cancel}</Button>
+        <Button variant="secondary" size="md" onClick={() => run("download")} disabled={blocked} loading={exporting === "download"}>
           {exporting !== "download" && <Download className="h-3.5 w-3.5" />}{t.download}
         </Button>
-        <Button variant="primary" size="md" onClick={onCopy} disabled={blocked} loading={exporting === "copy"}>
+        <Button variant="primary" size="md" onClick={() => run("copy")} disabled={blocked} loading={exporting === "copy"}>
           {exporting !== "copy" && <Copy className="h-3.5 w-3.5" />}{t.copyImage}
         </Button>
       </div>
-    </div>
+    </motion.div>
   );
 }
 

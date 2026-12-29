@@ -18,7 +18,8 @@ export interface DictationWire {
   /** Turns the microphone off when `signal` aborts, however far it has got. */
   record: (signal: AbortSignal, onSeconds: (seconds: number) => void) => Promise<Take>;
   transcribe: (audio: Blob, signal: AbortSignal) => Promise<{ text: string; cloud: boolean }>;
-  write: (text: string) => void;
+  /** `interrupted`: something else ended the recording, so the owner may not have been done. */
+  write: (text: string, interrupted: boolean) => void;
   tell: (notice: DictationNotice, error?: unknown) => void;
 }
 
@@ -32,6 +33,7 @@ export function createDictation(wire: DictationWire, onChange: (state: Dictation
   let take: Take | null = null;
   let audio: Blob | null = null;
   let stopEarly = false;
+  let interrupted = false;
 
   function show(phase: VoiceRecordPhase, seconds = 0) {
     state = { phase, seconds };
@@ -50,7 +52,7 @@ export function createDictation(wire: DictationWire, onChange: (state: Dictation
     if (state.phase !== "idle") return;
     run = new AbortController();
     const { signal } = run;
-    stopEarly = false;
+    stopEarly = interrupted = false;
     show("starting");
     let sound: Blob;
     try {
@@ -85,6 +87,13 @@ export function createDictation(wire: DictationWire, onChange: (state: Dictation
     else if (state.phase === "recording") take?.stop();
   }
 
+  /** A stop that the owner did not ask for. */
+  function interrupt() {
+    if (state.phase !== "starting" && state.phase !== "recording") return;
+    interrupted = true;
+    stop();
+  }
+
   async function transcribe(sound: Blob) {
     const { signal } = run;
     audio = sound;
@@ -103,7 +112,7 @@ export function createDictation(wire: DictationWire, onChange: (state: Dictation
     show("idle");
     if (heard.cloud) wire.tell("cloudFallback");
     const text = heard.text.trim();
-    if (text) wire.write(text);
+    if (text) wire.write(text, interrupted);
     else wire.tell("emptyTranscript");
   }
 
@@ -111,7 +120,7 @@ export function createDictation(wire: DictationWire, onChange: (state: Dictation
     if (state.phase === "failed" && audio) void transcribe(audio);
   }
 
-  return { phase: () => state.phase, start, stop, cancel, retry };
+  return { phase: () => state.phase, start, stop, interrupt, cancel, retry };
 }
 
 export type Dictation = ReturnType<typeof createDictation>;

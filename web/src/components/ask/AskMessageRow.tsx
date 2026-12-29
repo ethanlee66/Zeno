@@ -1,7 +1,6 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
-import { motion } from "motion/react";
 import {
-  BookMarked, CircleAlert, CornerDownRight, Layers, LoaderCircle, Share, Timer, Wrench,
+  CircleAlert, CornerDownRight, Layers, LoaderCircle, Timer, Wrench,
   type LucideIcon,
 } from "lucide-react";
 import { tr, useT } from "../../i18n";
@@ -10,13 +9,13 @@ import type {
   ChatPermissionDecision, ChatPermissionMode, Draft, TokenUsage,
 } from "../../types";
 import { cn } from "../../utils/cn";
-import { formatStamp, useCopyFeedback } from "../../utils/common";
-import { EASE_OUT } from "../../utils/motion";
+import { formatStamp } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
+import { ReplyActions } from "../composer/ReplyActions";
 import { UserMessageActions } from "../composer/UserMessageActions";
 import { MarkdownBody } from "../MarkdownBody";
 import { useReplyImages, type ReplyImages } from "../ReplyPictures";
-import { Badge, Checkbox, CopyIcon, Tooltip } from "../ui";
+import { Badge, Tooltip } from "../ui";
 import type { LogoSign } from "../../logo/logoLine";
 import { ZenoLogo } from "../ZenoLogo";
 import { HtmlViews } from "../html-view/HtmlViews";
@@ -28,6 +27,7 @@ import { ChoiceCard, choiceStateOf } from "./ChoiceCard";
 import { DraftCard } from "./DraftCard";
 import { formatChatPermissionMode } from "./engineDisplay";
 import { PermissionCard } from "./PermissionCard";
+import { SelectableRow } from "./SelectableRow";
 import { steerCut } from "./ShareCards";
 import { eventKindLabel, isShareable } from "./ShareImage";
 import { extractConfiguredSources, SourceSetupCard } from "./SourceSetupCard";
@@ -120,42 +120,6 @@ function RunCost({ m }: { m: AskMessage }) {
           </span>
         ))}
       </span>
-    </Tooltip>
-  );
-}
-
-function CopyIconButton({ text, label }: { text: string; label?: string }) {
-  const t = useT().ask;
-  const { copied, copy } = useCopyFeedback();
-  const resolved = label ?? t.copyContent;
-  return (
-    <Tooltip content={resolved}>
-      <button type="button" onClick={() => copy(text)} aria-label={resolved} className="inline-flex items-center gap-1 rounded-chip px-1.5 py-1 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink">
-        <CopyIcon copied={copied} className="h-3.5 w-3.5" checkClassName="text-green" />
-        <span>{copied ? t.copied : t.copy}</span>
-      </button>
-    </Tooltip>
-  );
-}
-
-function ShareIconButton({ onClick }: { onClick: () => void }) {
-  const label = useT().ask.shareAsImage;
-  return (
-    <Tooltip content={label}>
-      <button type="button" onClick={onClick} aria-label={label} className="inline-flex items-center rounded-chip px-1.5 py-1 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink">
-        <Share className="h-3.5 w-3.5" />
-      </button>
-    </Tooltip>
-  );
-}
-
-function SaveNoteIconButton({ onClick }: { onClick: () => void }) {
-  const label = useT().notes.saveDialog.trigger;
-  return (
-    <Tooltip content={label}>
-      <button type="button" onClick={onClick} aria-label={label} className="inline-flex items-center gap-1 rounded-chip px-1.5 py-1 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink">
-        <BookMarked className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
     </Tooltip>
   );
 }
@@ -278,38 +242,12 @@ export interface MessageItemProps {
   editing: boolean;
 }
 
-function selectRowTone(selectable: boolean, selected: boolean): string {
-  if (!selectable) return "opacity-45";
-  if (selected) return "cursor-pointer bg-amber-50/80 ring-1 ring-amber-200/90";
-  return "cursor-pointer hover:bg-stone-100/80";
-}
-
 export const MessageItem = memo(function MessageItem({ selecting, selected, staggerOrder, ...props }: MessageItemProps) {
-  const t = useT().ask.shareBar;
   const { m, ctx } = props;
-  const selectable = selecting && isShareable(m);
   return (
-    <div
-      data-msg=""
-      onClick={selectable ? () => ctx.toggleSelect(m.id) : undefined}
-      className={selecting ? cn("-mx-2.5 flex items-start gap-3 rounded-2xl px-2.5 py-2 transition-colors", selectRowTone(selectable, selected)) : undefined}
-    >
-      {selecting && (
-        <motion.div
-          initial={{ opacity: 0, x: -8, scale: 0.85 }}
-          animate={{ opacity: 1, x: 0, scale: 1 }}
-          transition={{ delay: staggerOrder * 0.028, duration: 0.2, ease: EASE_OUT }}
-          className="shrink-0 pt-1"
-        >
-          {selectable
-            ? <Checkbox shape="circle" checked={selected} onCheckedChange={() => ctx.toggleSelect(m.id)} stopPropagation className="size-[22px] border-2 border-stone-400 bg-white shadow-sm" aria-label={selected ? t.unselectMsg : t.selectMsg} />
-            : <span className="block size-[22px]" />}
-        </motion.div>
-      )}
-      <div inert={selecting} className={selecting ? "pointer-events-none min-w-0 flex-1 select-none" : undefined}>
-        <MessageBody {...props} />
-      </div>
-    </div>
+    <SelectableRow selecting={selecting} selectable={isShareable(m)} selected={selected} onToggle={() => ctx.toggleSelect(m.id)} staggerOrder={staggerOrder}>
+      <MessageBody {...props} />
+    </SelectableRow>
   );
 });
 
@@ -440,9 +378,9 @@ function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ct
         )}
         {!running && (m.content || m.errorText || m.engine) && (
           <footer className="flex flex-wrap items-center gap-2.5 pt-0.5 text-xs text-ink-3">
-            {body && <CopyIconButton text={body} label={ta.copyAnswer} />}
-            {body && <SaveNoteIconButton onClick={() => ctx.saveToObsidian(m.id, body)} />}
-            <ShareIconButton onClick={() => ctx.startShare(m.id)} />
+            <span className="inline-flex items-center gap-1">
+              <ReplyActions text={body} onSaveNote={() => ctx.saveToObsidian(m.id, body)} onShare={() => ctx.startShare(m.id)} />
+            </span>
             <span className="ml-auto flex min-w-0 items-center gap-2">
               <RunCost m={m} />
               {clock && <Tooltip content={formatRunMeta(m)} side="left"><time className="cursor-default tabular-nums">{clock}</time></Tooltip>}

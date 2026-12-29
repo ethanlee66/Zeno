@@ -191,9 +191,9 @@ export function AskVoiceComposerBridge({
   const stateRef = useRef({ input, attachmentsCount, streaming, setInput, onAutoSend, onFocusInput });
   stateRef.current = { input, attachmentsCount, streaming, setInput, onAutoSend, onFocusInput };
   const { phase, seconds, dictation, attach } = useComposerDictation({
-    onTranscribed: (text) => {
+    onTranscribed: (text, interrupted) => {
       const cur = stateRef.current;
-      if (getVoiceState().autoSend && !cur.input.trim() && cur.attachmentsCount === 0 && !cur.streaming) {
+      if (!interrupted && getVoiceState().autoSend && !cur.input.trim() && cur.attachmentsCount === 0 && !cur.streaming) {
         cur.onAutoSend(text);
         return;
       }

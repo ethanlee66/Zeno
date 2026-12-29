@@ -64,6 +64,21 @@ test("a recording becomes text", async () => {
   assert.deepEqual([r.dictation.phase(), r.written, r.told], ["idle", ["hello"], []]);
 });
 
+test("text of a recording that something else ended says so, also after another try; the next one starts afresh", async () => {
+  const written = [];
+  const r = rig({ write: (text, interrupted) => written.push([text, interrupted]) });
+  await r.record();
+  r.dictation.interrupt();
+  await settle();
+  await r.fail("offline");
+  r.dictation.retry();
+  await r.answer("half a");
+  await r.recordAndStop();
+  r.dictation.interrupt();
+  await r.answer("whole");
+  assert.deepEqual(written, [["half a", true], ["whole", false]]);
+});
+
 test("a stop before the microphone is on takes effect as soon as it is", async () => {
   const r = rig();
   void r.dictation.start();
@@ -395,7 +410,7 @@ async function offered(t, stt, over = {}) {
   let html = "";
   try {
     html = renderToString(createElement(TooltipProvider, null, createElement(SessionDictation, { setText() {}, onFocusInput() {}, onToast() {} })));
-    bindDictationKeys({}, { phase: () => "idle", start: () => { starts += 1; }, stop() {}, cancel() {} });
+    bindDictationKeys({ getClientRects: () => [{}] }, { phase: () => "idle", start: () => { starts += 1; }, stop() {}, cancel() {} });
     listeners.keydown({ code: "KeyD", key: "d", metaKey: true, ctrlKey: false, shiftKey: true, altKey: false, keyCode: 68, repeat: false, preventDefault: () => { used += 1; }, stopImmediatePropagation() {} });
   } finally {
     for (const [name, d] of originals) { if (d) Object.defineProperty(globalThis, name, d); else delete globalThis[name]; }

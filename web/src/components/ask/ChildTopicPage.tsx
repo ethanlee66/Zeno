@@ -11,8 +11,9 @@ import { stripMarkdownToPlain } from "../../utils/richText";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { ChangesButton, ChangesRow } from "../changes/ChangesParts";
 import { useCodeChanges } from "../changes/useCodeChanges";
-import { SessionComposer, SessionQueuedMessages, useAgentSession, ZenoSessionThread } from "../session";
+import { SessionComposer, SessionQueuedMessages, useAgentSession, useSessionShare, ZenoSessionThread } from "../session";
 import { Badge, Button, Skeleton, Tooltip } from "../ui";
+import { ShareBar } from "./AskComposerParts";
 import { canRetryDispatch, childStatus, isWorking } from "./childTopics";
 import { QuestionPanel } from "./QuestionPanel";
 import { TopicDot, TopicStateText } from "./TopicStatus";
@@ -121,12 +122,14 @@ interface SessionViewProps {
 function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, onOpenMessage, onChanged, onToast, frame }: SessionViewProps) {
   const t = useT().ask.topics;
   const { repos } = useDomainRepos(todoId ? domain : undefined);
+  // Same key as the workbench: a to-do has one unsent message, wherever it is written.
+  const entityKey = todoId ? todoEntityKey({ domain, id: todoId }) : `s:${domain}:${proposalId}`;
   const session = useAgentSession({
     domain, todoId, proposalId, workbenchProposalSig: sig, repos: todoId ? repos : NO_REPOS, matchedRepo: null,
-    // Same key as the workbench: a to-do has one unsent message, wherever it is written.
-    entityKey: todoId ? todoEntityKey({ domain, id: todoId }) : `s:${domain}:${proposalId}`,
-    onChanged, onToast,
+    entityKey, onChanged, onToast,
   });
+  const share = useSessionShare({ proposals: session.sessionProposals, resetKey: entityKey, onToast });
+  const sharing = share.selection.selected !== null;
   const { dock, controller, placeholder } = usePlanDock({ session, plan, onAnswered: onChanged, onToast });
   const changes = useCodeChanges({ scope: todoId ? { domain, todoId } : { domain, proposalId: proposalId ?? "" }, title, session, onToast });
   const { scrollRef, contentRef, onScroll } = useStickToBottom();
@@ -142,7 +145,7 @@ function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, on
           {!session.proposalsLoaded && <div role="status" aria-label={t.loading} className="space-y-2"><Skeleton className="h-4 w-2/3" /><Skeleton className="h-4 w-1/2" /></div>}
           {hasSession && (
             <ZenoSessionThread
-              domain={domain} proposals={session.sessionProposals} runners={session.runnerModels?.runners} reloadSignal={session.reloadSignal}
+              domain={domain} share={share} proposals={session.sessionProposals} runners={session.runnerModels?.runners} reloadSignal={session.reloadSignal}
               onMessageId={(id) => onOpenMessage(domain, id)}
               onActiveChange={session.setSessionRunning} onLiveBranchChange={session.setLiveBranch}
               onNextInputChange={session.reportNextInput} onTurnSettled={changes.onTurnSettled} onSteered={session.reloadQueue}
@@ -157,9 +160,11 @@ function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, on
         </div>
       </div>
       {reclaimed && <p className="shrink-0 border-t border-line px-4 py-3 text-center text-xs text-ink-3">{t.viewOnly}</p>}
+      {sharing && <div className="shrink-0 px-4 pt-2 pb-4 sm:px-6"><div className={cn("mx-auto", WIDTH)}><ShareBar selection={share.selection} /></div></div>}
       {(todoId || session.hasBoundSession) && (
-        <div className="shrink-0">
-          {dock.step && <div className="px-6 sm:px-8"><div className={cn("mx-auto", WIDTH)}><QuestionPanel dock={dock} /></div></div>}
+        // Only hidden: the message box holds a recording that is still being transcribed.
+        <div className={sharing ? "hidden" : "shrink-0"}>
+          {!sharing && dock.step && <div className="px-6 sm:px-8"><div className={cn("mx-auto", WIDTH)}><QuestionPanel dock={dock} /></div></div>}
           <SessionComposer domain={domain} controller={controller} placeholder={placeholder} onToast={onToast} />
         </div>
       )}

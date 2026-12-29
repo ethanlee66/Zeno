@@ -1,22 +1,14 @@
 import { useRef } from "react";
 import { useT } from "../../i18n";
-import { isImeComposing, useWindowKeydown } from "../../utils/shortcuts";
 import { Button } from "../ui";
-import { overlayAbove } from "../voice/dictationShortcut";
 import type { EditTarget } from "./messageEdit";
+import { useOwnEscape } from "./useOwnEscape";
 
 /** Above the input while a message is being changed. A queued one says so itself, in its place in the queue. */
 export function EditNotice({ target, onCancel }: { target: EditTarget; onCancel: () => void }) {
   const tt = useT(), t = tt.ask.edit;
   const ref = useRef<HTMLDivElement>(null);
-  // Capture on window runs before every other Escape: closing the drawer, leaving the to-do or the input.
-  useWindowKeydown((e) => {
-    const el = ref.current;
-    if (e.key !== "Escape" || isImeComposing(e) || !el?.getClientRects().length || overlayAbove(el)) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    onCancel();
-  }, true);
+  useOwnEscape(ref, onCancel);
   return (
     <div ref={ref}>
       {target.kind === "sent" && (

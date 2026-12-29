@@ -96,7 +96,7 @@
   - `SubagentGroup`：这条回复派出的子话题与实时状态，点开进入子话题页；可停止、重试，等你定的点「看方案」。
   - 旧对话里的任务卡片、任务组和子任务显示为只读的一行（`legacyRows.ts`），点开是它的会话。
 - **语音输入（录音转写）**：「问 Zeno」、待办会话与子话题的输入框提供麦克风录音按钮（点击开始/停止、录音中红点计时、转写中 loading 态及「问 Zeno」里可选「转写后自动发送」，待办会话只填入输入框），快捷键 `⌘⇧D`（Windows/Linux 为 `Ctrl+Shift+D`）按住说话、点按切换、`Esc` 取消。转写在 macOS 26 及以上优先由本机完成（`zeno-speech`），不可用、失败或录音为 webm 时改用 `gemini-api` CLI，每次都提示「本次使用云端转写」；转写失败时保留录音，可重试或丢弃。手机端输入框有同样的麦克风按钮（按住说话、点按切换、移开松手取消），录音由电脑转写，结果只填入输入框。没有任何转写引擎时，按钮、快捷键与快捷键列表里的说明都不出现；装了 `gemini-api` 但用不了时，控制台的按钮变灰并写明原因。Demo 模式下不出现，也不访问本机凭据。
-- **附件与分享**：支持拖拽/选择图片与文档上传（`POST /api/chat/attachments/<session_id>`，文档以 `sandbox` 下载提供、不内联执行脚本）及多选消息生成分享图。
+- **附件与分享**：支持拖拽/选择图片与文档上传（`POST /api/chat/attachments/<session_id>`，文档以 `sandbox` 下载提供、不内联执行脚本）及多选消息生成分享图。回复下的按钮（`composer/ReplyActions.tsx`：复制、存到 Obsidian、分享为图片）和多选（`ask/useShareSelection.ts`、`ask/SelectableRow.tsx`）与待办会话、子话题页共用；会话的消息由 `session/useSessionShare.ts` 提供：选择期间跟随会话更新，选中的消息被撤回时结束选择，正在写的回复不能选。选择期间输入框只是隐藏，进行中的录音会停下并照常转写进输入框。
 
 ### 验证锚点
 - **源码锚点**：`web/src/components/ask/AskZenoWorkspace.tsx`、`web/src/components/AskZenoDrawer.tsx`、`web/src/components/ask/useAskZeno.ts`、`web/src/components/ask/AskMessageRow.tsx`、`web/src/components/ask/QuestionPanel.tsx`、`web/src/components/ask/useQuestionDock.ts`、`web/src/components/ask/usePlanDock.ts`、`web/src/components/ask/SubagentGroup.tsx`；后端 `backend/src/dispatch/`、`backend/src/chat_followup.rs`。
