@@ -68,6 +68,16 @@ pub fn resolve_listed(root: &Path, workspace_kind: &str, models: &Value) -> (Opt
     resolve_with(&cfg, workspace_kind, None, &mut |s| is_available(&list, s), &mut |_, _| {})
 }
 
+/// The default `runner_id` was given for itself, whether or not it is the active runner. `None`: it has none, or one it
+/// no longer lists.
+pub fn resolve_own(root: &Path, runner_id: &str, workspace_kind: &str) -> Option<ModelSel> {
+    let models = config::load(root).models_by_runner.remove(runner_id)?.models;
+    let mut list: Option<Vec<(String, String)>> = None;
+    resolve_with(&models, workspace_kind, None,
+        &mut |sel| is_available(list.get_or_insert_with(|| available(&crate::runners::list_models_for(root, Some(runner_id)))), sel),
+        &mut |_, _| {}).0
+}
+
 /// Whether the active runner has a default for this task type: its own row or the global one, stale or not.
 pub fn configured(root: &Path, workspace_kind: &str) -> bool {
     let (cfg, _) = effective(root, &config::load(root));

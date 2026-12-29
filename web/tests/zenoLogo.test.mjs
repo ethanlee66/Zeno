@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { load } from "./load.mjs";
 
 const { createLogoMotion, restingPose } = await load("src/logo/zenoLogoMotion.ts");
-const { DEFAULT_LOGO, LOGO_PRESETS, decodeLogo, encodeLogo } = await load("src/logo/logoStyle.ts");
+const { DEFAULT_LOGO, LOGO_PRESETS, MATERIAL_KEYS, PERSONALITY_KEYS, decodeLogo, encodeLogo } = await load("src/logo/logoStyle.ts");
 const { LINE_POINTS, SIGNS, centred, lineFromHand, outlineOf, placeBot } = await load("src/logo/logoLine.ts");
 const { logoMarkup } = await load("src/logo/logoDrawing.ts");
 
@@ -112,19 +112,69 @@ test("it comes to rest again after work, a poke, hovering and following the poin
   assert.deepEqual(rest.pose, restingPose(DEFAULT_LOGO));
 });
 
-test("a logo survives being written down, and nonsense is refused", () => {
+test("a logo survives being written down, legacy z2 still decodes, and nonsense is refused", () => {
   for (const style of Object.values(LOGO_PRESETS)) {
     const text = encodeLogo(style), read = decodeLogo(text);
     assert.equal(encodeLogo(read), text);
-    assert.deepEqual([read.tile, read.ink, read.skin, read.furry], [style.tile, style.ink, style.skin, style.furry]);
+    assert.deepEqual([read.tile, read.ink, read.skin, read.material, read.personality], [style.tile, style.ink, style.skin, style.material, style.personality]);
     assert.equal(read.line, style.line, "a ready-made line is recognised");
   }
+  for (const material of MATERIAL_KEYS) for (const personality of PERSONALITY_KEYS) {
+    const custom = { ...DEFAULT_LOGO, material, personality };
+    const read = decodeLogo(encodeLogo(custom));
+    assert.deepEqual([read.material, read.personality], [material, personality]);
+  }
+  // Legacy z2 format (0 = smooth, 1 = fur, implicit classic personality) decodes cleanly.
+  const good = encodeLogo(DEFAULT_LOGO);
+  const v2Fur = good.replace(/^z3-/, "z2-").replace("-10-", "-1-");
+  const v2Smooth = good.replace(/^z3-/, "z2-").replace("-10-", "-0-");
+  assert.deepEqual([decodeLogo(v2Fur).material, decodeLogo(v2Fur).personality], ["fur", "classic"]);
+  assert.deepEqual([decodeLogo(v2Smooth).material, decodeLogo(v2Smooth).personality], ["smooth", "classic"]);
+
   const drawn = { ...DEFAULT_LOGO, tile: "#7a1fd0", line: lineFromHand(Array.from({ length: 60 }, (_, i) => ({ x: 20 + i, y: 50 + 20 * Math.sin(i / 9), press: 1 }))) };
   const read = decodeLogo(encodeLogo(drawn));
   assert.equal(read.tile, "#7a1fd0");
   drawn.line.points.forEach((p, i) => assert.ok(Math.hypot(p[0] - read.line.points[i][0], p[1] - read.line.points[i][1]) < 0.5));
-  const good = encodeLogo(DEFAULT_LOGO);
-  for (const bad of [null, "", "z2-", good.slice(0, -1), good.replace("z2", "z3"), good.replace("ef4023", "url(x)"), good.replace("ef4023", "accent"), good.replace("ffffff", "fffff"), `${good}"><script>`]) assert.equal(decodeLogo(bad), null);
+  for (const bad of [null, "", "z2-", "z3-", good.slice(0, -1), good.replace("z3-", "z4-"), good.replace("-10-", "-90-"), good.replace("-10-", "-19-"), good.replace("ef4023", "url(x)"), good.replace("ef4023", "accent"), good.replace("ffffff", "fffff"), `${good}"><script>`]) assert.equal(decodeLogo(bad), null);
+});
+
+test("all personalities settle cleanly to rest and sleep when unfocused", () => {
+  for (const personality of PERSONALITY_KEYS) {
+    const style = { ...DEFAULT_LOGO, personality };
+    const motion = createLogoMotion(0, style, null, () => 0.5);
+    const still = play(motion, 0, 600, AWAY);
+    assert.equal(still.frames, 1, personality);
+    assert.equal(still.last.wait, Infinity, personality);
+    assert.deepEqual(still.last.pose, restingPose(style), personality);
+
+    motion.poke();
+    assert.equal(motion.step(600_000, AWAY).wait, 0, personality);
+    const after = play(motion, 600_016, 15, AWAY).last;
+    assert.equal(after.wait, Infinity, `${personality} returns to rest`);
+  }
+});
+
+test("mecha suit-up and visor toggle animate cleanly after idle and settle to rest", () => {
+  const style = LOGO_PRESETS.mecha;
+  const motion = createLogoMotion(0, style, null, () => 0.5);
+  play(motion, 0, 3, AWAY);
+  motion.suitUp(3_000);
+  let sawOpenShell = false, sawOpenFace = false, peakFlash = 0;
+  const { last } = play(motion, 3_000, 10, AWAY, (pose) => {
+    sawOpenShell ||= pose.armorShell > 0.5;
+    sawOpenFace ||= pose.armorFace > 0.5;
+    peakFlash = Math.max(peakFlash, pose.armorFlash);
+  });
+  assert.ok(sawOpenShell && sawOpenFace && peakFlash > 0.5, "suit-up opens shell and faceplate and flashes on lock-in even after idle");
+  assert.equal(last.pose.armorShell, 0);
+  assert.equal(last.pose.armorFace, 0);
+  assert.equal(last.wait, Infinity);
+
+  const opened = play(motion, 13_000, 4, { ...AWAY, visorOpen: true }).last;
+  assert.ok(opened.pose.armorFace > 0.95 && opened.wait === Infinity);
+  const closed = play(motion, 17_000, 5, { ...AWAY, visorOpen: false }).last;
+  assert.equal(closed.pose.armorFace, 0);
+  assert.equal(closed.wait, Infinity);
 });
 
 test("a hand-drawn line becomes even and fits, and the bot stands clear of it", () => {
@@ -137,8 +187,10 @@ test("a hand-drawn line becomes even and fits, and the bot stands clear of it", 
   assert.doesNotMatch(outlineOf(line.points.map((p) => p[0]), line.points.map((p) => p[1]), line.widths), /NaN|undefined/);
 });
 
-test("a small logo stays small as markup", () => {
-  assert.ok(logoMarkup(DEFAULT_LOGO, "x", "coarse").length < 16_000);
+test("a small logo stays small as markup for every material", () => {
+  for (const material of MATERIAL_KEYS) {
+    assert.ok(logoMarkup({ ...DEFAULT_LOGO, material }, "x", "coarse").length < 16_000, material);
+  }
 });
 
 test("a body of any dark colour gets light eyes", () => {

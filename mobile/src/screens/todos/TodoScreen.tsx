@@ -228,7 +228,7 @@ function Give({ desk, todo, onStarted }: { desk: Desk; todo: Todo; onStarted: (i
       sending={sending}
       onSend={() => void send()}
       blocked={desk.canSend ? null : t.task.viewOnly}
-      model={<ModelPicker current={null} picked={picked} onPick={pickModel} disabled={sending} />}
+      model={<ModelPicker answers="tasks" current={null} picked={picked} onPick={pickModel} disabled={sending} />}
     >
       {sending && (
         <View accessibilityLiveRegion="polite" style={[styles.line, styles.inset]}>

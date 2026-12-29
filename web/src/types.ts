@@ -634,7 +634,7 @@ export type ChatPermissionDecision = "allow_once" | "allow_session" | "deny";
 export type ChatPermissionStatus = ChatPermissionDecision | "expired";
 /** `provider` is the runner id (`fast_brain`: its API provider); `instance` the provider id inside an external runner's catalog. */
 export interface ChatEnginePref { engine: "local_cli" | "fast_brain"; provider: string; model: string; effort: string; instance?: string; }
-/** `catalog` is the document of `GET /api/runners/models`; `default` is the one shared with non-code task sessions. */
+/** `catalog` is the document of `GET /api/runners/models`, with the programs Zeno runs itself first. `default` is the one of non-code task sessions, unless a plugin runs those. */
 export interface ChatEngines { default: ChatEnginePref | null; catalog: RunnerModelsResponse | null; chat_permission_mode?: ChatPermissionMode; }
 
 /** `delivered`: the engine took it into the running reply; `deferred`: too late, queue it; `dropped`: never reached it. */

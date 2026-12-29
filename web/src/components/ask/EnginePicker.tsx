@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
 import { Check, ChevronRight, Shield, ShieldAlert, ShieldCheck, Zap } from "lucide-react";
 import { useT } from "../../i18n";
-import type { ChatEnginePref, ChatEngines, ChatPermissionMode } from "../../types";
+import type { ChatEnginePref, ChatEngines, ChatPermissionMode, RunnerProviderOption } from "../../types";
 import { RunnerModelPicker } from "../RunnerModelPicker";
 import { Popover, PopoverContent, PopoverTrigger, Tooltip } from "../ui";
 import { getAccessBoundary } from "./engineDisplay";
-import { prefToSelection, selectionToPref } from "./enginePref";
+import { isExternal, prefToSelection, selectionToPref } from "./enginePref";
 
 const PERMISSION_MODES: ChatPermissionMode[] = ["sandbox", "review", "full_access"];
 
@@ -46,10 +46,12 @@ export function EnginePicker({
   }
 
   const effective = value ?? engines.default;
+  const runnerLabel = (id: string) => catalog?.runners?.find((r) => r.id === id)?.label ?? id;
+  const providerNote = (p: RunnerProviderOption) => (p.runner_id && isExternal(p.runner_id) ? t.cannotDispatch(runnerLabel(p.runner_id)) : null);
   const mode = chatPermissionMode ?? engines.chat_permission_mode ?? "full_access";
   const engine = {
     ...effective,
-    label: catalog?.runners?.find((r) => r.id === effective.provider)?.label ?? effective.provider,
+    label: runnerLabel(effective.provider),
   };
   const isLocalCli = effective.engine === "local_cli";
 
@@ -58,7 +60,7 @@ export function EnginePicker({
       variant="inline" listedOnly
       runnerModels={catalog} value={selection} defaultSelection={defaultSelection}
       onChange={(next) => onChange(selectionToPref(next, engines))}
-      onOpen={onOpen} disabled={disabled}
+      onOpen={onOpen} disabled={disabled} providerNote={providerNote}
       triggerExtra={isLocalCli && mode === "full_access" ? <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" /> : null}
       tooltipExtra={isLocalCli ? getAccessBoundary(engine, mode).shortLabel : null}
       footerExtra={(close) => (

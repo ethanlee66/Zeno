@@ -184,6 +184,7 @@ export function ChatScreen({
       left={adder.left}
       model={
         <ModelPicker
+          answers="chats"
           current={state.loaded === null && !state.messages.length ? undefined : state.engine}
           picked={state.picked}
           onPick={chat.pickModel}

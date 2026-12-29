@@ -50,7 +50,7 @@ Zeno 将会话编排层（派活、排队、Git Worktree 隔离、方案审批�
 }
 ```
 
-**允许问 Zeno 派活**（[怎么用](ask-zeno.md#派活)）：问 Zeno 只把活派给允许的执行器。新的子话题用当前执行器，已有的会话沿用原来的。`codex`、`claude`、`agy` 默认开启；`opencode` 与所有外部插件默认关闭（Zeno 看不到它们的沙箱）。派出的活不会逐条请你批准，同时打开完全访问前请想清楚。可在执行器设置里开关，或直接修改 `task_runner.runners.<id>.allow_spawn` / `task_runner.external.<名称>.allow_spawn`。
+**允许问 Zeno 派活**（[怎么用](ask-zeno.md#派活)）：问 Zeno 只把活派给允许的执行器。新的子话题用当前执行器，已有的会话沿用原来的。插件作为当前执行器时只干活，[回答你的仍是 Zeno 自己](ask-zeno.md#模型)。`codex`、`claude`、`agy` 默认开启；`opencode` 与所有外部插件默认关闭（Zeno 看不到它们的沙箱）。派出的活不会逐条请你批准，同时打开完全访问前请想清楚。可在执行器设置里开关，或直接修改 `task_runner.runners.<id>.allow_spawn` / `task_runner.external.<名称>.allow_spawn`。
 
 **按执行器保存默认模型**（[设计](../design/task-sessions.md) §16.4）：不同执行器的 provider id 不同（例如外部插件可能列出 `antigravity`，而内置 `agy` 执行器列出 `agy`），因此每个执行器各自保存默认模型（全局默认、代码任务、非代码任务），存于 `config/events.json` → `coding_loop.models_by_runner.<执行器 id>`；在「设置 → 执行器 → 默认模型」中编辑的是当前执行器的这一份，并按该执行器自己的模型列表校验。有条目的执行器只用自己的条目；没有条目的执行器回落到旧的共用块 `coding_loop.models`。切换执行器时，控制台会建议沿用上一个执行器的默认模型——需要你应用并保存后才生效。已有的会话继续用原来的执行器和模型。
 

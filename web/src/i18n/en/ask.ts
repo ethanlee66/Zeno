@@ -374,6 +374,7 @@ const ask = {
     reviewClaude: "Approve each: Claude Code can read repos, run commands, edit files and access the network; actions that need authorization show an approval card for you.",
     reviewAgy: "Approve each: Antigravity can't show approvals in the background, so only read-only workspace access and Zeno MCP tools are allowed; everything else is denied. To edit files or run commands, switch to full access or use Claude.",
     sandbox: (label: string) => `${label} runs in the chat safety sandbox.`,
+    cannotDispatch: (runner: string) => `${runner} · cannot hand out work`,
     searchDefault: "default cli",
     adjustPermission: "Adjust chat permission",
   },

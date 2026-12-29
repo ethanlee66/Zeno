@@ -8,7 +8,9 @@ use std::{env, path::Path};
 
 /// A logo as the console writes it down (`encodeLogo` in `web/src/logo/logoStyle.ts`); the phone reads it again itself.
 fn is_logo(text: &str) -> bool {
-    text.len() <= 400 && text.starts_with("z2-") && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z' | b'-'))
+    text.len() <= 400
+        && (text.starts_with("z2-") || text.starts_with("z3-"))
+        && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'z' | b'-'))
 }
 
 /// The owner's Zeno, for paired phones; its background is their theme colour too. `null` until one was saved.

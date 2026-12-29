@@ -291,7 +291,7 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
 
     let (_, cfg) = brain::load(root, &util::read_json(&root.join("config/events.json"))).map_err(|e| TurnError::msg(redact(&e, 200)))?;
     let mut engine_notice = String::new();
-    let default = || default_pref(root, &cfg, task_models::resolve(root, SESSION_DIR, None).0);
+    let default = || default_pref(root, &cfg, || task_models::resolve(root, SESSION_DIR, None).0);
     if follows_default(body) { session.engine_pref = None; }
     let pref = match requested_pref(body).filter(|_| !follows_default(body)) {
         Some(req) => { let p = validate_pref(root, &cfg, &req).map_err(|e| TurnError::coded("invalid_engine", e))?; session.engine_pref = Some(p.clone()); Some(p) }

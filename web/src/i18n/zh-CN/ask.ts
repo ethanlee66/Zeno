@@ -378,6 +378,7 @@ const ask = {
     reviewAgy: "当前为逐项确认模式：Antigravity 无法在后台弹出审批，仅放行工作区只读与 Zeno MCP 工具，其余操作会被拒绝。如需修改文件或运行命令，可切换为全权限模式或改用 Claude。",
     sandbox: (label: string) => `${label} 在对话安全沙箱中运行。`,
     // EnginePicker
+    cannotDispatch: (runner: string) => `${runner} · 不能派活`,
     searchDefault: "默认 default cli",
     adjustPermission: "调整聊天权限",
   },
