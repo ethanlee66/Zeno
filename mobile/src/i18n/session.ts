@@ -1,7 +1,10 @@
+import type { TalkNotice } from "../logic/talk.ts";
+
 export const zh = {
   task: "任务内容",
   placeholder: "继续说…",
   later: "补充一句，结束后发送…",
+  steerPlaceholder: "补充一句，插入当前回复…",
   stop: "停止任务",
   reclaimed: "任务的文件夹已经清理，不能继续了。",
   notStarted: "任务没有启动，不能继续。",
@@ -35,7 +38,10 @@ export const zh = {
     failed: "没有发出，请重试。",
     stopFailed: "没能停止，请重试。",
     unsure: "没有收到回应，消息可能已经送达。再发一次也不会重复。",
-  },
+    steerRelease: "要推送或合并的消息不能插入当前回复，已改为排队。",
+    steerSettings: "换了模型或目录的消息不能插入当前回复，已改为排队。",
+    steerQueued: "暂时不能插入当前回复，已改为排队。",
+  } satisfies Record<TalkNotice, string>,
   held: "排队的消息没有发出。",
   paused: {
     cancelled: "你停止了任务，排队的消息没有发出。",
@@ -47,6 +53,7 @@ export const en: typeof zh = {
   task: "Task details",
   placeholder: "Continue…",
   later: "Add something for when it's done…",
+  steerPlaceholder: "Add something into the current reply…",
   stop: "Stop task",
   reclaimed: "The task's folder was cleaned up, so it can't continue.",
   notStarted: "The task didn't start, so it can't continue.",
@@ -80,6 +87,9 @@ export const en: typeof zh = {
     failed: "Not sent. Try again.",
     stopFailed: "Couldn't stop. Try again.",
     unsure: "No answer. The message may have arrived; sending it again won't repeat it.",
+    steerRelease: "A message that allows a push or merge can't go into the current reply; it was queued.",
+    steerSettings: "A message with another model or folder can't go into the current reply; it was queued.",
+    steerQueued: "Couldn't insert into the current reply; it was queued.",
   },
   held: "The queued messages weren't sent.",
   paused: {

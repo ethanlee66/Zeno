@@ -59,8 +59,15 @@ export interface Message {
   state: MessageState;
   error: string;
 }
+export interface QueueItem {
+  id: string;
+  text: string;
+  files: Attachment[];
+  /** On its way into the running reply; cannot be edited or removed. */
+  steering: boolean;
+}
 export interface Queue {
-  items: { id: string; text: string; files: Attachment[] }[];
+  items: QueueItem[];
   paused: boolean;
   reason: string;
 }
@@ -296,7 +303,12 @@ export function parseQueue(raw: unknown): Queue {
     items: list(q.items)
       .map(obj)
       .filter((i) => str(i.id))
-      .map((i) => ({ id: str(i.id), text: str(i.text), files: parseAttachments(i.attachments) })),
+      .map((i) => ({
+        id: str(i.id),
+        text: str(i.text),
+        files: parseAttachments(i.attachments),
+        steering: i.steering === true,
+      })),
     paused: q.paused === true,
     reason: str(q.pause_reason),
   };
