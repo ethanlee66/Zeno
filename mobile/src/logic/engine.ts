@@ -32,10 +32,15 @@ export interface Provider {
   label: string;
   models: Model[];
 }
-export interface Engines {
+export interface Offer {
   providers: Provider[];
-  /** What a chat or a new task gets when nothing is chosen. */
+  /** What answers or runs when nothing is chosen. */
   standard: Choice | null;
+}
+/** The same for both, unless a plugin such as T3 Code does the work: Zeno goes on answering itself. */
+export interface Engines {
+  chats: Offer;
+  tasks: Offer;
 }
 
 const FAST = "fast";
@@ -80,11 +85,11 @@ function parseProviders(raw: unknown): Provider[] {
   return out;
 }
 
-export const providerOf = (engines: Engines, choice: Choice): Provider | null =>
+export const providerOf = (engines: Offer, choice: Choice): Provider | null =>
   engines.providers.find((p) => p.runnerId === choice.runnerId && p.id === choice.provider) ??
   engines.providers.find((p) => p.runnerId === choice.runnerId && p.models.some((m) => m.id === choice.model)) ??
   null;
-export const modelOf = (engines: Engines, choice: Choice): Model | null =>
+export const modelOf = (engines: Offer, choice: Choice): Model | null =>
   providerOf(engines, choice)?.models.find((m) => m.id === choice.model) ?? null;
 
 const AGY_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -93,7 +98,7 @@ const lowered = (runnerId: string, effort: string, values: string[]): string =>
   runnerId === "agy" ? (AGY_EFFORTS.slice(0, AGY_EFFORTS.indexOf(effort) + 1).filter((e) => values.includes(e)).at(-1) ?? effort) : effort;
 
 /** The effort a choice really runs with; empty when the model has none, or only the program knows it. */
-export function effortOf(engines: Engines, choice: Choice): string {
+export function effortOf(engines: Offer, choice: Choice): string {
   const effort = modelOf(engines, choice)?.effort;
   if (!effort) return "";
   return [lowered(choice.runnerId, choice.effort, effort.values), choice.model && effort.standard].find((v) => effort.values.includes(v)) ?? "";
@@ -110,10 +115,15 @@ export function parsePref(raw: unknown): Choice | null {
   return { runnerId: provider, provider: str(p.instance) || provider, model, effortId: "", effort: str(p.effort) };
 }
 
+function parseOffer(rawProviders: unknown, standard: unknown): Offer | null {
+  const providers = parseProviders(rawProviders);
+  return providers.length ? { providers, standard: parsePref(standard) } : null;
+}
 export function parseEngines(raw: unknown): Engines | null {
   const body = obj(raw);
-  const providers = parseProviders(obj(body.catalog).all_providers);
-  return providers.length ? { providers, standard: parsePref(body.default) } : null;
+  const chats = parseOffer(obj(body.catalog).all_providers, body.default);
+  const tasks = obj(body.tasks);
+  return chats && { chats, tasks: parseOffer(tasks.all_providers, tasks.default) ?? chats };
 }
 
 /** For a chat message. Said once, the chat keeps it. */

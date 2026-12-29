@@ -10,7 +10,7 @@ import {
   providerOf,
   sessionFields,
   taskFields,
-  type Engines,
+  type Offer,
 } from "./engine.ts";
 
 const option = (id: string, ...values: string[]) => ({ id, label: "x", values, default: "high" });
@@ -27,7 +27,7 @@ const RAW = {
     ],
   },
 };
-const engines = parseEngines(RAW) as Engines;
+const engines = parseEngines(RAW)?.chats as Offer;
 
 test("the catalog is read as the console does: one entry per program, and its own model besides the named ones", () => {
   assert.deepEqual(engines.providers.map((p) => [p.key, p.models.map((m) => m.id)]), [
@@ -38,6 +38,15 @@ test("the catalog is read as the console does: one entry per program, and its ow
   assert.deepEqual(engines.providers.map((p) => p.models.at(-1)?.effort?.id), [undefined, "effort", "reasoning"]);
   assert.equal(engines.standard?.model, "neon");
   for (const bad of [null, {}, { catalog: { all_providers: "x" } }]) assert.equal(parseEngines(bad), null);
+});
+
+test("while a plugin does the work, tasks have a list and a default of their own", () => {
+  const both = parseEngines(RAW);
+  assert.equal(both?.tasks, both?.chats);
+  const claude = RAW.catalog.all_providers[2];
+  const split = parseEngines({ ...RAW, tasks: { default: { engine: "local_cli", provider: "external:t3", instance: "claudeAgent", model: "opus" }, all_providers: [claude] } });
+  assert.deepEqual([split?.chats.standard?.runnerId, split?.tasks.standard?.runnerId], ["agy", "external:t3"]);
+  assert.deepEqual(split?.tasks.providers.map((p) => p.key), ["external:t3::claudeAgent"]);
 });
 
 test("a stored choice is found in the catalog, with the effort it runs with", () => {
@@ -55,7 +64,7 @@ test("a stored choice is found in the catalog, with the effort it runs with", ()
 test("agy runs an effort above the model's own at the highest one it has", () => {
   const agy = parseEngines({ catalog: { all_providers: [
     { id: "agy", driver: "agy", runner_id: "agy", models: [{ id: "carbon", option: option("effort", "low", "medium") }, { id: "neon", option: option("effort", "low", "high", "xhigh") }] },
-  ] } });
+  ] } })?.chats;
   const provider = agy?.providers[0];
   const [carbon, neon] = provider?.models ?? [];
   assert.ok(agy && provider && carbon && neon);

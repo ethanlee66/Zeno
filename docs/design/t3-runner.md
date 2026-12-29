@@ -74,6 +74,7 @@ T3 Code 没有列出模型的命令，所以 `models` 只读地读取它自己�
 
 - `t3` 按不带扩展名的文件名查找，只在 macOS 与 Linux 上有效；Windows 需要用 `bin` 写明路径，未经测试。
 - 不能只读运行：问 Zeno 处于「逐项确认」模式时不能用 T3 Code。
+- 没有 Zeno 的工具：T3 Code 是默认执行器时只干活，问 Zeno 仍由内置引擎回答（`chat/engine_pref.rs` 的 `default_pref`），否则派不了活，也就没有子话题。
 - 线程等待回答或批准时，Zeno 只能显示「等你处理」，要到 T3 Code 里处理。
 - 停止依赖 T3 Code 的内部接口（见 4.2），T3 Code 更新后可能失效。
 - 线程里没有 Zeno 的工具，也没有 `git push` 锁：能否推送只靠提示词里的规则和 T3 Code 自己的权限设置。

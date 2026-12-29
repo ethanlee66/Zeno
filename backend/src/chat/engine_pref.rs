@@ -3,7 +3,7 @@ use super::EnginePref;
 use crate::{
     brain::{self, fast, providers}, events::redact, http::Http,
     runners::{self, ModelCatalog, agy, external::external_entries, registry}, task_models, task_session::SESSION_DIR,
-    util::{self, Result, s}, verify::config::ModelSel,
+    util::{self, Result, s}, verify::config::{ModelSel, model_sel_from_value},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -41,28 +41,43 @@ fn cli_pref(provider: &str, instance: &str, model: &str, effort: &str) -> Engine
     EnginePref { engine: "local_cli".into(), provider: provider.into(), model, effort, instance: instance.into() }
 }
 
-/// The default engine: what a new non-code todo session gets (`selected` = `task_models` for `SESSION_DIR`). Only when
-/// no such default is configured, or the active runner cannot chat: Fast Brain → brain.json CLI → first available.
-pub(super) fn default_pref(root: &Path, cfg: &brain::BrainConfig, selected: Option<ModelSel>) -> Option<EnginePref> {
-    if selected.is_some() || task_models::configured(root, SESSION_DIR) {
-        let (rid, sel) = (crate::runners::active_runner_id(root), selected.unwrap_or_default());
-        if rid == "fast" {
-            if chat_runner_id(root, cfg, "fast_brain", "").is_some() { return Some(fast_pref(cfg)); }
-        } else if chat_runner_id(root, cfg, "local_cli", &rid).is_some() {
-            let instance = if runners::is_external(&rid) { sel.provider.as_str() } else { "" };
-            return Some(cli_pref(&rid, instance, &sel.model, sel.options.values().next().map_or("", String::as_str)));
+/// A runner with a selected model; the instance only counts for an external one.
+fn runner_pref(runner_id: &str, sel: &ModelSel) -> EnginePref {
+    let instance = if runners::is_external(runner_id) { sel.provider.as_str() } else { "" };
+    cli_pref(runner_id, instance, &sel.model, sel.options.values().next().map_or("", String::as_str))
+}
+
+/// The default engine: what a new non-code todo session gets (`selected` = `task_models` for `SESSION_DIR`), unless an
+/// external runner is the active one. That one does the work and does not answer: it has none of Zeno's tools, so it
+/// could not even hand the work out. Then, when no such default is configured and when the active runner cannot chat:
+/// Fast Brain → brain.json CLI → first available.
+pub(super) fn default_pref(root: &Path, cfg: &brain::BrainConfig, selected: impl FnOnce() -> Option<ModelSel>) -> Option<EnginePref> {
+    let active = runners::active_runner_id(root);
+    let works_only = runners::is_external(&active);
+    if !works_only {
+        let selected = selected();
+        if selected.is_some() || task_models::configured(root, SESSION_DIR) {
+            if active == "fast" {
+                if chat_runner_id(root, cfg, "fast_brain", "").is_some() { return Some(fast_pref(cfg)); }
+            } else if chat_runner_id(root, cfg, "local_cli", &active).is_some() {
+                return Some(runner_pref(&active, &selected.unwrap_or_default()));
+            }
         }
     }
+    // The model the owner chose for that CLI goes before the one for background triage.
+    let own_default = |id: &str| works_only.then(|| task_models::resolve_own(root, id, SESSION_DIR)).flatten().map(|sel| runner_pref(id, &sel));
     if chat_runner_id(root, cfg, "fast_brain", "").is_some() { return Some(fast_pref(cfg)); }
     if cfg.mode == "local_cli" && chat_runner_id(root, cfg, "local_cli", &cfg.provider).is_some() {
-        let efforts = providers::spec(&cfg.provider).map_or(&[][..], |sp| sp.efforts);
-        let effort = if cfg.provider == "agy" { agy::lower_effort(&cfg.effort, efforts) } else { cfg.effort.trim().into() };
-        return Some(cli_pref(&cfg.provider, "", &cfg.model, if efforts.contains(&effort.as_str()) { &effort } else { "" }));
+        return Some(own_default(&cfg.provider).unwrap_or_else(|| {
+            let efforts = providers::spec(&cfg.provider).map_or(&[][..], |sp| sp.efforts);
+            let effort = if cfg.provider == "agy" { agy::lower_effort(&cfg.effort, efforts) } else { cfg.effort.trim().into() };
+            cli_pref(&cfg.provider, "", &cfg.model, if efforts.contains(&effort.as_str()) { &effort } else { "" })
+        }));
     }
     let externals = external_entries(root).into_keys().map(|name| format!("external:{name}"));
     providers::CHAT_PROVIDERS.iter().map(|id| id.to_string()).chain(externals)
         .find(|id| chat_runner_id(root, cfg, "local_cli", id).is_some())
-        .map(|id| cli_pref(&id, "", "", ""))
+        .map(|id| own_default(&id).unwrap_or_else(|| cli_pref(&id, "", "", "")))
 }
 
 /// Checks a requested or stored choice against its own runner's catalog; no other runner is probed.
@@ -133,12 +148,20 @@ pub(super) fn chat_cli_config(cfg: &brain::BrainConfig, pref: &EnginePref) -> br
     run
 }
 
+/// `GET /api/chat/engines`: `default` and `catalog` for Ask Zeno. While an external runner is the active one, `tasks`
+/// (`{default, all_providers}`) says what a session gets instead.
 pub fn engines(root: &Path) -> Result<Http> {
     let (_, cfg) = match brain::load(root, &util::read_json(&root.join("config/events.json"))) {
         Ok(loaded) => loaded,
         Err(e) => return Ok(crate::http::error(500, redact(&e, 200))),
     };
-    let (_, catalog) = crate::runners::models_api(root, None)?;
-    let default = default_pref(root, &cfg, task_models::resolve_listed(root, SESSION_DIR, &catalog).0);
-    Ok((200, json!({"ok": true, "default": default, "chat_permission_mode": cfg.chat_permission_mode, "catalog": catalog})))
+    let (catalog, for_tasks) = runners::chat_models(root);
+    let selected = || task_models::resolve_listed(root, SESSION_DIR, &catalog).0;
+    let mut out = json!({"ok": true, "default": default_pref(root, &cfg, selected), "chat_permission_mode": cfg.chat_permission_mode});
+    if let Some(all_providers) = for_tasks {
+        let sel = selected().or_else(|| model_sel_from_value(&catalog["default"])).unwrap_or_default();
+        out["tasks"] = json!({"default": runner_pref(&s(&catalog["runner_id"]), &sel), "all_providers": all_providers});
+    }
+    out["catalog"] = catalog;
+    Ok((200, out))
 }
