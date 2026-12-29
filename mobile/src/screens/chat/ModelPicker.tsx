@@ -12,6 +12,7 @@ import {
   type Choice,
   type Engines,
   type Model,
+  type Offer,
   type Picked,
   type Provider,
 } from "../../logic/engine.ts";
@@ -28,7 +29,7 @@ const LONG = 12;
 const effortName = (id: string): string => t.engine.efforts[id] ?? id;
 const modelName = (model: Model): string => model.label || t.engine.own;
 /** What answers, e.g. "Gemini Neon · 中". */
-function nameOf(engines: Engines, choice: Choice): string {
+function nameOf(engines: Offer, choice: Choice): string {
   const provider = providerOf(engines, choice);
   const model = modelOf(engines, choice);
   // Without a named model the program says more than "default model".
@@ -75,7 +76,7 @@ function Line({ label, note, selected, onPress }: {
 }
 
 function Choices({ engines, providers, value, canFollow, onPick, onDone }: {
-  engines: Engines;
+  engines: Offer;
   providers: Provider[];
   /** `null` follows the default. */
   value: Choice | null;
@@ -184,7 +185,9 @@ function Choices({ engines, providers, value, canFollow, onPick, onDone }: {
 }
 
 /** The model that answers the next message, for the slot of `Composer`. */
-export function ModelPicker({ current, picked, onPick, canFollow = true, only, disabled }: {
+export function ModelPicker({ answers, current, picked, onPick, canFollow = true, only, disabled }: {
+  /** A chat with Zeno, or a task. */
+  answers: keyof Engines;
   /** What the conversation stays with: `null` follows the default, `undefined` is not known. */
   current: Choice | null | undefined;
   picked: Picked;
@@ -195,9 +198,10 @@ export function ModelPicker({ current, picked, onPick, canFollow = true, only, d
   disabled?: boolean;
 }): ReactNode {
   const c = useTheme();
-  const { engines, refresh } = useEngines();
+  const { engines: all, refresh } = useEngines();
   const [open, setOpen] = useState(false);
-  if (!engines) return null;
+  if (!all) return null;
+  const engines = all[answers];
   const providers = only ? engines.providers.filter((p) => p.runnerId === only) : engines.providers;
   if (!providers.length) return null;
   const value = picked === undefined ? current : picked;

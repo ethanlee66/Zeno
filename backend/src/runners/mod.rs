@@ -834,29 +834,35 @@ pub fn list_models_for(root: &Path, runner_id: Option<&str>) -> Value {
     })
 }
 
-pub fn models_api(root: &Path, runner_id: Option<&str>) -> Result<Http> {
+fn models_doc(root: &Path, runner_id: Option<&str>) -> Value {
     let mut out = list_models_for(root, runner_id);
     out["task_defaults"] = crate::task_models::preview(root, &out);
     out["runners"] = registry::summary_list(root);
-    if trim_opt(runner_id).is_none() { out["all_providers"] = json!(all_providers(root, &out)); }
+    out
+}
+
+pub fn models_api(root: &Path, runner_id: Option<&str>) -> Result<Http> {
+    let mut out = models_doc(root, runner_id);
+    if trim_opt(runner_id).is_none() { out["all_providers"] = json!(merged_providers(provider_lists(root, &out))); }
     Ok((200, out))
 }
 
-/// Every provider a model picker offers: the active runner's catalog (`active`, from [`list_models_for`]) first, then
-/// other available runners' providers whose driver is not listed yet.
-fn all_providers(root: &Path, active: &Value) -> Vec<ModelProviderEntry> {
+/// The list of [`models_api`] for choosing what answers in Ask Zeno: a program Zeno runs itself comes before the same
+/// one behind a plugin, which has none of Zeno's tools. The second value is the usual order, when that is another one.
+pub fn chat_models(root: &Path) -> (Value, Option<Vec<ModelProviderEntry>>) {
+    let mut out = models_doc(root, None);
+    let mut lists = provider_lists(root, &out);
+    let for_tasks = is_external(&s(&out["runner_id"])).then(|| merged_providers(lists.clone()));
+    lists.sort_by_key(|(runner_id, _)| is_external(runner_id));
+    out["all_providers"] = json!(merged_providers(lists));
+    (out, for_tasks)
+}
+
+/// The providers of every available runner by runner id: the active one (`active`, from [`list_models_for`]) first.
+fn provider_lists(root: &Path, active: &Value) -> Vec<(String, Vec<ModelProviderEntry>)> {
     let active_id = s(&active["runner_id"]);
-    let mut out: Vec<ModelProviderEntry> = serde_json::from_value(active["providers"].clone()).unwrap_or_default();
-    for p in &mut out {
-        if p.runner_id.is_none() && !active_id.is_empty() { p.runner_id = Some(active_id.clone()); }
-    }
-    let norm_drv = |raw: &str| match raw.trim().to_ascii_lowercase().as_str() {
-        "antigravity" => "agy".to_string(),
-        "claudeagent" => "claude".to_string(),
-        other => other.to_string(),
-    };
     let others: Vec<Box<dyn TaskRunner>> = registry::all(root).into_iter().filter(|r| r.id() != active_id).collect();
-    let probed: Vec<(String, ModelCatalog)> = std::thread::scope(|scope| {
+    let probed: Vec<(String, Vec<ModelProviderEntry>)> = std::thread::scope(|scope| {
         let handles: Vec<_> = others
             .iter()
             .map(|runner| {
@@ -865,23 +871,32 @@ fn all_providers(root: &Path, active: &Value) -> Vec<ModelProviderEntry> {
                         return None;
                     }
                     let cat = runner.list_models(root);
-                    cat.available.then(|| (runner.id().to_string(), cat))
+                    cat.available.then(|| (runner.id().to_string(), cat.providers))
                 })
             })
             .collect();
         handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
     });
-    let mut seen_drivers: Vec<String> = out.iter().map(|p| norm_drv(&p.driver)).collect();
-    for (rid, cat) in probed {
-        for mut p in cat.providers {
-            let nd = norm_drv(&p.driver);
-            if seen_drivers.contains(&nd) {
-                continue;
-            }
-            seen_drivers.push(nd);
-            p.runner_id = Some(rid.clone());
-            out.push(p);
+    let own = serde_json::from_value(active["providers"].clone()).unwrap_or_default();
+    std::iter::once((active_id, own)).chain(probed).collect()
+}
+
+/// One list for a model picker: a provider whose driver an earlier runner offers is left out.
+fn merged_providers(lists: Vec<(String, Vec<ModelProviderEntry>)>) -> Vec<ModelProviderEntry> {
+    let driver = |p: &ModelProviderEntry| match p.driver.trim().to_ascii_lowercase().as_str() {
+        "antigravity" => "agy".to_string(),
+        "claudeagent" => "claude".to_string(),
+        other => other.to_string(),
+    };
+    let mut offered: Vec<String> = vec![];
+    let mut out = vec![];
+    for (runner_id, mut providers) in lists {
+        providers.retain(|p| !offered.contains(&driver(p)));
+        offered.extend(providers.iter().map(driver));
+        for p in &mut providers {
+            if !runner_id.is_empty() { p.runner_id.get_or_insert_with(|| runner_id.clone()); }
         }
+        out.extend(providers);
     }
     out
 }
