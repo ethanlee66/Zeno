@@ -43,9 +43,9 @@ test("a lost connection falls back to this Mac, a compile error does not", () =>
   assert.deepEqual(failed.cmds, ["rcargo"]);
 });
 
-test("the T3 Code runner is built and fetched too, but not packaged", () => {
-  assert.ok(!RELEASE_BINARIES.includes("zeno-runner-t3"));
-  const remote = build({ rcargo: 0 }).calls[0].args;
-  assert.ok(remote.includes("backend/target/release/zeno-runner-t3"));
-  for (const args of [remote, build({ rcargo: null }).calls[0].args]) assert.equal(args[args.indexOf("zeno-runner-t3") - 1], "--bin");
+test("the T3 Code runner is a plugin and not built with the app", () => {
+  for (const rcargo of [0, null]) {
+    const { args } = build({ rcargo }).calls[0];
+    assert.ok(!args.some((arg) => arg.includes("zeno-runner-t3")));
+  }
 });

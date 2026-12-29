@@ -8,12 +8,8 @@ import { RELEASE_BINARIES } from "./stage-resources.mjs";
 
 const CODE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-/** Built with the app but not packaged in it: the T3 Code runner is a plugin of its own (docs/coding-runners.md). */
-const PLUGIN_BINARIES = ["zeno-runner-t3"];
-
 function backendBuildArgs(manifestPath) {
-  const bins = [...RELEASE_BINARIES, ...PLUGIN_BINARIES];
-  return ["build", "--locked", "--release", "--manifest-path", manifestPath, ...bins.flatMap((bin) => ["--bin", bin])];
+  return ["build", "--locked", "--release", "--manifest-path", manifestPath, ...RELEASE_BINARIES.flatMap((bin) => ["--bin", bin])];
 }
 
 /** cargo exits with this code when the code does not compile. */
