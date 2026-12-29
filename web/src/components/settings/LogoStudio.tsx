@@ -2,10 +2,13 @@ import { Check, Pencil } from "lucide-react";
 import { useRef, useState, type PointerEvent } from "react";
 import { useT, type Messages } from "../../i18n";
 import { botSize, centred, lineFromHand, placeBot, roomAt, type LogoSign } from "../../logo/logoLine";
-import { INK_COLORS, LOGO_PRESETS, PRESET_KEYS, SKIN_COLORS, TILE_COLORS, type LogoStyle } from "../../logo/logoStyle";
+import {
+  INK_COLORS, LOGO_PRESETS, MATERIAL_KEYS, PERSONALITY_KEYS, PRESET_KEYS, SKIN_COLORS, TILE_COLORS,
+  type LogoMaterial, type LogoPersonality, type LogoStyle,
+} from "../../logo/logoStyle";
 import { useAppearance } from "../../utils/appearance";
 import { cn } from "../../utils/cn";
-import { ColorPalette, Popover, PopoverContent, PopoverTrigger, SegmentedControl, Switch, Tooltip } from "../ui";
+import { Button, ColorPalette, Popover, PopoverContent, PopoverTrigger, SegmentedControl, Tooltip } from "../ui";
 import { ZenoLogo, type ZenoLogoHandle } from "../ZenoLogo";
 import { SettingRow, SettingSection } from "./SettingRow";
 
@@ -23,11 +26,17 @@ function placeOf(e: PointerEvent<HTMLElement>) {
   return { x: inside(((e.clientX - box.left) / box.width) * 100), y: inside(((e.clientY - box.top) / box.height) * 100) };
 }
 
-function Stage({ look, onChange, shown, onTouched }: { look: LogoStyle; onChange: (next: LogoStyle) => void; shown: Shown; onTouched: () => void }) {
+function Stage({
+  look, onChange, shown, onTouched, visorOpen, onToggleVisor, onSuitUpResetVisor,
+}: {
+  look: LogoStyle; onChange: (next: LogoStyle) => void; shown: Shown; onTouched: () => void;
+  visorOpen: boolean; onToggleVisor: (next: boolean) => void; onSuitUpResetVisor: () => void;
+}) {
   const t = useT().settings.general.logo;
   const logo = useRef<ZenoLogoHandle>(null);
   const gesture = useRef<Gesture | null>(null);
   const [moved, setMoved] = useState<LogoStyle | null>(null);
+  const [hovered, setHovered] = useState(false);
 
   const onDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button) return;
@@ -64,23 +73,50 @@ function Stage({ look, onChange, shown, onTouched }: { look: LogoStyle; onChange
     logo.current?.draw(null);
     if (g?.kind === "bot") {
       if (g.moved && moved) onChange(moved);
+      else if (look.material === "mecha" && visorOpen) onToggleVisor(false);
       else logo.current?.poke();
       setMoved(null);
     } else if (g && g.length > 16) {
       const line = centred(lineFromHand(g.raw));
       onChange({ ...look, line, bot: placeBot(line) });
-    } else logo.current?.poke();
+    } else {
+      if (visorOpen) onToggleVisor(false);
+      logo.current?.poke();
+    }
   };
 
   return (
     <div className="flex shrink-0 flex-col items-center gap-2">
       <div
         role="img" aria-label={t.stage} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+        onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}
         className="cursor-crosshair touch-none"
       >
-        <ZenoLogo ref={logo} size={STAGE} look={moved ?? look} busy={shown === "busy"} sign={shown === "own" || shown === "busy" ? null : shown} trackCursor={shown === "own"} />
+        <ZenoLogo
+          ref={logo} size={STAGE} look={moved ?? look} busy={shown === "busy"} expressive hovered={hovered && shown === "own"}
+          visorOpen={visorOpen && shown === "own"}
+          sign={shown === "own" || shown === "busy" ? null : shown} trackCursor={shown === "own"}
+        />
       </div>
       <p className="inline-flex items-center gap-1.5 text-xs text-stone-500"><Pencil className="h-3 w-3" aria-hidden="true" />{t.drawHint}</p>
+      {look.material === "mecha" && (
+        <div className="flex items-center gap-1.5">
+          {!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches && (
+            <Button
+              variant="primary" size="xs"
+              onClick={() => { onTouched(); onSuitUpResetVisor(); logo.current?.suitUp(); }}
+            >
+              {t.mechaSuitUp}
+            </Button>
+          )}
+          <Button
+            variant="secondary" size="xs" aria-pressed={visorOpen}
+            onClick={() => { onTouched(); onToggleVisor(!visorOpen); }}
+          >
+            {visorOpen ? t.mechaCloseVisor : t.mechaOpenVisor}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -127,11 +163,12 @@ function Swatches({ label, colors, value, onPreview, onPick }: {
   );
 }
 
-/** Settings → Appearance: the owner draws the line next to Zeno and picks its colours, the theme colour among them. */
+/** Settings → Appearance: the owner draws the line next to Zeno and picks its colours, material and personality. */
 export function LogoStudio() {
   const t = useT().settings.general.logo;
   const { logo, setLogo } = useAppearance();
   const [shown, setShown] = useState<Shown>("own");
+  const [visorOpen, setVisorOpen] = useState(false);
   /** A colour that is still being dragged: only the drawing board shows it. */
   const [trial, setTrial] = useState<LogoStyle | null>(null);
   const pick = (next: LogoStyle) => { setTrial(null); setLogo(next); };
@@ -140,14 +177,18 @@ export function LogoStudio() {
     <SettingSection icon={<Pencil className="h-4 w-4" />} title={t.title}>
       <div className="divide-y divide-border-subtle rounded-xl border border-border-default bg-white px-4 py-3.5">
         <div className="flex flex-wrap items-start justify-center gap-x-8 gap-y-5 pb-4">
-          <Stage look={trial ?? logo} onChange={pick} shown={shown} onTouched={() => setShown("own")} />
+          <Stage
+            look={trial ?? logo} onChange={pick} shown={shown} onTouched={() => setShown("own")}
+            visorOpen={visorOpen} onToggleVisor={setVisorOpen} onSuitUpResetVisor={() => setVisorOpen(false)}
+          />
           <div className="min-w-64 flex-1 space-y-4">
-            <div role="radiogroup" aria-label={t.presetsLabel} className="grid grid-cols-5 gap-1">
+            <div role="radiogroup" aria-label={t.presetsLabel} className="grid grid-cols-3 gap-1 sm:grid-cols-6">
               {PRESET_KEYS.map((key) => {
                 const active = logo.line === LOGO_PRESETS[key].line;
                 return (
                   <button
-                    key={key} type="button" role="radio" aria-checked={active} onClick={() => { setShown("own"); setLogo(LOGO_PRESETS[key]); }}
+                    key={key} type="button" role="radio" aria-checked={active}
+                    onClick={() => { setShown("own"); setVisorOpen(false); setLogo({ ...LOGO_PRESETS[key], personality: logo.personality }); }}
                     className="group flex flex-col items-center gap-1.5 rounded-lg py-1.5 text-xs text-stone-500 transition-colors hover:bg-pill hover:text-stone-900"
                   >
                     <ZenoLogo size={52} look={LOGO_PRESETS[key]} animated={false} />
@@ -166,8 +207,19 @@ export function LogoStudio() {
             </div>
           </div>
         </div>
-        <SettingRow label={t.furLabel}>
-          <Switch checked={logo.furry} onCheckedChange={(furry) => setLogo({ ...logo, furry })} aria-label={t.furLabel} />
+        <SettingRow label={t.materialLabel}>
+          <SegmentedControl<LogoMaterial>
+            value={logo.material}
+            onChange={(material) => { setVisorOpen(false); setLogo({ ...logo, material }); }}
+            options={MATERIAL_KEYS.map((value) => ({ value, label: t.materials[value] }))}
+          />
+        </SettingRow>
+        <SettingRow label={t.personalityLabel}>
+          <SegmentedControl<LogoPersonality>
+            value={logo.personality}
+            onChange={(personality) => setLogo({ ...logo, personality })}
+            options={PERSONALITY_KEYS.map((value) => ({ value, label: t.personalities[value] }))}
+          />
         </SettingRow>
         <SettingRow label={t.signsLabel}>
           <SegmentedControl<Shown> value={shown} onChange={setShown} options={SHOWN.map((value) => ({ value, label: t.signs[value] }))} />

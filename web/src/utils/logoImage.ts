@@ -15,7 +15,7 @@ function drawnSvg(style: LogoStyle, inner: string, detail: "fine" | "coarse", vi
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
   svg.innerHTML = inner;
-  logoPainter(svg, detail, style.furry)(restingPose(style));
+  logoPainter(svg, detail, style.material)(restingPose(style));
   return `data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`;
 }
 

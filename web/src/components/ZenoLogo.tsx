@@ -10,6 +10,7 @@ export interface ZenoLogoHandle {
   /** Shows the line a hand is drawing; null: the hand let go. */
   draw: (next: { line: Line; tip: Point } | null) => void;
   poke: () => void;
+  suitUp: () => void;
 }
 
 export interface ZenoLogoProps {
@@ -19,6 +20,8 @@ export interface ZenoLogoProps {
   sign?: LogoSign | null;
   brief?: boolean;
   sleepy?: boolean;
+  expressive?: boolean;
+  visorOpen?: boolean;
   hovered?: boolean; pokeSignal?: number;
   listenReactions?: boolean; initialReaction?: ZenoReactionKind;
   /** Faded out behind something else: an observer still reports such a logo as on screen, so the parent has to say. */
@@ -32,7 +35,7 @@ const mapCursorAxis = (delta: number, negSpan: number, posSpan: number) =>
   Math.sign(delta) * Math.pow(clamp(Math.abs(delta) / (delta < 0 ? Math.max(48, negSpan) : Math.max(260, posSpan)), 0, 1), 0.68);
 
 export function ZenoLogo({
-  size = 34, className = "", animated = true, trackCursor = true, busy = false, sign = null, brief = false, sleepy = false, hovered = false, pokeSignal = 0,
+  size = 34, className = "", animated = true, trackCursor = true, busy = false, sign = null, brief = false, sleepy = false, expressive = false, visorOpen = false, hovered = false, pokeSignal = 0,
   listenReactions = false, initialReaction, paused = false, look, ref,
 }: ZenoLogoProps) {
   const chosen = useLogoStyle(), style = look ?? chosen;
@@ -47,8 +50,8 @@ export function ZenoLogo({
   const [moves, setMoves] = useState(animated);
   if (animated && !moves) setMoves(true);
 
-  const latest = useRef({ style, sign, busy, brief, sleepy, hovered, quiet: !animated, paused, trackCursor });
-  latest.current = { style, sign, busy, brief, sleepy, hovered, quiet: !animated, paused, trackCursor };
+  const latest = useRef({ style, sign, busy, brief, sleepy, expressive, visorOpen, hovered, quiet: !animated, paused, trackCursor });
+  latest.current = { style, sign, busy, brief, sleepy, expressive, visorOpen, hovered, quiet: !animated, paused, trackCursor };
   const motionRef = useRef<LogoMotion | null>(null);
   const paintRef = useRef<ReturnType<typeof logoPainter> | null>(null);
   const wakeRef = useRef<(() => void) | null>(null);
@@ -57,18 +60,19 @@ export function ZenoLogo({
 
   // Before the browser paints: new markup has no line and no eyes until a pose is put in. A new line alone does not change the markup.
   useLayoutEffect(() => {
-    const paint = logoPainter(svgRef.current!, detail, style.furry);
+    const paint = logoPainter(svgRef.current!, detail, style.material);
     paintRef.current = paint;
-    if (motionRef.current) { motionRef.current.setStyle(style); paint(motionRef.current.step(performance.now(), { busy, hovered, focused: false, quiet: true, brief, sleepy, pointer: () => null }).pose); }
-    else paint(restingPose(style, stillSign));
+    const now = performance.now();
+    if (motionRef.current) { motionRef.current.setStyle(style, now); paint(motionRef.current.step(now, { busy, hovered, focused: false, quiet: true, brief, sleepy, expressive, visorOpen, pointer: () => null }).pose); }
+    else paint(restingPose(style, stillSign, visorOpen));
   }, [markup, style]);
 
   useEffect(() => {
     if (pokeSignal !== prevPoke.current) { prevPoke.current = pokeSignal; pokeRef.current(); }
     motionRef.current?.setSign(sign, performance.now());
-    if (!motionRef.current) paintRef.current?.(restingPose(latest.current.style, stillSign));
+    if (!motionRef.current) paintRef.current?.(restingPose(latest.current.style, stillSign, latest.current.visorOpen));
     wakeRef.current?.();
-  }, [pokeSignal, sign, busy, brief, sleepy, hovered, animated, paused, markup, style]);
+  }, [pokeSignal, sign, busy, brief, sleepy, expressive, visorOpen, hovered, animated, paused, markup, style]);
   useEffect(() => {
     const off = listenReactions ? zenoReaction.on((kind) => pokeRef.current(kind)) : undefined;
     const t = initialReaction ? window.setTimeout(() => pokeRef.current(initialReaction), 140) : 0;
@@ -77,6 +81,7 @@ export function ZenoLogo({
   useImperativeHandle(ref, () => ({
     draw: (next) => { motionRef.current?.draw(next); wakeRef.current?.(); },
     poke: () => pokeRef.current(),
+    suitUp: () => { motionRef.current?.suitUp(performance.now()); wakeRef.current?.(); },
   }), []);
 
   useEffect(() => {
@@ -111,7 +116,7 @@ export function ZenoLogo({
     };
 
     wakeRef.current = wake;
-    pokeRef.current = (kind) => { motion.poke(kind); wake(); };
+    pokeRef.current = (kind) => { motion.poke(kind, performance.now()); wake(); };
     const onMove = (e: MouseEvent) => {
       if (!onScreen || latest.current.paused) return;
       px = e.clientX; py = e.clientY; motion.pointerMoved(performance.now()); wake();

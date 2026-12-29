@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- **Materials, personalities and mecha suit-up for your Zeno**: in **Settings → General → Appearance**, pick a material (fur, smooth, metal, slime or a 3D-turning Iron Man–style mecha with suit-up and visor toggle), a sixth mecha preset, and a motion personality (classic, lively, quiet or tsundere). Existing `z2-` logos keep decoding; phones need the updated app to read the new `z3-` format (older builds fall back to the standard logo and theme color).
 - **Your Zeno is on the phone too**: the phone app now draws the Zeno from **Settings → General → Appearance** with your line, your colors and its fur, instead of the standard one. While Zeno works it writes your line, as in the console. The phone takes over a change when you open the app. It needs the new app and the new Zeno on the computer; the icon on the home screen stays as it is.
 - **Stop works for T3 Code**: **Stop** in a to-do or in Ask Zeno now interrupts the T3 Code thread; until now it kept working. It needs the new T3 Code plugin (build and install it again). Zeno uses a credential that is valid for one minute, on this computer only, and revokes it right away.
 
