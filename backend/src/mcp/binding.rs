@@ -14,6 +14,8 @@ pub const ENV_BIND_SESSION_ID: &str = "ZENO_BIND_SESSION_ID";
 pub const ENV_BIND_PROPOSAL_ID: &str = "ZENO_BIND_PROPOSAL_ID";
 /// Permission mode tying a single-domain Todo ADE runner's MCP server to its todo domain.
 pub const PERM_TODO_ADE: &str = "todo_ade";
+/// Permission mode of every background triage run.
+pub const PERM_TRIAGE: &str = "triage_safe";
 
 #[derive(Clone, Debug, Default)]
 pub struct McpBinding {

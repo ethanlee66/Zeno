@@ -213,9 +213,9 @@ fn engines_catalog_default_chain_and_cli_config() {
     write_brain(r, json!({"mode": "disabled", "provider": "codex", "binary": fake}));
     assert_eq!(default()["provider"], "codex");
 
-    let cfg = brain::BrainConfig { provider: "agy".into(), effort: "medium".into(), permission_mode: "workspace_auto".into(), extra_args: vec!["--dangerously-skip-permissions".into()], binary: "/opt/custom/agy".into(), timeout_seconds: 300, ..Default::default() };
+    let cfg = brain::BrainConfig { provider: "agy".into(), effort: "medium".into(), extra_args: vec!["--dangerously-skip-permissions".into()], binary: "/opt/custom/agy".into(), timeout_seconds: 300, ..Default::default() };
     let run = chat_cli_config(&cfg, &pref("local_cli", "claude", "opus", "high"));
-    assert_eq!((run.permission_mode.as_str(), run.extra_args.is_empty(), run.binary.is_empty(), run.provider.as_str(), run.model.as_str(), run.effort.as_str(), run.timeout_seconds), ("triage_safe", true, true, "claude", "opus", "high", 0));
+    assert_eq!((run.extra_args.is_empty(), run.binary.is_empty(), run.provider.as_str(), run.model.as_str(), run.effort.as_str(), run.timeout_seconds), (true, true, "claude", "opus", "high", 0));
     assert_eq!(chat_cli_config(&cfg, &pref("local_cli", "agy", "", "")).binary, "/opt/custom/agy");
 }
 
@@ -340,7 +340,7 @@ fn default_is_what_a_new_general_todo_session_gets() {
 fn chat_override_persistence_stale_fallback_and_full_access() {
     let root = two_domain_root();
     let (fake, log) = write_logging_stub(root.path(), "好的");
-    write_brain(root.path(), json!({"mode": "local_cli", "provider": "claude", "binary": fake, "permission_mode": "workspace_auto", "extra_args": ["--dangerously-skip-permissions", "--add-dir", "/"]}));
+    write_brain(root.path(), json!({"mode": "local_cli", "provider": "claude", "binary": fake, "extra_args": ["--dangerously-skip-permissions", "--add-dir", "/"]}));
     let (code, res) = ask_sync(root.path(), &json!({"domain": "personal", "message": "你好", "stream": false, "engine": "local_cli", "provider": "claude", "model": "opus", "effort": "high"})).unwrap();
     assert_eq!((code, &res["engine_notice"], &res["usage"]["output_tokens"], &res["usage"]["cost_usd"]), (200, &json!(""), &json!(34), &json!(0.01)));
     let logged = fs::read_to_string(&log).unwrap();

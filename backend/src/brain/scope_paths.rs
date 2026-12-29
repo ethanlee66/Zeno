@@ -6,7 +6,7 @@ use crate::{config::Isolation, todos::Todos, util::Result};
 use std::{fs, path::{Path, PathBuf}, time::{Duration, SystemTime}};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScopePaths { pub domain: String, pub allow_read: Vec<PathBuf>, pub deny_read: Vec<PathBuf>, pub allow_write: Vec<PathBuf> }
+pub struct ScopePaths { pub domain: String, pub allow_read: Vec<PathBuf>, pub deny_read: Vec<PathBuf> }
 
 const SHARED_READ: &[&str] = &["CLAUDE.md", "CLAUDE.local.md", "config"];
 /// All-domain data served per domain via MCP instead: raw WeChat snapshot and runtime state (decisions, sessions).
@@ -37,8 +37,7 @@ pub fn for_run(root: &Path, domain: &str) -> Result<Option<ScopePaths>> {
     let mut allow_read: Vec<PathBuf> = SHARED_READ.iter().map(|r| root.join(r)).collect();
     allow_read.extend([todo.clone(), inbox.clone()]);
     allow_read.extend(mem_read);
-    let own_repos = repos(&id, true);
-    allow_read.extend(own_repos.iter().cloned());
+    allow_read.extend(repos(&id, true));
     if let Some(note_root) = crate::notes::scoped_root_for_domain(root, &id).filter(|p| p.exists()) {
         allow_read.push(note_root);
     }
@@ -80,8 +79,7 @@ pub fn for_run(root: &Path, domain: &str) -> Result<Option<ScopePaths>> {
     });
     deny_read.extend(hard.iter().cloned());
 
-    let allow_write = [todo, inbox].into_iter().chain(own_repos).filter(|p| !fenced(p)).collect();
-    Ok(Some(ScopePaths { domain: id, allow_read: expand(allow_read), deny_read: expand(deny_read), allow_write: expand(allow_write) }))
+    Ok(Some(ScopePaths { domain: id, allow_read: expand(allow_read), deny_read: expand(deny_read) }))
 }
 
 /// Another domain's private paths: todo file, inbox, todo archives, registered repos (existing or not) and vault root.
@@ -191,7 +189,6 @@ mod tests {
         }
         assert!(!sc.deny_read.iter().any(|d| sc.allow_read.iter().any(|a| a.starts_with(d))), "deny would shadow an allowed path");
         assert!(!has(&sc.deny_read, "todos/archive/studio-2026-11.md") && !sc.allow_read.contains(&r.to_path_buf()));
-        assert!(sc.allow_write.iter().all(|p| ["todos/studio.md", "inbox/side", "repos/studio-api"].iter().any(|w| p.ends_with(w))));
         assert_eq!(for_run(r, "studio").unwrap().unwrap().domain, "studio");
     }
 
@@ -235,7 +232,6 @@ mod tests {
         // Other normal domains' domain memory stays denied (conservative); raw / runtime data as before.
         for want in ["memory/domains/family.md", "inbox/wechat", "state", "briefs"] { assert!(has(&sc.deny_read, want), "deny missing {want}"); }
         assert!(!has(&sc.deny_read, "todos/family.md") && !has(&sc.deny_read, "repos/home-wiki"));
-        assert!(sc.allow_write.iter().all(|p| ["todos/personal.md", "inbox/personal"].iter().any(|w| p.ends_with(w))), "{:?}", sc.allow_write);
         assert_no_shadowing(&sc);
         // The other normal domain sees personal the same way.
         let fam = for_run(root.path(), "family").unwrap().unwrap();
@@ -245,18 +241,17 @@ mod tests {
     #[test]
     fn repo_registered_in_normal_and_strict_domain_stays_denied_to_normal_sessions() {
         let root = mixed_fixture();
-        for (dom, label) in [("personal", "own"), ("family", "other")] {
+        for dom in ["personal", "family"] {
             let sc = for_run(root.path(), dom).unwrap().unwrap();
             for repo in ["repos/shared-lib", "repos/dual-own"] {
                 assert!(has(&sc.deny_read, repo), "{dom}: {repo} must be denied");
                 assert!(!has(&sc.allow_read, repo), "{dom}: {repo} must not be readable");
-                assert!(!has(&sc.allow_write, repo), "{dom} ({label}): {repo} must not be writable");
             }
             assert_no_shadowing(&sc);
         }
-        // The strict owner keeps reading and writing its repos, including the dual-registered ones.
+        // The strict owner keeps reading its repos, including the dual-registered ones.
         let co = for_run(root.path(), "company").unwrap().unwrap();
-        for repo in ["repos/acme-app", "repos/shared-lib", "repos/dual-own"] { assert!(has(&co.allow_read, repo) && has(&co.allow_write, repo), "{repo}"); }
+        for repo in ["repos/acme-app", "repos/shared-lib", "repos/dual-own"] { assert!(has(&co.allow_read, repo), "{repo}"); }
         for other in ["todos/personal.md", "todos/family.md", "inbox/family", "repos/home-wiki", "memory/domains/family.md", "todos/archive/family-2026-11.md"] {
             assert!(has(&co.deny_read, other) && !has(&co.allow_read, other), "strict session must deny {other}");
         }
@@ -283,7 +278,7 @@ mod tests {
             assert!(has(&sc.deny_read, "lab-scan"), "{dom}: strict scan root must be denied");
             // Strict wins: a normal registration inside a strict scan root is fenced off too.
             for p in ["lab-scan", "lab-scan/garden-site", "lab-scan/lab-app"] {
-                assert!(!sc.allow_read.iter().chain(&sc.allow_write).any(|a| a.ends_with(p)), "{dom}: {p} leaks");
+                assert!(!sc.allow_read.iter().any(|a| a.ends_with(p)), "{dom}: {p} leaks");
             }
             assert_no_shadowing(&sc);
         }
@@ -307,7 +302,6 @@ mod tests {
         let sc = for_run(root.path(), "personal").unwrap().unwrap();
         assert!(has(&sc.allow_read, "Main/Personal") && has(&sc.allow_read, "FamilyVault"));
         assert!(has(&sc.deny_read, "Main/Work") && !has(&sc.allow_read, "Main/Work"));
-        assert!(!has(&sc.allow_write, "FamilyVault") && !has(&sc.allow_write, "Main/Personal"), "vaults stay read-only");
         let co = for_run(root.path(), "company").unwrap().unwrap();
         assert!(has(&co.allow_read, "Main/Work") && has(&co.deny_read, "Main/Personal") && has(&co.deny_read, "FamilyVault"));
     }
@@ -350,7 +344,6 @@ mod tests {
 
         let sc = for_run(root.path(), "studio").unwrap().unwrap();
         assert!(has(&sc.allow_read, "StudioVault"));
-        assert!(!has(&sc.allow_write, "StudioVault"), "vault must be read-only for CLI path scopes");
         assert!(has(&sc.deny_read, "CompanyVault"));
         assert!(!has(&sc.allow_read, "CompanyVault"));
     }

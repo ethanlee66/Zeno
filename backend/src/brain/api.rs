@@ -45,10 +45,6 @@ pub fn get(root: &Path) -> Result<Http> {
                 {"id": "webhook", "label": "通用 Webhook", "hint": "将增量事件 POST 到自定义 Webhook（兼容旧工作流）"},
                 {"id": "disabled", "label": "仅采集（暂停自动分拣）", "hint": "只运行本地同步与提醒，不自动唤醒 AI"}
             ],
-            "permission_modes": [
-                {"id": "triage_safe", "label": "安全分拣模式（推荐）", "hint": "只开放只读文件能力与本地 zeno-mcp，禁用任意 Shell 执行，杜绝误发消息"},
-                {"id": "workspace_auto", "label": "工作区自动模式", "hint": "允许在工作区内直接编辑文件（适合需要修改本地文档的 CLI）"}
-            ],
             "chat_permission_modes": [
                 {"id": "sandbox", "label": "工作区沙箱（默认）", "hint": "在已授权工作区与按需分支槽位内免弹窗直跑（读代码、拉隔离分支改代码、跑构建与测试）；硬性封锁密钥路径与 Zeno 核心控制文件"},
                 {"id": "review", "label": "逐项确认", "hint": "Claude 对需要授权的操作逐项审批；Antigravity 等后台执行器仅放行只读与 Zeno MCP"},
@@ -155,12 +151,12 @@ mod tests {
             assert_eq!(save(root.path(), &json!({"config": {"chat_permission_mode": bad}})).unwrap().0, 400);
             assert!(!root.path().join("config/brain.json").exists());
         }
-        let (code, sb) = save(root.path(), &json!({"config": {"chat_permission_mode": "sandbox", "permission_mode": "triage_safe"}})).unwrap();
+        let (code, sb) = save(root.path(), &json!({"config": {"chat_permission_mode": "sandbox"}})).unwrap();
         assert_eq!((code, &sb["config"]["chat_permission_mode"]), (200, &json!("sandbox")));
-        let (code, saved) = save(root.path(), &json!({"expected_version": sb["version"], "config": {"chat_permission_mode": "full_access", "permission_mode": "triage_safe"}})).unwrap();
+        let (code, saved) = save(root.path(), &json!({"expected_version": sb["version"], "config": {"chat_permission_mode": "full_access"}})).unwrap();
         assert_eq!(code, 200);
         let (_, loaded) = get(root.path()).unwrap();
-        assert_eq!((&loaded["config"]["chat_permission_mode"], &loaded["config"]["permission_mode"]), (&json!("full_access"), &json!("triage_safe")));
+        assert_eq!(loaded["config"]["chat_permission_mode"], "full_access");
         assert_eq!(crate::chat::engines(root.path()).unwrap().1["chat_permission_mode"], "full_access");
 
         let (code, legacy) = save(root.path(), &json!({"expected_version": saved["version"], "config": {"effort": "high"}})).unwrap();
@@ -178,7 +174,7 @@ mod tests {
         let v0 = s(&init["version"]);
         let (code, bad) = save(root.path(), &json!({"config": {"mode": "bogus"}, "expected_version": v0})).unwrap();
         assert_eq!((code, &bad["code"]), (400, &json!("invalid")));
-        let (code, saved) = save(root.path(), &json!({"config": {"mode": "local_cli", "provider": "claude", "effort": "low", "permission_mode": "triage_safe", "timeout_seconds": 240, "coalesce_window_seconds": 120}, "expected_version": v0})).unwrap();
+        let (code, saved) = save(root.path(), &json!({"config": {"mode": "local_cli", "provider": "claude", "effort": "low", "timeout_seconds": 240, "coalesce_window_seconds": 120}, "expected_version": v0})).unwrap();
         assert_eq!((code, &saved["ok"]), (200, &json!(true)));
         assert!(!s(&saved["version"]).is_empty());
         let (code, conflict) = save(root.path(), &json!({"config": {"mode": "disabled"}, "expected_version": "stale"})).unwrap();

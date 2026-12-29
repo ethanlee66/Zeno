@@ -7,7 +7,7 @@ import { apiErrorText, fetchBrainSettings, saveBrainSettings, saveFastBrainKey, 
 import { brainConfigChanged } from "../configBus";
 import { tr, useT } from "../i18n";
 import type {
-  BrainConfig, BrainMode, BrainPermissionMode, BrainSettingsResponse,
+  BrainConfig, BrainMode, BrainSettingsResponse,
   BrainTestResponse, ChatPermissionMode, FastBrainConfig, FastBrainProviderId,
 } from "../types";
 import { errMsg } from "../utils/common";
@@ -43,9 +43,7 @@ const engineSlice = (c: BrainConfig) => JSON.stringify({
   timeout_seconds: c.timeout_seconds, coalesce_window_seconds: c.coalesce_window_seconds,
   binary: c.binary, extra_args: c.extra_args, custom: c.custom, webhook: c.webhook,
 });
-const permSlice = (c: BrainConfig) => JSON.stringify({
-  permission_mode: c.permission_mode, chat_permission_mode: c.chat_permission_mode,
-});
+const permSlice = (c: BrainConfig) => c.chat_permission_mode;
 const fastSlice = (c: BrainConfig) => JSON.stringify(c.fast_brain ?? DEFAULT_FAST_BRAIN);
 
 export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
@@ -228,7 +226,6 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
 
   const modeOptions: { value: BrainMode; label: string }[] = data.schema.modes.map((m) => ({ value: m.id, label: tb.modes[m.id] ?? m.label }));
   const chatModes = data.schema.chat_permission_modes?.length ? data.schema.chat_permission_modes : fallbackChatModes();
-  const activePermMode = data.schema.permission_modes.find((p) => p.id === draft.permission_mode) ?? data.schema.permission_modes[0];
   const activeChatMode = chatModes.find((c) => c.id === draft.chat_permission_mode) ?? chatModes[0];
   const installedCliCount = data.providers.filter((p) => p.id !== "custom" && p.installed).length;
   const totalCliCount = data.providers.filter((p) => p.id !== "custom").length;
@@ -439,80 +436,46 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div className={`space-y-2 rounded-lg border border-stone-200/80 bg-stone-50/40 p-3 ${draft.mode !== "local_cli" ? "opacity-55" : ""}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-stone-800">{tb.bgTriage}</span>
-                  {draft.mode !== "local_cli" && <span className="text-2xs text-stone-400">{tb.localCliOnly}</span>}
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {data.schema.permission_modes.map((pm) => {
-                    const selected = draft.permission_mode === pm.id;
-                    const label = tb.perm[pm.id]?.label ?? pm.label;
-                    return (
-                      <button
-                        key={pm.id} type="button" disabled={draft.mode !== "local_cli"}
-                        onClick={() => updateDraft({ permission_mode: pm.id as BrainPermissionMode })}
-                        className={`flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition disabled:cursor-not-allowed ${
-                          selected
-                            ? "border-stone-900 bg-white text-stone-900 shadow-2xs ring-1 ring-stone-900/10"
-                            : "border-stone-200/80 bg-white/60 text-stone-600 hover:border-stone-300 hover:text-stone-900"
-                        }`}
-                      >
-                        <span className="truncate">{label}</span>
-                        {selected && <Check className="h-3.5 w-3.5 shrink-0 text-stone-900" />}
-                      </button>
-                    );
-                  })}
-                </div>
-                {activePermMode && (
-                  <p className="text-xs leading-relaxed text-stone-500">
-                    {tb.perm[activePermMode.id]?.hint ?? activePermMode.hint}
-                  </p>
-                )}
+            <div className={`space-y-2 rounded-lg border p-3 ${isFullAccess ? "border-amber-200 bg-amber-50/35" : "border-stone-200/80 bg-stone-50/40"}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-stone-800">{tb.askZenoChat}</span>
               </div>
-
-              <div className={`space-y-2 rounded-lg border p-3 ${isFullAccess ? "border-amber-200 bg-amber-50/35" : "border-stone-200/80 bg-stone-50/40"}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-stone-800">{tb.askZenoChat}</span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {chatModes.map((cm) => {
+                  const selected = draft.chat_permission_mode === cm.id, isFull = cm.id === "full_access";
+                  const label = tb.chatPerm[cm.id]?.label ?? cm.label;
+                  return (
+                    <button
+                      key={cm.id} type="button" aria-pressed={selected}
+                      onClick={() => updateDraft({ chat_permission_mode: cm.id })}
+                      className={`flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition ${
+                        selected
+                          ? isFull
+                            ? "border-amber-500/80 bg-amber-50 text-amber-900 shadow-2xs ring-1 ring-amber-500/30"
+                            : "border-stone-900 bg-white text-stone-900 shadow-2xs ring-1 ring-stone-900/10"
+                          : "border-stone-200/80 bg-white/60 text-stone-600 hover:border-stone-300 hover:text-stone-900"
+                      }`}
+                    >
+                      <span className="truncate">{label}</span>
+                      {selected && <Check className={`h-3.5 w-3.5 shrink-0 ${isFull ? "text-amber-700" : "text-stone-900"}`} />}
+                    </button>
+                  );
+                })}
+              </div>
+              {activeChatMode && (
+                <p className={`text-xs leading-relaxed ${isFullAccess ? "text-amber-900/90" : "text-stone-500"}`}>
+                  {tb.chatPerm[activeChatMode.id]?.hint ?? activeChatMode.hint}
+                </p>
+              )}
+              <div className="space-y-1.5 border-t border-stone-200/80 pt-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-stone-700">{tb.steerMode}</span>
+                  <SegmentedControl
+                    value={steerMode} onChange={setSteerMode}
+                    options={[{ value: "steer", label: tb.steerModes.steer }, { value: "queue", label: tb.steerModes.queue }]}
+                  />
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {chatModes.map((cm) => {
-                    const selected = draft.chat_permission_mode === cm.id, isFull = cm.id === "full_access";
-                    const label = tb.chatPerm[cm.id]?.label ?? cm.label;
-                    return (
-                      <button
-                        key={cm.id} type="button" aria-pressed={selected}
-                        onClick={() => updateDraft({ chat_permission_mode: cm.id })}
-                        className={`flex cursor-pointer items-center justify-between gap-1.5 rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition ${
-                          selected
-                            ? isFull
-                              ? "border-amber-500/80 bg-amber-50 text-amber-900 shadow-2xs ring-1 ring-amber-500/30"
-                              : "border-stone-900 bg-white text-stone-900 shadow-2xs ring-1 ring-stone-900/10"
-                            : "border-stone-200/80 bg-white/60 text-stone-600 hover:border-stone-300 hover:text-stone-900"
-                        }`}
-                      >
-                        <span className="truncate">{label}</span>
-                        {selected && <Check className={`h-3.5 w-3.5 shrink-0 ${isFull ? "text-amber-700" : "text-stone-900"}`} />}
-                      </button>
-                    );
-                  })}
-                </div>
-                {activeChatMode && (
-                  <p className={`text-xs leading-relaxed ${isFullAccess ? "text-amber-900/90" : "text-stone-500"}`}>
-                    {tb.chatPerm[activeChatMode.id]?.hint ?? activeChatMode.hint}
-                  </p>
-                )}
-                <div className="space-y-1.5 border-t border-stone-200/80 pt-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-stone-700">{tb.steerMode}</span>
-                    <SegmentedControl
-                      value={steerMode} onChange={setSteerMode}
-                      options={[{ value: "steer", label: tb.steerModes.steer }, { value: "queue", label: tb.steerModes.queue }]}
-                    />
-                  </div>
-                  <p className="text-xs leading-relaxed text-stone-500">{tb.steerModeHint(modKey())}</p>
-                </div>
+                <p className="text-xs leading-relaxed text-stone-500">{tb.steerModeHint(modKey())}</p>
               </div>
             </div>
           </section>

@@ -6,7 +6,6 @@ use std::{collections::BTreeMap, path::{Path, PathBuf}, time::{Duration, Instant
 
 pub const PROVIDERS: &[&str] = &["claude", "codex", "agy", "opencode", "custom"];
 pub const EFFORTS: &[&str] = &["", "low", "medium", "high", "xhigh", "max"];
-pub const PERMISSION_MODES: &[&str] = &["triage_safe", "workspace_auto"];
 
 pub struct ProviderSpec {
     pub id: &'static str, pub label: &'static str, pub description: &'static str,
@@ -420,35 +419,22 @@ pub(super) fn invocation_preview(args: &[String], prompt: &str) -> String {
     }).collect::<Vec<_>>().join(" ")
 }
 
-/// Background-run agy permissions. With a single-domain `scope` the repo-root grants are replaced by the scoped
+/// Background-run agy permissions: reading and the Zeno MCP tools, never writing files, commands or the network (these
+/// runs read what other people wrote). With a single-domain `scope` the repo-root grants are replaced by the scoped
 /// lists; agy reads its workspace by default, so the other-domain denies are what actually fence the run.
-pub fn agy_session_settings(root: &Path, permission_mode: &str, is_probe: bool, scope: Option<&ScopePaths>) -> Value {
+pub fn agy_session_settings(root: &Path, scope: Option<&ScopePaths>) -> Value {
     let root_str = root.to_string_lossy().into_owned();
     let mcp_schema_dir = expand("~/.gemini/antigravity-cli/mcp").to_string_lossy().into_owned();
-    let scope = scope.filter(|_| !is_probe);
-    // Scoped runs get per-path grants instead of the repo root.
-    let grant = |kind: &str, scoped: fn(&ScopePaths) -> &[PathBuf]| match scope {
-        Some(sc) => agy_scope_rules(kind, scoped(sc)),
-        None => vec![format!("{kind}({root_str})")],
-    };
     let mut allow: Vec<String> = crate::legacy::MCP_SERVER_KEYS.iter().map(|k| format!("mcp({k}/*)")).collect();
-    allow.extend(grant("read_file", |sc| &sc.allow_read));
-    allow.push(format!("read_file({mcp_schema_dir})"));
-    let deny_paths = scope.map(|sc| sc.deny_read.as_slice()).unwrap_or_default();
-    if is_probe || permission_mode == "triage_safe" {
-        let mut deny: Vec<String> = runtime::strings(&["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"]);
-        deny.extend(agy_scope_rules("read_file", deny_paths));
-        json!({"toolPermission": "request-review", "permissions": {"allow": allow, "deny": deny}})
-    } else {
-        allow.extend(grant("write_file", |sc| &sc.allow_write));
-        let mut deny: Vec<String> = runtime::strings(&["execute_url(*)", "download_url(*)"]);
-        deny.extend(agy_scope_rules("read_file", deny_paths));
-        deny.extend(agy_scope_rules("write_file", deny_paths));
-        json!({
-            "toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": true,
-            "permissions": {"allow": allow, "deny": deny},
-        })
+    // Scoped runs get per-path grants instead of the repo root.
+    match scope {
+        Some(sc) => allow.extend(agy_scope_rules("read_file", &sc.allow_read)),
+        None => allow.push(format!("read_file({root_str})")),
     }
+    allow.push(format!("read_file({mcp_schema_dir})"));
+    let mut deny: Vec<String> = runtime::strings(&["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"]);
+    if let Some(sc) = scope { deny.extend(agy_scope_rules("read_file", &sc.deny_read)); }
+    json!({"toolPermission": "request-review", "permissions": {"allow": allow, "deny": deny}})
 }
 
 const AGY_GLOBAL_MCP: &str = "~/.gemini/config/mcp_config.json";
@@ -514,17 +500,10 @@ pub(crate) fn append_agy_model_args(args: &mut Vec<String>, root: &Path, binary:
 pub struct RunScope { pub paths: Option<ScopePaths>, pub workdir: Option<PathBuf> }
 
 /// claude `--allowedTools` / `--disallowedTools` lists for a scoped background run.
-fn claude_scoped_rules(sc: &ScopePaths, safe: bool) -> (Vec<String>, Vec<String>) {
+fn claude_scoped_rules(sc: &ScopePaths) -> (Vec<String>, Vec<String>) {
     let mut allowed = vec!["mcp__zeno__*".to_string()];
     allowed.extend(claude_scope_rules("Read", &sc.allow_read));
-    let mut denied = claude_scope_rules("Read", &sc.deny_read);
-    if !safe {
-        for tool in ["Edit", "Write"] {
-            allowed.extend(claude_scope_rules(tool, &sc.allow_write));
-            denied.extend(claude_scope_rules(tool, &sc.deny_read));
-        }
-    }
-    (allowed, denied)
+    (allowed, claude_scope_rules("Read", &sc.deny_read))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -554,25 +533,17 @@ pub fn build_invocation(
             args.extend(runtime::strings(&["-p", "--no-session-persistence", "--output-format", "json", "--mcp-config", &mcp_str, "--strict-mcp-config"]));
             push_opt_flag(&mut args, "--model", model);
             push_opt_flag(&mut args, "--effort", effort);
-            let safe = is_probe || cfg.permission_mode == "triage_safe";
+            args.extend(runtime::strings(&["--permission-mode", "dontAsk", "--permission-prompts", "none"]));
             if let Some(sc) = &scope.paths {
-                let (allowed, denied) = claude_scoped_rules(sc, safe);
-                args.extend(runtime::strings(&["--permission-mode", if safe { "dontAsk" } else { "acceptEdits" }, "--permission-prompts", "none"]));
-                if safe { args.extend(runtime::strings(&["--tools", "Read,Glob,Grep"])); }
-                args.extend(["--allowedTools".into(), flag_safe(&allowed).join(",")]);
+                let (allowed, denied) = claude_scoped_rules(sc);
+                args.extend(["--tools".into(), "Read,Glob,Grep".into(), "--allowedTools".into(), flag_safe(&allowed).join(",")]);
                 let deny_flags = flag_safe(&denied);
                 if !deny_flags.is_empty() { args.push("--disallowedTools".into()); args.extend(deny_flags); }
                 args.extend(["--settings".into(), json!({"permissions": {"allow": allowed, "deny": denied}}).to_string()]);
-            } else if safe {
-                args.extend(runtime::strings(&[
-                    "--permission-mode", "dontAsk", "--permission-prompts", "none",
-                    "--tools", if is_probe { "Read" } else { "Read,Glob,Grep" },
-                    "--allowedTools", if is_probe { "mcp__zeno__*,Read" } else { "mcp__zeno__*,Read,Glob,Grep" },
-                ]));
             } else {
                 args.extend(runtime::strings(&[
-                    "--permission-mode", "acceptEdits", "--permission-prompts", "none",
-                    "--allowedTools", "mcp__zeno__*,Read,Edit,Write,Glob,Grep",
+                    "--tools", if is_probe { "Read" } else { "Read,Glob,Grep" },
+                    "--allowedTools", if is_probe { "mcp__zeno__*,Read" } else { "mcp__zeno__*,Read,Glob,Grep" },
                 ]));
             }
             args.extend(cfg.extra_args.iter().cloned());
@@ -588,12 +559,7 @@ pub fn build_invocation(
             ]);
             push_opt_flag(&mut args, "-m", model);
             if !effort.is_empty() { args.extend(["-c".into(), format!("model_reasoning_effort={}", toml_string(effort))]); }
-            if is_probe || cfg.permission_mode == "triage_safe" {
-                args.extend(runtime::strings(&["-s", "read-only"]));
-            } else {
-                // `--approve-for-me` implies `workspace-write` sandbox and conflicts with `-s`/`--sandbox`.
-                args.push("--approve-for-me".into());
-            }
+            args.extend(runtime::strings(&["-s", "read-only"]));
             args.extend(cfg.extra_args.iter().cloned());
             args.push("-".into());
             stdin = Some(prompt.into());
@@ -601,11 +567,7 @@ pub fn build_invocation(
         "agy" => {
             agy_stream_base_args(&mut args, timeout, agy_settings);
             append_agy_model_args(&mut args, root, binary, model, effort);
-            if !is_probe && cfg.permission_mode == "workspace_auto" {
-                args.extend(runtime::strings(&["--mode", "auto", "--sandbox"]));
-            } else {
-                args.push("--sandbox".into());
-            }
+            args.push("--sandbox".into());
             args.extend(cfg.extra_args.iter().cloned());
             stdin = Some(agy_user_stdin(prompt));
         }
@@ -613,7 +575,6 @@ pub fn build_invocation(
             args.extend(runtime::strings(&["run", "--dir", &root_str, "--format", "json"]));
             push_opt_flag(&mut args, "--model", model);
             push_opt_flag(&mut args, "--variant", effort);
-            if !is_probe && cfg.permission_mode == "workspace_auto" { args.push("--auto".into()); }
             args.extend(cfg.extra_args.iter().cloned());
             prompt_file = push_opencode_prompt(&mut args, prompt, cfg!(windows))?;
         }
@@ -1120,7 +1081,7 @@ pub fn execute_with_binding(
     let binary = resolve_binary(root, requested)
         .ok_or_else(|| format!("未找到 CLI 可执行文件：{requested}（请确认已安装并在 PATH / 自定义路径中可用）"))?;
     let mut mcp_args = vec!["--root".to_string(), root.to_string_lossy().into_owned()];
-    if let Some(b) = bind_domain.filter(|_| !is_probe) { mcp_args.extend(crate::mcp::binding::explicit_args(b, &cfg.permission_mode)); }
+    if let Some(b) = bind_domain.filter(|_| !is_probe) { mcp_args.extend(crate::mcp::binding::explicit_args(b, crate::mcp::binding::PERM_TRIAGE)); }
     if let Some(event) = triage_event.map(str::trim).filter(|e| !e.is_empty() && !is_probe) {
         mcp_args.extend(["--triage-event".into(), event.into()]);
     }
@@ -1134,7 +1095,7 @@ pub fn execute_with_binding(
     let scope = RunScope { workdir: view.as_ref().map(|v| v.path().to_path_buf()), paths };
     let agy_settings_file = if cfg.provider == "agy" {
         ensure_agy_workspace_mcp(root)?;
-        Some(util::write_temp_json("zeno-agy-settings-", &agy_session_settings(root, &cfg.permission_mode, is_probe, scope.paths.as_ref()))?)
+        Some(util::write_temp_json("zeno-agy-settings-", &agy_session_settings(root, scope.paths.as_ref()))?)
     } else { None };
     let inv = build_invocation(root, cfg, &binary, mcp_file.path(), agy_settings_file.as_ref().map(|f| f.path()), prompt, domain, is_probe, &scope)?;
     let timeout = if is_probe { cfg.timeout_seconds.min(60) } else { cfg.timeout_seconds };
@@ -1531,7 +1492,7 @@ mod tests {
 
     fn chat_cfg(provider: &str) -> BrainConfig {
         BrainConfig {
-            provider: provider.into(), model: "m1".into(), effort: "high".into(), permission_mode: "workspace_auto".into(),
+            provider: provider.into(), model: "m1".into(), effort: "high".into(),
             extra_args: vec!["--dangerously-skip-permissions".into(), "--add-dir".into(), "/".into()],
             ..Default::default()
         }
@@ -1630,7 +1591,6 @@ mod tests {
                 assert!(doc.get("permissions").is_none());
             }
             let root = util::test_root();
-            cfg.permission_mode = "triage_safe".into();
             cfg.extra_args.clear();
             let bg = build_invocation(root.path(), &cfg, Path::new("/usr/bin/true"), Path::new("/tmp/mcp.json"), Some(Path::new("/tmp/agy.json")), "hello", "personal", false, &Default::default()).unwrap();
             assert!(!bg.args.iter().any(|a| a == "--dangerously-skip-permissions"));
@@ -1837,23 +1797,16 @@ mod tests {
         let r = root.path();
         let rule = |k: &str, rel: &str| format!("{k}({})", r.join(rel).display());
         let sc = scope_paths::for_run(r, "personal").unwrap().unwrap();
-        for mode in ["triage_safe", "workspace_auto"] {
-            let st = agy_session_settings(r, mode, false, Some(&sc));
-            let (allow, deny) = (strs(&st["permissions"]["allow"]), strs(&st["permissions"]["deny"]));
-            assert!(!allow.contains(&format!("read_file({})", r.display())) && !allow.contains(&format!("write_file({})", r.display())), "{mode}: blanket root grant");
-            assert!(allow.contains(&rule("read_file", "todos/personal.md")) && allow.contains(&"mcp(zeno/*)".into()));
-            for rel in ["todos/company.md", "inbox/company", "state", "inbox/wechat"] { assert!(deny.contains(&rule("read_file", rel)), "{mode}: {rel}"); }
-            assert!(!allow.iter().any(|a| a.contains("company")));
-            if mode == "workspace_auto" {
-                assert!(allow.contains(&rule("write_file", "todos/personal.md")) && deny.contains(&rule("write_file", "todos/company.md")));
-            } else {
-                assert!(deny.contains(&"write_file(*)".into()) && deny.contains(&"command(*)".into()));
-            }
-        }
-        let unscoped = agy_session_settings(r, "triage_safe", false, None);
+        let st = agy_session_settings(r, Some(&sc));
+        let (allow, deny) = (strs(&st["permissions"]["allow"]), strs(&st["permissions"]["deny"]));
+        assert!(!allow.contains(&format!("read_file({})", r.display())), "blanket root grant");
+        assert!(allow.contains(&rule("read_file", "todos/personal.md")) && allow.contains(&"mcp(zeno/*)".into()));
+        for rel in ["todos/company.md", "inbox/company", "state", "inbox/wechat"] { assert!(deny.contains(&rule("read_file", rel)), "{rel}"); }
+        assert!(!allow.iter().any(|a| a.contains("company") || a.starts_with("write_file(")));
+        assert!(deny.contains(&"write_file(*)".into()) && deny.contains(&"command(*)".into()));
+        let unscoped = agy_session_settings(r, None);
         assert!(strs(&unscoped["permissions"]["allow"]).contains(&format!("read_file({})", r.display())));
         assert_eq!(strs(&unscoped["permissions"]["deny"]), vec!["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"]);
-        assert_eq!(agy_session_settings(r, "triage_safe", true, Some(&sc)), unscoped, "probe runs ignore scope");
     }
 
     #[test]
@@ -1863,29 +1816,20 @@ mod tests {
         let sc = scope_paths::for_run(r, "company").unwrap().unwrap();
         let rule = |t: &str, rel: &str| claude_path_rule(t, &r.join(rel).to_string_lossy());
         let (bin, mcp) = (Path::new("/usr/bin/true"), Path::new("/tmp/mcp.json"));
-        for mode in ["triage_safe", "workspace_auto"] {
-            let cfg = BrainConfig { provider: "claude".into(), permission_mode: mode.into(), ..Default::default() };
-            let scope = RunScope { paths: Some(sc.clone()), workdir: None };
-            let a = build_invocation(r, &cfg, bin, mcp, None, "hi", "company", false, &scope).unwrap().args;
-            let allowed: Vec<&str> = values_after(&a, "--allowedTools")[0].split(',').collect();
-            assert!(allowed.contains(&"mcp__zeno__*") && allowed.contains(&rule("Read", "todos/company.md").as_str()));
-            assert!(!allowed.iter().any(|t| ["Read", "Glob", "Grep", "Edit", "Write"].contains(t)), "{mode}: blanket tool grant");
-            assert!(!allowed.iter().any(|t| t.contains("personal")), "{mode}: other domain allowed");
-            let denied = values_after(&a, "--disallowedTools");
-            for rel in ["todos/personal.md", "inbox/personal", "state", "inbox/wechat"] {
-                assert!(denied.contains(&rule("Read", rel).as_str()) && denied.contains(&rule("Read", &format!("{rel}/**")).as_str()), "{mode}: {rel}");
-            }
-            let settings: Value = serde_json::from_str(values_after(&a, "--settings")[0]).unwrap();
-            assert!(strs(&settings["permissions"]["deny"]).contains(&rule("Read", "todos/personal.md")));
-            if mode == "workspace_auto" {
-                assert!(allowed.contains(&rule("Edit", "todos/company.md").as_str()) && denied.contains(&rule("Write", "todos/personal.md").as_str()));
-                assert_eq!(values_after(&a, "--permission-mode"), vec!["acceptEdits"]);
-            } else {
-                assert_eq!((values_after(&a, "--permission-mode"), values_after(&a, "--tools")), (vec!["dontAsk"], vec!["Read,Glob,Grep"]));
-                assert!(!allowed.iter().any(|t| t.starts_with("Edit(") || t.starts_with("Write(")));
-            }
+        let cfg = BrainConfig { provider: "claude".into(), ..Default::default() };
+        let scope = RunScope { paths: Some(sc.clone()), workdir: None };
+        let a = build_invocation(r, &cfg, bin, mcp, None, "hi", "company", false, &scope).unwrap().args;
+        let allowed: Vec<&str> = values_after(&a, "--allowedTools")[0].split(',').collect();
+        assert!(allowed.contains(&"mcp__zeno__*") && allowed.contains(&rule("Read", "todos/company.md").as_str()));
+        assert!(!allowed.iter().any(|t| ["Read", "Glob", "Grep"].contains(t) || t.starts_with("Edit") || t.starts_with("Write")), "blanket or writing tool grant");
+        assert!(!allowed.iter().any(|t| t.contains("personal")), "other domain allowed");
+        let denied = values_after(&a, "--disallowedTools");
+        for rel in ["todos/personal.md", "inbox/personal", "state", "inbox/wechat"] {
+            assert!(denied.contains(&rule("Read", rel).as_str()) && denied.contains(&rule("Read", &format!("{rel}/**")).as_str()), "{rel}");
         }
-        let cfg = BrainConfig { provider: "claude".into(), permission_mode: "triage_safe".into(), ..Default::default() };
+        let settings: Value = serde_json::from_str(values_after(&a, "--settings")[0]).unwrap();
+        assert!(strs(&settings["permissions"]["deny"]).contains(&rule("Read", "todos/personal.md")));
+        assert_eq!((values_after(&a, "--permission-mode"), values_after(&a, "--tools")), (vec!["dontAsk"], vec!["Read,Glob,Grep"]));
         let all = build_invocation(r, &cfg, bin, mcp, None, "hi", "all", false, &Default::default()).unwrap().args;
         assert_eq!(values_after(&all, "--allowedTools"), vec!["mcp__zeno__*,Read,Glob,Grep"]);
         assert!(!all.iter().any(|x| x == "--disallowedTools" || x == "--settings"));
@@ -1898,7 +1842,7 @@ mod tests {
         let (bin, mcp) = (Path::new("/usr/bin/true"), Path::new("/tmp/mcp.json"));
         let view = PathBuf::from("/views/company/run-1");
         let scope = RunScope { paths: scope_paths::for_run(r, "company").unwrap(), workdir: Some(view.clone()) };
-        let mut cfg = BrainConfig { provider: "codex".into(), permission_mode: "triage_safe".into(), ..Default::default() };
+        let mut cfg = BrainConfig { provider: "codex".into(), ..Default::default() };
         assert_eq!(values_after(&build_invocation(r, &cfg, bin, mcp, None, "hi", "company", false, &scope).unwrap().args, "-C"), vec!["/views/company/run-1"]);
         cfg.provider = "opencode".into();
         assert_eq!(values_after(&build_invocation(r, &cfg, bin, mcp, None, "hi", "company", false, &scope).unwrap().args, "--dir"), vec!["/views/company/run-1"]);

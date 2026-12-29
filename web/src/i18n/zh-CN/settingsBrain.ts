@@ -2,10 +2,6 @@
 const brain = {
   fastProviders: { openai_compatible: "OpenAI 兼容 API", ollama: "Ollama（本机）" },
   modes: { local_cli: "本地 CLI", webhook: "Webhook", disabled: "仅采集" },
-  perm: {
-    triage_safe: { label: "安全分拣", hint: "只读文件与本地工具，禁止执行命令" },
-    workspace_auto: { label: "工作区自动", hint: "允许在工作区内直接编辑文件" },
-  },
   chatPerm: {
     sandbox: { label: "工作区沙箱", hint: "授权工作区与按需分支槽位内免弹窗读改代码、跑测试；硬封锁密钥与控制文件" },
     review: { label: "逐项确认", hint: "敏感操作逐项审批（非 Claude 执行器保持只读与 Zeno MCP）" },
@@ -98,8 +94,6 @@ const brain = {
   disabledHint: "仅运行本地同步与提醒，不自动执行后台分拣。",
   permBoundary: "权限边界",
   chatPermUnsupported: "当前运行中的后端服务尚未提供聊天权限配置接口，请重建并重启后端后再保存此项。",
-  bgTriage: "后台自动分拣",
-  localCliOnly: "仅本地 CLI 生效",
   askZenoChat: "问 Zeno 聊天",
   steerMode: "回复中按 Enter",
   steerModes: { steer: "插入当前回复", queue: "排队" },

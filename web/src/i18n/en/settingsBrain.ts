@@ -3,10 +3,6 @@ import type { Messages } from "../zh-CN";
 const brain = {
   fastProviders: { openai_compatible: "OpenAI-compatible API", ollama: "Ollama (local)" },
   modes: { local_cli: "Local CLI", webhook: "Webhook", disabled: "Collect only" },
-  perm: {
-    triage_safe: { label: "Safe triage", hint: "Read-only files and local tools; no command execution" },
-    workspace_auto: { label: "Workspace auto", hint: "May edit files directly inside the workspace" },
-  },
   chatPerm: {
     sandbox: { label: "Workspace sandbox", hint: "Read/edit code in isolated worktree branches and run tests without popups; blocks secret & control files" },
     review: { label: "Ask each time", hint: "Approve sensitive actions one by one (non-Claude runners stay read-only + Zeno MCP)" },
@@ -99,8 +95,6 @@ const brain = {
   disabledHint: "Only local sync and reminders run; no background triage.",
   permBoundary: "Permissions",
   chatPermUnsupported: "The running backend doesn't expose chat permission settings yet. Rebuild and restart it before saving this.",
-  bgTriage: "Background triage",
-  localCliOnly: "Local CLI only",
   askZenoChat: "Ask Zeno chat",
   steerMode: "Enter during a reply",
   steerModes: { steer: "Insert into reply", queue: "Queue" },

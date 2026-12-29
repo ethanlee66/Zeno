@@ -31,7 +31,6 @@ export interface HealthAlert { key: string; level: "warn" | "error"; message: st
 
 export type BrainMode = "local_cli" | "webhook" | "disabled";
 export type BrainProviderId = "claude" | "codex" | "agy" | "opencode" | "custom";
-export type BrainPermissionMode = "triage_safe" | "workspace_auto";
 export type ChatPermissionMode = "sandbox" | "review" | "full_access";
 export type FastBrainProviderId = "openai_compatible" | "anthropic" | "gemini" | "ollama";
 
@@ -42,7 +41,7 @@ export interface BrainWebhookConfig { keychain_service: string; env_var: string;
 
 interface BrainCore {
   mode: BrainMode; provider: BrainProviderId; model: string; effort: string;
-  permission_mode: BrainPermissionMode; chat_permission_mode: ChatPermissionMode;
+  chat_permission_mode: ChatPermissionMode;
   timeout_seconds: number; coalesce_window_seconds: number;
 }
 export interface BrainConfig extends BrainCore {
@@ -66,7 +65,6 @@ export interface BrainSettingsResponse {
   running: BrainRunningStatus; recent_runs: BrainRunRecord[]; fast_key_configured?: boolean;
   schema: {
     modes: { id: BrainMode; label: string; hint: string }[];
-    permission_modes: { id: BrainPermissionMode; label: string; hint: string }[];
     chat_permission_modes?: { id: ChatPermissionMode; label: string; hint: string }[];
     efforts: { id: string; label: string }[];
     fast_providers?: { id: FastBrainProviderId; label: string; default_base_url: string; default_model: string }[];

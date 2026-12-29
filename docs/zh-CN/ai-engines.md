@@ -8,7 +8,7 @@ Zeno 本身不「思考」：采集、消息检查、提醒与渲染都是确定
 
 也可在「设置 → AI 引擎」编辑。
 
-- **本地 CLI（推荐）**：直接无头调用本机已登录的 `claude` / `codex` / `agy` / `opencode` 或自定义 CLI，自动挂载本地 `zeno-mcp` 并限定单域范围，不依赖外部调度平台或中继服务；支持本地合并窗口防抖与安全分拣权限（`triage_safe`：只读文件 + MCP 工具，禁用 Shell）。
+- **本地 CLI（推荐）**：直接无头调用本机已登录的 `claude` / `codex` / `agy` / `opencode` 或自定义 CLI，自动挂载本地 `zeno-mcp` 并限定单域范围，不依赖外部调度平台或中继服务；支持本地合并窗口防抖。`claude`、`codex` 和 `agy` 的后台分拣固定为只读文件 + MCP 工具；OpenCode 与自定义 CLI 按它们自己的权限设置运行。
 - **通用 Webhook（可选）**：将事件 POST 至自定义 Webhook（URL 存于钥匙串 `zeno-webhook-url` 或 `ZENO_WEBHOOK_URL`）。
 - **Fast Brain（可选）**：HTTP 模型接口（OpenAI 兼容、Anthropic、Gemini 或 Ollama），用于「问 Zeno」，开启后也可作为文本类单发任务的兜底。
 - **暂停**：不自动分拣。

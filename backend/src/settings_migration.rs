@@ -116,18 +116,21 @@ pub fn plan(root: &Path) -> Result<Plan> {
     Ok(plan)
 }
 
-/// Drops the removed Ask Zeno engine allowlist (`chat_providers`) from `config/brain.json`; `false` ⇒ nothing to do.
-fn drop_chat_providers(root: &Path) -> Result<bool> {
+/// Settings that no longer exist: the Ask Zeno engine allowlist and the choice of triage permissions.
+const REMOVED_BRAIN_KEYS: [&str; 3] = ["chat_providers", "_chat_providers_comment", "permission_mode"];
+
+/// Drops [`REMOVED_BRAIN_KEYS`] from `config/brain.json` and returns the ones it had.
+fn drop_removed_brain_keys(root: &Path) -> Result<Vec<&'static str>> {
     let _lock = Lock::acquire(root, "brain-config.lock")?;
     let path = root.join("config/brain.json");
     let prev = util::read(&path)?;
     let mut doc = object(&prev, "config/brain.json")?;
-    let Some(obj) = doc.as_object_mut() else { return Ok(false) };
-    let found = ["chat_providers", "_chat_providers_comment"].map(|k| obj.shift_remove(k).is_some());
-    if !found.contains(&true) { return Ok(false); }
+    let Some(obj) = doc.as_object_mut() else { return Ok(vec![]) };
+    let found: Vec<_> = REMOVED_BRAIN_KEYS.into_iter().filter(|k| obj.shift_remove(*k).is_some()).collect();
+    if found.is_empty() { return Ok(found); }
     util::backup(root, "brain", &prev)?;
     util::atomic_write(&path, &dump(&doc))?;
-    Ok(true)
+    Ok(found)
 }
 
 /// Runs at `zeno-server` start: first migrates sources.json to the connections layout (`sources_migration`; a
@@ -136,7 +139,7 @@ fn drop_chat_providers(root: &Path) -> Result<bool> {
 /// global layer (`memory::merge_pool_at_start`, plus pending proposals naming the pool's old domain memory; a
 /// failure is a warning and writes nothing — no reader uses the legacy files), retires task cards, groups and
 /// full-auto mode (`dispatch_migration`; a failure is a warning and the next start goes on), pins the pre-`#tag` ids of
-/// referenced todos (`todo_ids_migration`; a failure is a warning), drops the Ask Zeno engine allowlist from brain.json (a failure
+/// referenced todos (`todo_ids_migration`; a failure is a warning), drops removed settings from brain.json (a failure
 /// is a warning), then plans and writes the WeChat settings steps.
 pub fn run(root: &Path) -> Result<Plan> {
     let (_c, _b) = (Lock::acquire(root, "config.lock")?, Lock::acquire(root, "buckets.lock")?);
@@ -169,10 +172,10 @@ pub fn run(root: &Path) -> Result<Plan> {
         Ok(l) => lines.extend(l.into_iter().map(|x| format!("todo ids: {x}"))),
         Err(e) => warnings.push(format!("待办旧 id 未固定（运行 zeno-runtime todo-ids-pin 查看）：{e}")),
     }
-    match drop_chat_providers(root) {
-        Ok(true) => lines.push("brain.json 已移除 chat_providers（对话可用全部执行器）".into()),
-        Ok(false) => {}
-        Err(e) => warnings.push(format!("brain.json 的 chat_providers 未移除（该设置已不生效）：{e}")),
+    match drop_removed_brain_keys(root) {
+        Ok(keys) if keys.is_empty() => {}
+        Ok(keys) => lines.push(format!("brain.json 已移除不再使用的设置：{}", keys.join(", "))),
+        Err(e) => warnings.push(format!("brain.json 里不再使用的设置未移除（已不生效）：{e}")),
     }
     // The steps above are already on disk: a failing WeChat step must not hide their log lines.
     let mut plan = plan(root).unwrap_or_else(|e| Plan { warnings: vec![format!("微信设置迁移已跳过：{e}")], ..Plan::default() });
@@ -303,19 +306,19 @@ mod tests {
     }
 
     #[test]
-    fn run_drops_the_chat_engine_allowlist_once() {
+    fn run_drops_removed_brain_settings_once() {
         let dir = setup();
         let r = dir.path();
         let path = r.join("config/brain.json");
-        util::write_json(&path, &json!({"provider": "agy", "chat_providers": ["agy"], "model": "m", "effort": "low"})).unwrap();
+        util::write_json(&path, &json!({"provider": "agy", "chat_providers": ["agy"], "permission_mode": "workspace_auto", "model": "m", "effort": "low"})).unwrap();
         let p = run(r).unwrap();
-        assert!(p.log.len() == 1 && p.log[0].contains("chat_providers") && p.warnings.is_empty() && backups(r) == 1, "{:?} {:?}", p.log, p.warnings);
+        assert!(p.log.len() == 1 && p.log[0].ends_with("chat_providers, permission_mode") && p.warnings.is_empty() && backups(r) == 1, "{:?} {:?}", p.log, p.warnings);
         assert_eq!(util::read_text(&path).unwrap(), "{\n  \"provider\": \"agy\",\n  \"model\": \"m\",\n  \"effort\": \"low\"\n}\n");
         let p = run(r).unwrap();
         assert!(p.log.is_empty() && backups(r) == 1);
         util::atomic_write(&path, b"{not json").unwrap();
         let p = run(r).unwrap();
-        assert!(p.log.is_empty() && p.warnings.iter().any(|w| w.contains("chat_providers")) && util::read(&path).unwrap() == b"{not json");
+        assert!(p.log.is_empty() && p.warnings.iter().any(|w| w.contains("brain.json")) && util::read(&path).unwrap() == b"{not json");
     }
 
     #[test]

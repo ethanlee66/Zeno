@@ -54,7 +54,7 @@ impl Default for FastBrainConfig {
     }
 }
 
-/// Chat permissions are independent of background triage permissions.
+/// What Ask Zeno may do. Background triage has no choice: it reads files and uses the Zeno MCP tools, nothing else.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatPermissionMode { #[default] Review, Sandbox, FullAccess }
@@ -63,7 +63,7 @@ pub enum ChatPermissionMode { #[default] Review, Sandbox, FullAccess }
 #[serde(default)]
 pub struct BrainConfig {
     pub mode: String, pub provider: String, pub model: String, pub effort: String,
-    pub permission_mode: String, pub chat_permission_mode: ChatPermissionMode,
+    pub chat_permission_mode: ChatPermissionMode,
     pub timeout_seconds: u64, pub coalesce_window_seconds: u64, pub binary: String,
     pub extra_args: Vec<String>, pub custom: CustomCliConfig, pub webhook: WebhookConfig,
     pub fast_brain: FastBrainConfig,
@@ -73,7 +73,7 @@ impl Default for BrainConfig {
     fn default() -> Self {
         Self {
             mode: "local_cli".into(), provider: "claude".into(), model: String::new(), effort: "medium".into(),
-            permission_mode: "triage_safe".into(), chat_permission_mode: ChatPermissionMode::default(),
+            chat_permission_mode: ChatPermissionMode::default(),
             timeout_seconds: 300, coalesce_window_seconds: 180, binary: String::new(), extra_args: vec![],
             custom: CustomCliConfig::default(), webhook: WebhookConfig::default(), fast_brain: FastBrainConfig::default(),
             single_shot_triage: true, triage_effort: "low".into(), triage_reuse_session: true,
@@ -103,8 +103,6 @@ pub fn validate(raw: &Value) -> Result<BrainConfig> {
     check_in("effort", &cfg.effort, providers::EFFORTS, false)?;
     cfg.triage_effort = cfg.triage_effort.trim().to_lowercase();
     check_in("triage_effort", &cfg.triage_effort, providers::EFFORTS, false)?;
-    cfg.permission_mode = cfg.permission_mode.trim().into();
-    check_in("permission_mode", &cfg.permission_mode, providers::PERMISSION_MODES, true)?;
     check_range("timeout_seconds", cfg.timeout_seconds, 30, 1800)?;
     check_range("coalesce_window_seconds", cfg.coalesce_window_seconds, 0, 3600)?;
     cfg.binary = cfg.binary.trim().into();
@@ -540,7 +538,7 @@ impl RunBinding {
     pub fn acquire(root: &Path, cfg: &BrainConfig, domain: &str, triage_event: Option<&str>) -> Result<Self> {
         let token = if cfg.provider == "agy" { Some(crate::mcp::binding::new_run_token()?) } else { None };
         let ttl = cfg.timeout_seconds.saturating_add(120);
-        let guard = token.as_deref().map(|tok| crate::mcp::binding::write_run_binding(root, domain, &cfg.permission_mode, ttl, tok, triage_event)).transpose()?;
+        let guard = token.as_deref().map(|tok| crate::mcp::binding::write_run_binding(root, domain, crate::mcp::binding::PERM_TRIAGE, ttl, tok, triage_event)).transpose()?;
         Ok(Self { domain: domain.into(), token, _guard: guard })
     }
     /// Runs `prompt` with `domain`'s read scope (§10A) and this binding.
@@ -612,7 +610,7 @@ mod tests {
     fn provider_invocations_and_claude_json_parsing_work() {
         let root = util::test_root();
         let (mcp, settings) = (root.path().join("mcp.json"), root.path().join("agy-settings.json"));
-        let mut cfg = BrainConfig { provider: "claude".into(), model: "sonnet".into(), effort: "high".into(), permission_mode: "triage_safe".into(), ..Default::default() };
+        let mut cfg = BrainConfig { provider: "claude".into(), model: "sonnet".into(), effort: "high".into(), ..Default::default() };
         let inv = providers::build_invocation(root.path(), &cfg, Path::new("/usr/local/bin/claude"), &mcp, None, "hello", "personal", false, &Default::default()).unwrap();
         assert!(["--strict-mcp-config", "--permission-mode", "dontAsk", "--model", "sonnet", "--effort", "high"].iter().all(|f| inv.args.contains(&(*f).into())) && inv.stdin.as_deref() == Some("hello"));
 
@@ -635,7 +633,7 @@ mod tests {
         let inv_exp = providers::build_invocation(root.path(), &cfg, Path::new("/usr/local/bin/agy"), &mcp, Some(&settings), "hello", "personal", true, &Default::default()).unwrap();
         assert!(inv_exp.args.contains(&"--model".into()) && inv_exp.args.contains(&"--effort".into()));
 
-        let safe = providers::agy_session_settings(root.path(), "triage_safe", false, None);
+        let safe = providers::agy_session_settings(root.path(), None);
         assert!(safe["permissions"]["allow"].as_array().unwrap().iter().any(|v| v == "mcp(zeno/*)"));
         assert!(["command(*)", "write_file(*)"].iter().all(|d| safe["permissions"]["deny"].as_array().unwrap().iter().any(|v| v == *d)));
         providers::ensure_agy_workspace_mcp(root.path()).unwrap();
@@ -901,7 +899,7 @@ mod tests {
     fn codex_invocation_forwards_bound_mcp_args() {
         let tmp = util::test_root();
         let (root, mcp) = (tmp.path(), tmp.path().join("mcp.json"));
-        let cfg = BrainConfig { provider: "codex".into(), permission_mode: "triage_safe".into(), ..Default::default() };
+        let cfg = BrainConfig { provider: "codex".into(), ..Default::default() };
         let bin = Path::new("/usr/local/bin/codex");
         let plain = providers::build_invocation(root, &cfg, bin, &mcp, None, "hi", "work", false, &Default::default()).unwrap();
         assert!(plain.args.iter().any(|a| a.starts_with("mcp_servers.zeno.args=[\"--root\"")) && !plain.args.iter().any(|a| a.contains("--bind-domain")));

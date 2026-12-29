@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - **The theme color and your Zeno are one choice**: the separate accent color in **Settings → General → Appearance** is gone. The background color of your Zeno is now the theme color of the whole console, so any color from the RGB palette works. Buttons, selections, the menu bar panel and the phone app follow it; pale colors are darkened where white text or thin lines need it, and dark ones are lightened in dark mode. An accent you had picked moves into the logo; if the logo already had a color of its own, that color now applies.
 
+### Removed
+
+- **Workspace auto for background triage**: the choice between **Safe triage** and **Workspace auto** in **Settings → AI engine** is gone. It only let triage edit files, which triage never needs, and the name read as if Zeno would do your to-dos by itself. Claude Code, Codex and Antigravity now always triage with reading and Zeno's own tools only. Zeno removes `permission_mode` from `config/brain.json` at the next start and keeps a backup. Ask Zeno permissions stay as they are.
+
 ### Fixed
 
 - **Errors stay red**: error messages in agent steps took on the theme color, so they were blue or green with such a theme.

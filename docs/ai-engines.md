@@ -8,7 +8,7 @@ Zeno itself never "thinks": collection, message checks, reminders and rendering 
 
 Also editable in **Settings → AI engine**.
 
-- **Local CLI (recommended)** — runs a locally logged-in `claude`, `codex`, `agy`, `opencode` or a custom CLI headlessly, mounts the local `zeno-mcp` scoped to a single domain, and needs no external scheduler or relay. Supports a local coalescing window (debounce) and a safe triage permission mode (`triage_safe`: read files + MCP tools, no shell).
+- **Local CLI (recommended)** — runs a locally logged-in `claude`, `codex`, `agy`, `opencode` or a custom CLI headlessly, mounts the local `zeno-mcp` scoped to a single domain, and needs no external scheduler or relay. Supports a local coalescing window (debounce). Background triage with `claude`, `codex` and `agy` only reads files and uses the MCP tools; OpenCode and custom CLIs follow their own permission settings.
 - **Generic webhook (optional)** — POSTs events to your own webhook; the URL lives in the Keychain (`zeno-webhook-url`) or `ZENO_WEBHOOK_URL`.
 - **Fast Brain (optional)** — an HTTP model API (OpenAI-compatible, Anthropic, Gemini or Ollama) used for Ask Zeno and, if you opt in, as a fallback for text-only one-shot jobs.
 - **Paused** — no automatic triage.

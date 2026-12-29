@@ -126,7 +126,6 @@ pub(super) fn chat_cli_config(cfg: &brain::BrainConfig, pref: &EnginePref) -> br
     run.provider = pref.provider.clone();
     run.model = pref.model.clone();
     run.effort = pref.effort.clone();
-    run.permission_mode = "triage_safe".into();
     run.extra_args.clear();
     // Interactive console turns run without a wall-clock cap (`0` = until completion or manual Stop);
     // `brain.timeout_seconds` is the background-triage budget, and external channels apply `EXTERNAL_CHAT_TIMEOUT_SECONDS`.
