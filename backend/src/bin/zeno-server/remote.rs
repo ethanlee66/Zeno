@@ -1171,17 +1171,13 @@ mod tests {
         assert!(compressed.len() < decoded.len(), "gzipped {} should be smaller than {}", compressed.len(), decoded.len());
         let doc: Value = serde_json::from_str(&decoded).unwrap();
         let item = &doc["proposals"][0];
-        assert_eq!(item["content_hash"], card.content_hash);
-        assert_eq!(item["receipt"]["session_id"], "s_keep");
-        assert_eq!(item["receipt"]["design_phase"], "design_ready");
-        assert!(item["receipt"].get("reference_block").is_none());
-        assert!(item["receipt"].get("result_summary").is_none());
+        assert!(item["content_hash"] == card.content_hash && item["receipt"]["session_id"] == "s_keep" && item["receipt"]["design_phase"] == "design_ready");
+        assert!(item["receipt"].get("reference_block").is_none() && item["receipt"].get("result_summary").is_none());
 
         // 2. `gzip;q=0` or omitted Accept-Encoding stays plain JSON.
         let no_gzip = raw(Method::GET, "/api/proposals?session_live=1", &[("host", HOST), ("authorization", &format!("Bearer {token}")), ("accept-encoding", "gzip;q=0")], "");
         let plain = rig.send(no_gzip).await;
-        assert_eq!(plain.status(), 200);
-        assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
+        assert!(plain.status() == 200 && plain.headers().get(header::CONTENT_ENCODING).is_none());
 
         // 3. `/api/overview` is the to-dos on both ports, and an unchanged one is not sent again. The status part stays on the console port.
         let remote_ov = json_of(rig.call(Method::GET, "/api/overview", &token, "").await, 200).await;
