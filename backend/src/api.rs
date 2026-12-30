@@ -80,7 +80,7 @@ impl Api {
                 Ok(limit) => crate::reclaim::log_api(&self.root, q.get("domain"), limit),
                 Err(h) => Ok(h),
             },
-            "/api/coding-loop/config" => crate::verify::settings::get_api(&self.root),
+            "/api/coding-loop/config" => crate::task_settings::get_api(&self.root),
             "/api/config" => {
                 let mut v = config_api::get(&self.root)?;
                 v["locale"] = json!(crate::runtime::locale(&self.root).as_str());
@@ -148,7 +148,7 @@ impl Api {
             "/api/remote/tailscale" => crate::remote::tailscale::status_api(&self.root),
             "/api/personas" => crate::personas::get_config_api(&self.root),
             "/api/search/history" => crate::search::search_api(&self.root, q.get("domain"), q.get("q"), q.opt("channel"), q.opt("since"), q.get("limit").parse::<usize>().unwrap_or(20)),
-            p => crate::verify::route(&self.root, "GET", p, &Value::Null).unwrap_or_else(|| Ok(error(404, "not found"))),
+            p => crate::proposals::design::route(&self.root, "GET", p, &Value::Null).unwrap_or_else(|| Ok(error(404, "not found"))),
         }
     }
     pub fn post(&mut self, path: &str, body: &Value) -> Result<Http> {
@@ -191,7 +191,7 @@ impl Api {
             "/api/brain/fast-key" => crate::brain_api::save_fast_key(&self.root, body),
             "/api/brain/fast/test" => crate::brain_api::test_fast(&self.root, body),
             "/api/schedules" => crate::events::schedules::save_schedules(&self.root, body),
-            "/api/coding-loop/config" => crate::verify::settings::save_api(&self.root, body),
+            "/api/coding-loop/config" => crate::task_settings::save_api(&self.root, body),
             "/api/runners" => self.put(path, body),
             "/api/runners/plugin/uninstall" => crate::runners::package::uninstall_api(&self.root, body),
             "/api/bot" => crate::bot::save_config_api(&self.root, body),
@@ -289,7 +289,7 @@ impl Api {
                 }
                 Ok((status, res))
             }
-            p => crate::verify::route(&self.root, "POST", p, body).unwrap_or_else(|| Ok(error(404, "not found"))),
+            p => crate::proposals::design::route(&self.root, "POST", p, body).unwrap_or_else(|| Ok(error(404, "not found"))),
         }
     }
     pub fn put(&mut self, path: &str, body: &Value) -> Result<Http> {

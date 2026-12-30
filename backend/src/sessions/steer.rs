@@ -15,7 +15,6 @@ use crate::{
     runtime,
     session_store::runner as store,
     util::s,
-    verify,
 };
 use serde_json::Value;
 use std::{collections::HashMap, path::Path};
@@ -73,7 +72,7 @@ impl<'a> TurnSteers<'a> {
         let loc = runtime::locale(self.root);
         let planning = self.scope.as_ref().zip(self.meta.proposal_id.as_deref())
             .and_then(|(scope, id)| card_store::read_proposal(self.root, scope.domain(), id).ok().flatten())
-            .is_some_and(|p| verify::design::blocks_verification(&p));
+            .is_some_and(|p| proposals::design::blocks_verification(&p));
         let rule = if planning { prompts::text(loc, "session.plan_only") } else { "" };
         steer_engine_text(loc, &format!("{rule}{}", s(&item.payload["message"]).trim()))
     }

@@ -34,6 +34,6 @@ pub fn harvest_one_with_hooks(root: &Path, domain: &str, id: &str, snap: Option<
 /// Post-harvest hooks for harvest rows (`harvest_probed`): a plan that is ready gets its git check.
 pub(crate) fn after_harvest(root: &Path, rows: &[Value]) {
     for row in rows.iter().filter(|r| r["design_ready"] == true) {
-        crate::verify::design::on_design_ready(root, &s(&row["domain"]), &s(&row["proposal_id"]));
+        super::design::on_design_ready(root, &s(&row["domain"]), &s(&row["proposal_id"]));
     }
 }

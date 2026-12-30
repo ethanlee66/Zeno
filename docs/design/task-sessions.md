@@ -607,7 +607,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 15.3 实现偏差（2026-12-11）
 
-实现：`backend/src/auto_mode.rs`（配置、资格、队列与出队、通知、停止、打回、状态）；`proposals.rs`（卡片字段、`approve_auto` / `approve_session_by`）；`task_groups.rs`（`auto_approve`、`record_auto_start`、排队子卡不算终态）；`verify/mod.rs`（强制验收与 2 轮返工、`owner_send_back`、通过后标记待确认）；`todos.rs`（`status:awaiting_confirmation`）；`verify/settings.rs`（`auto_mode` 设置）；`bot/`（自动启动卡片与「停止」按钮）。控制台：设置「任务会话 → 质检与交付」顶部「全自动执行」分组、卡片徽标与「停止」、今日聚焦「待你确认交付」分组（`AwaitingDelivery.tsx`）。接口：`GET /api/auto_mode/status`、`POST /api/auto_mode/stop {domain, id}`、`POST /api/auto_mode/send_back {domain, todo_id, note?, action: rework|manual}`。
+实现：`backend/src/auto_mode.rs`（配置、资格、队列与出队、通知、停止、打回、状态）；`proposals.rs`（卡片字段、`approve_auto` / `approve_session_by`）；`task_groups.rs`（`auto_approve`、`record_auto_start`、排队子卡不算终态）；`verify/mod.rs`（强制验收与 2 轮返工、`owner_send_back`、通过后标记待确认）；`todos.rs`（`status:awaiting_confirmation`）；`task_settings.rs`（`auto_mode` 设置）；`bot/`（自动启动卡片与「停止」按钮）。控制台：设置「任务会话 → 质检与交付」顶部「全自动执行」分组、卡片徽标与「停止」、今日聚焦「待你确认交付」分组（`AwaitingDelivery.tsx`）。接口：`GET /api/auto_mode/status`、`POST /api/auto_mode/stop {domain, id}`、`POST /api/auto_mode/send_back {domain, todo_id, note?, action: rework|manual}`。
 
 | # | 设计 | 实现 |
 |---|---|---|
@@ -659,7 +659,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 16.3 实现偏差（2026-12-12）
 
-实现：`backend/src/task_models.rs`（解析、可用性检查、预览、失效检测）；`records/coding_loop.rs`（`coding_loop.models` 解析）；`verify/settings.rs`（`models` 校验与合并）；`proposals.rs`（`create_session_proposal` 写入、`validate_session_params` 重新解析、`payload.model_source`）；`runners/`（`models_api` 附 `task_defaults`）；控制台 `CodingLoopPanel.tsx`（「默认模型」）、`RunnerModelPicker.tsx`（「跟随全局默认」行、共享模型列表缓存）、`SessionApprovalCard.tsx`（来源标注、切换预览）。
+实现：`backend/src/task_models.rs`（解析、可用性检查、预览、失效检测）；`records/coding_loop.rs`（`coding_loop.models` 解析）；`task_settings.rs`（`models` 校验与合并）；`proposals.rs`（`create_session_proposal` 写入、`validate_session_params` 重新解析、`payload.model_source`）；`runners/`（`models_api` 附 `task_defaults`）；控制台 `CodingLoopPanel.tsx`（「默认模型」）、`RunnerModelPicker.tsx`（「跟随全局默认」行、共享模型列表缓存）、`SessionApprovalCard.tsx`（来源标注、切换预览）。
 
 | # | 设计 | 实现 |
 |---|---|---|

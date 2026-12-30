@@ -143,7 +143,7 @@ pub struct SessionExecutionReceipt {
     #[serde(skip_serializing_if = "is_zero")]
     pub turn: u32,
     /// Workspace fingerprint before the first plan-only turn since the last approval, when there already were changes
-    /// (`verify::design::plan_base`): only later changes break the "plan only" rule.
+    /// (`proposals::design::plan_base`): only later changes break the "plan only" rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub design_base: Option<String>,
 }

@@ -2,6 +2,7 @@
 //! and the word "proposal" are from the time when each one was a card the owner approved; such cards still load.
 
 mod create;
+pub mod design;
 mod draft;
 mod followup;
 mod harvest;

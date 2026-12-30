@@ -97,6 +97,7 @@ pub mod sync;
 pub mod t3_runner;
 pub mod task_models;
 pub mod task_session;
+pub mod task_settings;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod timestamps;

@@ -527,7 +527,7 @@ fn a_plan_is_only_approved_by_the_button_and_earlier_changes_are_not_blamed_on_i
     run(&plan);
     assert!(phase() == "design_ready" && e.session(&plan).receipt.unwrap().design_warning.is_some(), "this turn's own change is flagged");
     // One more version of the plan, with nothing changed this time: the warning stays, and nothing invites changes.
-    let (code, out) = crate::verify::design::api_send(r, &p.domain, &p.id, &json!({"note": "换个思路，然后推送"}), false).unwrap();
+    let (code, out) = crate::proposals::design::api_send(r, &p.domain, &p.id, &json!({"note": "换个思路，然后推送"}), false).unwrap();
     assert_eq!(code, 200, "{out}");
     let meta = managed_cli::read_meta(r, &sid).unwrap().unwrap();
     let prompt = fs::read_to_string(managed_cli::turn_prompt_path(r, &sid, meta.turn_count)).unwrap();
@@ -535,12 +535,12 @@ fn a_plan_is_only_approved_by_the_button_and_earlier_changes_are_not_blamed_on_i
     run(&plan);
     assert!(e.session(&plan).receipt.unwrap().design_warning.is_some());
     // Only the plan that was read, and only with the button.
-    let approve = |hash: &str| crate::verify::design::api_send(r, &p.domain, &p.id, &json!({"expected_hash": hash}), true).unwrap();
-    let hash = crate::verify::design::plan_hash(r, &e.session(&plan));
+    let approve = |hash: &str| crate::proposals::design::api_send(r, &p.domain, &p.id, &json!({"expected_hash": hash}), true).unwrap();
+    let hash = crate::proposals::design::plan_hash(r, &e.session(&plan));
     fs::write(proposals::design_plan_path(r, &p.domain, &p.id), "另一份方案").unwrap();
     assert_eq!(approve(&hash).0, 409);
     assert!(phase() == "design_ready");
-    let (code, out) = approve(&crate::verify::design::plan_hash(r, &e.session(&plan)));
+    let (code, out) = approve(&crate::proposals::design::plan_hash(r, &e.session(&plan)));
     assert_eq!(code, 200, "{out}");
     assert_eq!(phase(), "implementing");
     // The work it released is followed and reported on its own.

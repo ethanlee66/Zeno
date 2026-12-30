@@ -304,9 +304,9 @@ fn codex_efforts_the_catalog_offers_are_accepted() {
     for pick in picks { assert_eq!(validate_pref(r, &cfg, &pick).unwrap(), pick); }
     for (m, e) in [("claude-b", "max"), ("plain-c", "low"), ("", "ultra")] { assert!(validate_pref(r, &cfg, &pref("local_cli", "codex", m, e)).is_err(), "{m}/{e}"); }
 
-    let version = crate::verify::settings::get_api(r).unwrap().1["version"].clone();
+    let version = crate::task_settings::get_api(r).unwrap().1["version"].clone();
     let patch = json!({"models_by_runner": {"codex": {"general": {"provider": "codex", "model": "gpt-a", "options": {"reasoningEffort": "ultra"}}}}});
-    let (code, saved) = crate::verify::settings::save_api(r, &json!({"patch": patch, "version": version})).unwrap();
+    let (code, saved) = crate::task_settings::save_api(r, &json!({"patch": patch, "version": version})).unwrap();
     assert_eq!(code, 200, "{saved}");
     assert_eq!(engines(r).unwrap().1["default"], json!(pref("local_cli", "codex", "gpt-a", "ultra")));
 }

@@ -359,7 +359,7 @@ pub struct StartSessionRequest {
     pub workspace_kind: String,
     /// Read-only access, for chats in review mode. Only `codex`, `opencode` and plugins read it. A task session that
     /// writes a plan first runs with full access: only its prompt asks for no changes, and
-    /// `verify::design::on_design_ready` warns the owner about changed files.
+    /// `proposals::design::on_design_ready` warns the owner about changed files.
     pub design_only: bool,
     pub use_worktree: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

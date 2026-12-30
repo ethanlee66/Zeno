@@ -132,7 +132,7 @@ pub(crate) fn start_record(root: &Path, body: &Value, by: &str) -> Result<Http> 
         via: Some(via),
         release_ok: release_ok && !doc.payload.design_first,
     };
-    let design_base = crate::verify::design::start_mark(root, &doc, &repo.path, req.branch.as_deref());
+    let design_base = super::design::start_mark(root, &doc, &repo.path, req.branch.as_deref());
     match runners::start_session(root, Some(&runner_id), &req) {
         Ok(res) => {
             let (store, mut todo_moved, mut updated_todo) = (Todos::new(root), false, Value::Null);

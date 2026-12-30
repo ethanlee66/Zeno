@@ -223,7 +223,7 @@ retried_by?                          # 重试它的那条记录；每条只能�
 - 新会话走已有的 `design_first` 门禁。续接时把回执的 `design_phase` 置为 `design`，指令前加「本轮只给方案，不修改任何文件」，收割后进入同一套批准流程。
 - `on_design_ready` 会用整个会话的改动判断「方案阶段动了代码」，续接时改为只比较这一轮前后，否则前几轮的改动会误报。
 - 批准沿用 `design/approve`，带上主人看到的 `plan_hash`，方案变过就要求重看；意见走 `design/revise`。`zeno-mcp` 不提供批准工具。
-- 批准或提意见后的那一轮由 `verify/design.rs` 触发新的派发记录，单独汇报。
+- 批准或提意见后的那一轮由 `proposals/design.rs` 触发新的派发记录，单独汇报。
 - 批准不包含推送、合并、发布。
 
 ### 7.8 Zeno 代发的话

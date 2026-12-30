@@ -3,11 +3,10 @@
 //! The owner then approves (→ `implementing`, normal flow incl. verification) or sends revision notes (→ `design`).
 //! Each follow-up carries a nonce; the next harvest needs a reply after it. Only the proposal lock is used here
 //! (never the verify record lock), and `dispatching` is persisted before sending to stop double sends.
-use super::{err, runner_opt};
 use crate::{
     card_store, git_tools::{self, branch_fork_point, rev_parse}, http::Http, events, i18n::Locale, next_input, prompts,
-    proposals,
-    records::{card::{ActionProposal, SessionExecutionReceipt}, runner}, runners,
+    proposals, todos::Todos,
+    records::{card::{ActionProposal, SessionExecutionReceipt, valid_proposal_id}, runner}, runners,
     util::{self, Result, iso_now, redact_secrets, s},
 };
 use serde_json::{Value, json};
@@ -119,7 +118,7 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
     let Some(mut doc) = card_store::read_proposal(root, domain, pid)? else { return Ok(err(404, "not_found", "审批提案不存在")) };
     let Some(r) = doc.receipt.as_ref().filter(|_| doc.status == "executed") else { return Ok(err(400, "invalid", "该提案尚未创建任务会话")) };
     let phase = r.design_phase.clone().unwrap_or_default();
-    let stale_dispatch = phase == "dispatching" && super::minutes_since(r.nonce_sent_at.as_deref().unwrap_or("")) >= STALE_DISPATCH_MINUTES;
+    let stale_dispatch = phase == "dispatching" && minutes_since(r.nonce_sent_at.as_deref().unwrap_or("")) >= STALE_DISPATCH_MINUTES;
     if !r.is_design_ready() && !stale_dispatch { return Ok(err(409, "not_allowed", "当前不在「方案待审」阶段")); }
     let expected = s(&body["expected_hash"]);
     if approve && expected.trim().is_empty() { return Ok(crate::http::error_tr(root, 400, "expected_hash_required", &[])); }
@@ -129,7 +128,7 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
         Ok(false) => return Ok(err(409, "not_ready", "任务会话仍在运行，请稍后再试")),
         Err(e) => return Ok(err(502, "send_failed", events::redact(&format!("无法确认任务会话状态：{e}"), 240))),
     }
-    let nonce = super::short_nonce();
+    let nonce = short_nonce();
     let runner_id = r.runner_id.clone();
     let session_id = r.session_id.clone();
     let answered = r.turn;
@@ -167,6 +166,55 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
         None => (200, json!({"ok": true, "proposal": doc, "message": if approve { "已批准方案并通知任务会话开始实现；完成后按常规流程收割与验收。" } else { "已把修改意见发回任务会话，等待新方案。" }})),
         Some(e) => (502, json!({"ok": false, "code": "send_failed", "error": e, "proposal": doc})),
     })
+}
+
+pub(crate) fn err(status: u16, code: &str, msg: impl Into<String>) -> Http {
+    (status, json!({"ok": false, "code": code, "error": msg.into()}))
+}
+
+fn minutes_since(at: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .map(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_minutes())
+        .unwrap_or(0)
+}
+
+fn short_nonce() -> String {
+    util::sha256(format!("{}|{}|{:?}", iso_now(), std::process::id(), std::time::Instant::now()), 10)
+}
+
+pub(crate) fn runner_opt(runner_id: &str) -> Option<&str> {
+    let s = runner_id.trim();
+    (!s.is_empty()).then_some(s)
+}
+
+/// Routes `/api/proposals/:domain/:id/design[/approve|/revise]`; `None` = not a design path.
+pub fn route(root: &Path, method: &str, path: &str, body: &Value) -> Option<Result<Http>> {
+    let rest = path.strip_prefix("/api/proposals/")?;
+    let segs: Vec<&str> = rest.split('/').collect();
+    let (raw_dom, pid, tail) = match segs.as_slice() {
+        [d, i, "design"] => (*d, *i, "design"),
+        [d, i, "design", "approve"] => (*d, *i, "design_approve"),
+        [d, i, "design", "revise"] => (*d, *i, "design_revise"),
+        _ => return None,
+    };
+    Some((|| {
+        if !valid_proposal_id(pid) {
+            return Ok(err(400, "invalid", "proposal id 格式无效"));
+        }
+        let Some(domain) = (!matches!(raw_dom.trim(), "" | "all"))
+            .then(|| Todos::new(root).lookup(raw_dom))
+            .transpose()?
+            .flatten()
+        else {
+            return Ok(err(400, "invalid_domain", "domain 必须为单一明确域"));
+        };
+        match (method, tail) {
+            ("GET", "design") => api_get(root, &domain, pid),
+            ("POST", "design_approve") => api_send(root, &domain, pid, body, true),
+            ("POST", "design_revise") => api_send(root, &domain, pid, body, false),
+            _ => Ok(err(405, "method_not_allowed", "method not allowed")),
+        }
+    })())
 }
 
 #[cfg(test)]

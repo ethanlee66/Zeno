@@ -202,9 +202,9 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
     let mut runner_msg = speaker.follow_up_text(loc, &msg);
     let rewind_turn = body["rewind_turn"].as_u64().and_then(|t| u32::try_from(t).ok());
     let unapproved = match rewind_turn { Some(from) => super::rewind::takes_back_approval(root, &doc, from)?, None => false };
-    let plan_only = speaker.plan_only() || unapproved || crate::verify::design::blocks_verification(&doc);
+    let plan_only = speaker.plan_only() || unapproved || super::design::blocks_verification(&doc);
     if plan_only { runner_msg.insert_str(0, prompts::text(loc, "session.plan_only")); }
-    let design_base = plan_only.then(|| crate::verify::design::plan_base(root, &doc)).flatten();
+    let design_base = plan_only.then(|| super::design::plan_base(root, &doc)).flatten();
     let mut added_names: Vec<String> = Vec::new();
     let mut added_refs: Vec<InputRef> = Vec::new();
     if !extra_inputs.is_empty() {

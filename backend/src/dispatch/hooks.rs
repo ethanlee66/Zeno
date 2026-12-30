@@ -190,7 +190,7 @@ pub(crate) fn on_design_sent(root: &Path, p: &ActionProposal, turn: u32, approve
         (true, note) => format!("{}\n{}", crate::i18n::t(root, "dispatch.plan_approved", &[]), redact_secrets(note)),
         (false, note) => redact_secrets(note),
     };
-    // When revising (`!approved`), the next turn is `plan_only` and `verify::design::api_send` already recorded
+    // When revising (`!approved`), the next turn is `plan_only` and `proposals::design::api_send` already recorded
     // `design_base`, so skip redundant git scanning here.
     let before_change_mark = approved.then(|| git_snap::proposal_changes(root, p).fingerprint).flatten();
     let next = Dispatch {

@@ -1164,8 +1164,8 @@ fn design_first_harvest_only_enters_design_ready_when_completed_with_plan() {
     let fail_summary = read_session_summary(r, &doc_fail).unwrap_or_default();
     assert!(fail_summary.contains("upstream 502") && !fail_summary.contains("secret_abcdef123456"), "{fail_summary}");
     assert_eq!(finished_notice_meta(rec_fail), ("执行失败", "notify.session_finished.title"));
-    assert!(crate::verify::design::blocks_verification(&doc_fail));
-    assert_eq!(crate::verify::design::api_send(r, "work", &p_fail, &json!({"expected_hash": "x"}), true).unwrap().0, 409);
+    assert!(design::blocks_verification(&doc_fail));
+    assert_eq!(design::api_send(r, "work", &p_fail, &json!({"expected_hash": "x"}), true).unwrap().0, 409);
 
     // 2. Cancelled design turn: same guard, never enters `design_ready` or writes `.design.md`.
     let p_cancel = seed_design("取消方案", "sess_df_cancel");
@@ -1212,5 +1212,5 @@ fn design_first_harvest_only_enters_design_ready_when_completed_with_plan() {
     let rec_legacy = get_p(r, &p_legacy).receipt.unwrap();
     assert!(!rec_legacy.is_design_ready());
     assert_eq!(finished_notice_meta(&rec_legacy), ("执行失败", "notify.session_finished.title"));
-    assert_eq!(crate::verify::design::api_send(r, "work", &p_legacy, &json!({"expected_hash": "x"}), true).unwrap().0, 409);
+    assert_eq!(design::api_send(r, "work", &p_legacy, &json!({"expected_hash": "x"}), true).unwrap().0, 409);
 }

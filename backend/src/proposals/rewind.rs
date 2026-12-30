@@ -2,7 +2,7 @@
 use super::{ActionProposal, CREATED_BY_TODO_ADE, prompt::write_session_summary, read_proposal};
 use crate::{
     next_input::{VIA_CARD, VIA_OWNER, VIA_SUGGESTED}, records::{runner::SessionMessage, scope::Scope},
-    session_store::runner as store, util::Result, verify,
+    session_store::runner as store, util::Result,
 };
 use std::path::Path;
 
@@ -44,7 +44,7 @@ fn removed_messages(root: &Path, p: &ActionProposal, from: u32) -> Result<Vec<Se
 
 /// Whether the turns from `from` on include the owner's go for the plan: without them there is only the plan again.
 pub(super) fn takes_back_approval(root: &Path, p: &ActionProposal, from: u32) -> Result<bool> {
-    Ok(removed_messages(root, p, from)?.iter().any(verify::design::is_approval))
+    Ok(removed_messages(root, p, from)?.iter().any(super::design::is_approval))
 }
 
 /// The saved result belongs to a removed turn. Links the session opened outside (`external_refs`) still exist and stay.
