@@ -198,7 +198,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("subagents.done.why.interrupted", "原对话里的自动跟进被 Zeno 重启打断，结果改发到这里；请在各自的子话题里查看结果。", "The automatic follow-up in the original conversation was interrupted by a Zeno restart, so the results are posted here; see each result in its child thread."),
     ("subagents.done.why.followup_failed", "原对话里的自动跟进没能完成（{error}），请在各自的子话题里查看结果。", "The automatic follow-up in the original conversation failed ({error}); see each result in its child thread."),
     // Health alerts (events/health.rs).
-    // Plugin packages (plugin_package.rs) and the WeChat collector plugin (sync/plugin.rs, config_api.rs, wechat_api.rs).
+    // Plugin packages (plugin_package.rs) and the WeChat collector plugin (sync/plugin.rs, config_api/validate.rs, wechat_api.rs).
     ("plugin.not_installed", "还没有安装采集插件，请在「设置 → 数据源 → 微信 → 采集插件」安装插件包", "No collector plugin is installed; install a plugin package in Settings → Sources → WeChat → Collector plugin"),
     ("plugin.zip_too_large", "插件包过大（上限 64 MB），请确认选对了文件", "The plugin package is too large (limit 64 MB); check that you chose the right file"),
     ("plugin.not_zip", "这个文件不是有效的 zip 插件包，或者已经损坏，请重新下载后再试", "This file is not a valid zip package or is damaged; download it again"),
