@@ -362,7 +362,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 10.6 实现偏差（2026-12-11）
 
-实现：`backend/src/reclaim.rs`（预览 / 执行 / 日志）+ `worktrees.rs`（清单新增字段）；接口 `GET /api/worktrees`（新增 `reclaimable` / `confirmable` / `reclaim_blockers`、`session_dirs`、`strays`、`prunable`、`totals.reclaimable{,_bytes}`）、`POST /api/reclaim/preview`、`POST /api/reclaim`、`GET /api/reclaim/log?domain=&limit=`。
+实现：`backend/src/reclaim.rs`（预览 / 执行 / 日志）+ `worktrees.rs`（清单新增字段）+ `worktrees/blockers.rs`（能否回收的判定）；接口 `GET /api/worktrees`（新增 `reclaimable` / `confirmable` / `reclaim_blockers`、`session_dirs`、`strays`、`prunable`、`totals.reclaimable{,_bytes}`）、`POST /api/reclaim/preview`、`POST /api/reclaim`、`GET /api/reclaim/log?domain=&limit=`。
 
 | # | 设计 | 实现 |
 |---|---|---|
