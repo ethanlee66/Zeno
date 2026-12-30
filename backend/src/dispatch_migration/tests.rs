@@ -154,7 +154,7 @@ fn reported_old_finished_and_zenos_own_sessions_are_left_alone() {
 
 #[test]
 fn a_paired_phone_withdraws_the_notice_of_an_expired_card() {
-    use crate::remote::events::read_after;
+    use crate::attention::read_after;
     let e = env();
     let r = e.r();
     util::write_json(&r.join("config/remote.json"), &json!({"enabled": true, "port": 3724, "allowed_hosts": ["mac.example.ts.net"]})).unwrap();

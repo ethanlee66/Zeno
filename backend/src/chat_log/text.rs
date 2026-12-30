@@ -15,17 +15,17 @@ pub fn strip_choice_block(text: &str) -> String {
     out.trim_end().into()
 }
 
-pub(super) fn clip(text: &str, max: usize, marker: &str) -> String {
+pub(crate) fn clip(text: &str, max: usize, marker: &str) -> String {
     if text.chars().count() <= max { return text.into(); }
     let mut out: String = text.chars().take(max.saturating_sub(marker.chars().count())).collect();
     out.push_str(marker);
     out
 }
 
-pub(super) fn one_line(text: &str, max: usize) -> String { clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), max, "…") }
+pub(crate) fn one_line(text: &str, max: usize) -> String { clip(&text.split_whitespace().collect::<Vec<_>>().join(" "), max, "…") }
 
 /// `more_hint`: how to see the lines left out; empty when the reader has no tool for it.
-pub(super) fn cap_lines(loc: Locale, lines: Vec<String>, max_lines: usize, max_chars: usize, more_hint: &str) -> String {
+pub(crate) fn cap_lines(loc: Locale, lines: Vec<String>, max_lines: usize, max_chars: usize, more_hint: &str) -> String {
     if lines.is_empty() { return prompts::text(loc, "chat.none").into(); }
     let (total, mut kept, mut used) = (lines.len(), vec![], 0);
     for line in lines {
@@ -41,7 +41,7 @@ pub(super) fn cap_lines(loc: Locale, lines: Vec<String>, max_lines: usize, max_c
     kept.join("\n")
 }
 
-pub(super) fn compact_ts_short(iso: &str) -> String {
+pub(crate) fn compact_ts_short(iso: &str) -> String {
     if iso.len() >= 16 { format!("{} {}", &iso[5..10], &iso[11..16]) }
     else if iso.len() >= 10 { iso[..10].into() }
     else { iso.into() }

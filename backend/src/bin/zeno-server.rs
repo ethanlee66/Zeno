@@ -21,7 +21,8 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::{Semaphore, mpsc}, time::timeout};
 use zeno::{
-    api_context::Api, chat_runlog::{Frame, Subscriber}, context::Context, hooks, plugin_package::{Kind, MAX_ZIP_BYTES},
+    api_context::Api, chat_runlog::{Frame, Subscriber}, context::Context, hooks, hooks_config,
+    plugin_package::{Kind, MAX_ZIP_BYTES},
     runners::package, sync::plugin,
 };
 
@@ -678,12 +679,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         http_opt: http_opt::HttpOpt::default(),
     };
     println!("Zeno Console (Rust) listening on http://{}:{port}", args.host);
-    match hooks::listener_port(&root) {
+    match hooks_config::listener_port(&root) {
         Some(p) if p != port => hooks_listener::spawn(root.clone(), p),
         Some(p) => zeno::events::log_warn(&root, &format!("hooks listener disabled: port {p} is the console port")),
         None => {}
     }
-    zeno::remote::config::set_console_port(port);
+    zeno::remote_config::set_console_port(port);
     tokio::spawn(remote_listener::supervise(app.clone()));
     axum::serve(listener, Router::new().fallback(handle).with_state(app)).with_graceful_shutdown(shutdown_signal()).await?;
     Ok(())

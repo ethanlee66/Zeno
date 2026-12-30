@@ -527,7 +527,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 3. **批准**：`POST /api/task_groups/approve {domain, gid, confirm, expected_hashes{child_id: hash}}`：组锁内逐张调用 `approve_session`（复用其校验与内容哈希），返回逐张结果；有失败则组为 `partial`。审查卡此时只记为「已批准待启动」，不启动。整组驳回 `POST /api/task_groups/reject {domain, gid, reason?}`。
 4. **汇合**：`task_groups::check_join(root, domain, pid)` 挂在收割（非延迟验收的行）与 `finish_with_delivery` 之后；当所有子卡都到终态（交付 / 验收结束 / 失败 / 驳回 / 过期）时，在组锁内调用一次快速模型，基于各子卡的 `DELIVERY.md` / 结果摘要生成汇总（快速模型不可用时退化为逐卡摘要拼接）；幂等。
 5. **审查卡**：汇总完成后，若有审查卡，以各子卡已归档交付物（`source`：组内交付物）为输入启动；其结论追加到组汇总。
-6. **送达**：`system_event`（`kind: task_group_done`，`ref_id = gid`）写入发起对话，并推一张飞书卡片；若组关联待办，汇总挂为该待办的 artifact。只有既无发起对话也无关联待办、或发起对话已删除时才写主会话（`chat::result_route`）。单张卡片的 `session_finished` 同理：组内子卡不单独写，对话里起草的卡片由跟进回合汇报；只有「方案待审」没有跟进回合，直接写入发起对话，写不进去（回合进行中或对话已删除）时写主会话。
+6. **送达**：`system_event`（`kind: task_group_done`，`ref_id = gid`）写入发起对话，并推一张飞书卡片；若组关联待办，汇总挂为该待办的 artifact。只有既无发起对话也无关联待办、或发起对话已删除时才写主会话（`chat_log::result_route`）。单张卡片的 `session_finished` 同理：组内子卡不单独写，对话里起草的卡片由跟进回合汇报；只有「方案待审」没有跟进回合，直接写入发起对话，写不进去（回合进行中或对话已删除）时写主会话。
 7. **界面**：问 Zeno 中以「任务组」卡片展示目标、子卡列表（复用 `SessionApprovalCard` 折叠模式，可逐张编辑）、「全部批准」/「全部驳回」；执行后显示各子卡状态与最终汇总。
 
 ### 13.3 实现偏差（2026-12-11）

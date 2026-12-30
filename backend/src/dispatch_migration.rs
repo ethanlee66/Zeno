@@ -150,7 +150,7 @@ impl Plan {
                 hit
             });
             // A phone still shows the notice that asked for the approval.
-            if hit { crate::remote::events::emit(root, crate::remote::events::Event::resolved("session_proposal", d, id)); }
+            if hit { crate::attention::emit(root, crate::attention::Event::resolved("session_proposal", d, id)); }
         }
         for f in &self.groups {
             let path = root.join(f);

@@ -10,9 +10,9 @@ use super::*;
 use crate::{
     http::Http,
     brain::{self, oneshot},
-    evolution::{self, registry::{self, Submitted}},
+    evolution::{self, registry::Submitted},
     memory::{self, FactKind, MemoryOp, dream::{self, DreamOutcome, Mode, habits::{self, HabitsOutcome, Known}}, habits as learned, review::{self, Outcome, ReviewOp}},
-    todos::Todos,
+    records::evolution::{EvolutionProposal, KIND_MEMORY_UPDATE, OP_PENDING, OP_REJECTED, op_id}, todos::Todos,
     usage::{self, UsageRow},
 };
 use std::path::PathBuf;
@@ -65,10 +65,10 @@ fn target_domains(root: &Path, req: &Request, wanted: &[String]) -> Result<Vec<S
 
 fn rejected_before(root: &Path) -> Vec<String> {
     evolution::list_all(root, None).into_iter().filter(|p| REJECT_MEMORY_CREATORS.contains(&p.created_by.as_str()))
-        .flat_map(|p| p.ops).filter(|o| o.status == registry::OP_REJECTED).map(|o| o.id).collect()
+        .flat_map(|p| p.ops).filter(|o| o.status == OP_REJECTED).map(|o| o.id).collect()
 }
 
-fn payload_id(op: &ReviewOp) -> String { serde_json::to_value(op).map(|v| registry::op_id(&v)).unwrap_or_default() }
+fn payload_id(op: &ReviewOp) -> String { serde_json::to_value(op).map(|v| op_id(&v)).unwrap_or_default() }
 
 /// Applies one domain's propose-mode outcome. Returns whether the cursor may advance: nothing failed and every new
 /// content op made it into the (capped) pending proposal. When the owner has not reviewed and the proposal is full,
@@ -116,7 +116,7 @@ fn apply(root: &Path, domain: &str, cfg: &memory::MemoryConfig, out: &mut DreamO
     }
 }
 
-fn pref_texts(p: &evolution::EvolutionProposal, status: &str) -> Vec<String> {
+fn pref_texts(p: &EvolutionProposal, status: &str) -> Vec<String> {
     p.ops.iter().filter(|o| o.status == status).filter_map(|o| match serde_json::from_value(o.payload.clone()) {
         Ok(ReviewOp { op: MemoryOp::Append { kind: FactKind::Pref | FactKind::Rule, text, .. }, .. }) => Some(text),
         _ => None,
@@ -129,9 +129,9 @@ fn pref_texts(p: &evolution::EvolutionProposal, status: &str) -> Vec<String> {
 fn known_habits(root: &Path, domain: &str) -> Known {
     let (scope, _) = memory::write_target(root, domain);
     let mut known = Known::default();
-    for p in evolution::list_all(root, None).iter().filter(|p| p.kind == registry::KIND_MEMORY_UPDATE && p.created_by != HABITS_CREATOR && (p.scope == scope || p.scope == "global")) {
-        known.pending.extend(pref_texts(p, registry::OP_PENDING));
-        if REJECT_MEMORY_CREATORS.contains(&p.created_by.as_str()) { known.rejected.extend(pref_texts(p, registry::OP_REJECTED)); }
+    for p in evolution::list_all(root, None).iter().filter(|p| p.kind == KIND_MEMORY_UPDATE && p.created_by != HABITS_CREATOR && (p.scope == scope || p.scope == "global")) {
+        known.pending.extend(pref_texts(p, OP_PENDING));
+        if REJECT_MEMORY_CREATORS.contains(&p.created_by.as_str()) { known.rejected.extend(pref_texts(p, OP_REJECTED)); }
     }
     known
 }
@@ -140,7 +140,7 @@ fn known_habits(root: &Path, domain: &str) -> Known {
 /// fit the waiting proposal is asked on a later night.
 fn promote_habits(root: &Path, domain: &str, rec: &mut habits::HabitsRecord) {
     let asked: Vec<String> = evolution::list_all(root, None).iter().filter(|p| p.created_by == HABITS_CREATOR)
-        .flat_map(|p| [registry::OP_PENDING, registry::OP_REJECTED].map(|st| pref_texts(p, st)).concat()).collect();
+        .flat_map(|p| [OP_PENDING, OP_REJECTED].map(|st| pref_texts(p, st)).concat()).collect();
     let ops: Vec<ReviewOp> = learned::active(root, domain).iter().filter(|h| h.wide && !asked.iter().any(|t| memory::near_duplicate(t, &h.text)))
         .filter_map(|h| habits::promotion(root, h)).collect();
     if ops.is_empty() { return; }

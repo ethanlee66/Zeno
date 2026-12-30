@@ -1,8 +1,7 @@
 //! Attention events for paired devices (`state/remote/events.json`): what needs the owner, by type and id only.
 //! Titles, summaries and message text never enter this file; a device reads them through the API with its own scope.
 //! Written by several processes under one lock and replaced whole, so readers never see a torn file.
-use super::config;
-use crate::util::{self, Lock, Result};
+use crate::{remote_config, util::{self, Lock, Result}};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -60,13 +59,13 @@ fn save(root: &Path, log: &Log) -> Result<()> { util::write_private_json(&path(r
 
 /// Records an event for paired devices; does nothing while remote access is off and never fails the caller.
 pub fn emit(root: &Path, event: Event) {
-    if !config::enabled(root) { return; }
+    if !remote_config::enabled(root) { return; }
     if let Err(e) = append(root, event) { crate::events::log_error(root, &format!("remote attention event not recorded: {e}")); }
 }
 fn append(root: &Path, e: Event) -> Result<()> {
     let _lock = Lock::acquire(root, LOCK)?;
     // Checked again under the lock, so nothing is written after `clear`.
-    if !config::enabled(root) { return Ok(()); }
+    if !remote_config::enabled(root) { return Ok(()); }
     let mut log = match load(root) { Some(l) => l, None => Log::fresh()? };
     log.last_seq += 1;
     log.events.push(Row {
@@ -82,7 +81,7 @@ pub fn read_after(root: &Path, after: &str) -> Result<Batch> {
         Some(l) => l,
         None => {
             let _lock = Lock::acquire(root, LOCK)?;
-            if !config::enabled(root) { return Err("remote access is off".into()); }
+            if !remote_config::enabled(root) { return Err("remote access is off".into()); }
             match load(root) { Some(l) => l, None => { let l = Log::fresh()?; save(root, &l)?; l } }
         }
     };

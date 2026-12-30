@@ -1,8 +1,7 @@
 //! `config/remote.json`: which of the remote listeners run, on which ports, and for which host names.
-use super::Channel;
 use crate::util::{self, Result};
 use serde::{Deserialize, Serialize};
-use std::{path::{Path, PathBuf}, sync::atomic::{AtomicU16, Ordering}};
+use std::{net::Ipv4Addr, path::{Path, PathBuf}, sync::atomic::{AtomicU16, Ordering}};
 
 pub const DEFAULT_PORT: u16 = 3723;
 pub const DEFAULT_LAN_PORT: u16 = 3724;
@@ -70,7 +69,7 @@ fn console_port() -> u16 { match CONSOLE_PORT.load(Ordering::Relaxed) { 0 => DEF
 pub fn path(root: &Path) -> PathBuf { root.join("config/remote.json") }
 
 /// The stored settings before validation (missing file → defaults), so the console can show what needs fixing.
-pub(super) fn read_raw(root: &Path) -> Result<RemoteConfig> {
+pub(crate) fn read_raw(root: &Path) -> Result<RemoteConfig> {
     let malformed = |e: String| crate::i18n::t(root, "err.remote_config_malformed", &[("error", &e)]);
     match util::read_json_opt(&path(root)).map_err(malformed)? {
         None => Ok(RemoteConfig::default()),
@@ -110,14 +109,14 @@ pub fn validate(root: &Path, mut cfg: RemoteConfig) -> std::result::Result<Remot
     }
     cfg.allowed_hosts = hosts;
     if !cfg.lan.host.is_empty() {
-        cfg.lan.host = super::lan::normalize_ip(&cfg.lan.host).ok_or_else(|| Invalid { code: "remote_lan_host_invalid", value: util::clip(cfg.lan.host.trim(), 80) })?;
+        cfg.lan.host = normalize_ip(&cfg.lan.host).ok_or_else(|| Invalid { code: "remote_lan_host_invalid", value: util::clip(cfg.lan.host.trim(), 80) })?;
     }
     if !cfg.tunnel.host.is_empty() {
         // These names never lead here over the internet.
         cfg.tunnel.host = normalize_host(&cfg.tunnel.host).filter(|h| ![".ts.net", ".local"].iter().any(|end| h.split(':').next().is_some_and(|n| n.ends_with(end))))
             .ok_or_else(|| Invalid { code: "remote_tunnel_host_invalid", value: util::clip(cfg.tunnel.host.trim(), 80) })?;
     }
-    let hooks_port = crate::hooks::listener_port(root);
+    let hooks_port = crate::hooks_config::listener_port(root);
     if cfg.enabled {
         let invalid = |code| Err(Invalid { code, value: cfg.port.to_string() });
         if cfg.port < 1024 { return invalid("remote_port_invalid"); }
@@ -147,6 +146,19 @@ pub fn same_host(host: &str, host_header: &str) -> bool {
 }
 /// The HTTPS address phones use (empty without a host).
 pub fn base_url(cfg: &RemoteConfig) -> String { cfg.allowed_hosts.first().map(|h| format!("https://{h}")).unwrap_or_default() }
+
+/// The ways a phone gets in: over a private network that forwards to the loopback port, directly in the same LAN, or over a public address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Channel { Remote, Lan, Tunnel }
+
+impl Channel {
+    pub fn name(self) -> &'static str { match self { Self::Remote => "remote", Self::Lan => "lan", Self::Tunnel => "tunnel" } }
+}
+
+/// A plain private IPv4 address in its usual form.
+pub fn normalize_ip(raw: &str) -> Option<String> {
+    raw.trim().parse::<Ipv4Addr>().ok().filter(Ipv4Addr::is_private).map(|ip| ip.to_string())
+}
 
 #[cfg(test)]
 mod tests {
@@ -206,7 +218,7 @@ mod tests {
             util::atomic_write(&path(r), text.as_bytes()).unwrap();
             assert!(load(r).is_err() && !enabled(r), "{text}");
         }
-        let example: RemoteConfig = serde_json::from_str(include_str!("../../../config/remote.example.json")).unwrap();
+        let example: RemoteConfig = serde_json::from_str(include_str!("../../config/remote.example.json")).unwrap();
         assert!(!example.enabled && !example.lan.enabled && !example.tunnel.enabled && validate(r, RemoteConfig { enabled: true, ..example }).is_ok());
     }
 }

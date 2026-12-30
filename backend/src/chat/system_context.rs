@@ -1,5 +1,6 @@
 //! The system context of a turn: repositories, the bound to-do and recent work.
-use super::{row_sections, text::{cap_lines, one_line}};
+use super::row_sections;
+use crate::chat_log::text::{cap_lines, one_line};
 use crate::{
     artifacts, brain, config::{Domain, Domains}, context::Context, events::{array, date, message_domain},
     i18n::Locale, inbox_rows, projects, prompts, todos::Todos, util::{Result, s},

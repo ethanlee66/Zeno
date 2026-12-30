@@ -11,7 +11,7 @@ use crate::{
     chat_attachments::{self, ChatAttachment},
     chat_runlog::{Outcome, RunLog},
     events,
-    todos::Todos,
+    session_store::chat as store_chat, todos::Todos,
     util::{self, Result, iso_now, s},
 };
 use serde::{Deserialize, Serialize};
@@ -329,7 +329,7 @@ pub(crate) fn kick(root: &Path, sid: &str) {
 /// Same decision for an item queued while nothing runs, from the session's last stored reply (an unreadable one holds
 /// the queue).
 fn idle_check(root: &Path, sid: &str) {
-    let Ok(sess) = chat::read_session(root, sid) else { return apply(root, sid, AfterRun::Pause(PAUSE_ERROR)) };
+    let Ok(sess) = store_chat::load(root, sid) else { return apply(root, sid, AfterRun::Pause(PAUSE_ERROR)) };
     let last = sess.and_then(|sess| sess.messages.into_iter().rev().find(|m| m.role == "assistant"));
     let outcome = last.as_ref().map_or_else(|| Outcome { terminal: Some("done".into()), ..Default::default() }, outcome_of_record);
     apply(root, sid, decide(&outcome, None, || session_pending(root, sid)));
@@ -347,7 +347,7 @@ fn outcome_of_record(rec: &ChatRecord) -> Outcome {
 pub(crate) fn session_pending(root: &Path, sid: &str) -> bool {
     let cutoff = chrono::Utc::now() - chrono::Duration::hours(PENDING_WINDOW_HOURS);
     let recent = |at: &str| chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|t| t > cutoff);
-    let sess = match chat::read_session(root, sid) { Ok(Some(sess)) => sess, Ok(None) => return false, Err(_) => return true };
+    let sess = match store_chat::load(root, sid) { Ok(Some(sess)) => sess, Ok(None) => return false, Err(_) => return true };
     let ids: HashSet<String> = sess.messages.iter().filter(|m| m.role == "assistant")
         .flat_map(|m| m.drafts.iter()).filter(|d| recent(&d.created_at)).map(|d| d.id.clone()).collect();
     !ids.is_empty() && crate::outbox::list(root, None, Some("draft")).unwrap_or_default().iter().any(|d| ids.contains(&d.id))

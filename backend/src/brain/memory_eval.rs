@@ -12,7 +12,7 @@ use crate::{
     evidence,
     evolution::{self, registry},
     memory::{self, eval::{self, Fixture, PendingOps, Sample, SampleScore, Variant, VariantRun}, review::ReviewOp},
-    todos::{Todo, Todos},
+    records::evolution::{KIND_MEMORY_UPDATE, OP_PENDING, STATUS_PENDING}, todos::{Todo, Todos},
     usage::{self, UsageRow},
     util::{self, Result},
 };
@@ -55,11 +55,11 @@ pub fn collect_fixture(root: &Path, today: NaiveDate) -> Result<Fixture> {
 
 /// Pending ops of intact pending dream / checkup proposals on the given domains.
 fn pending_dream_ops(root: &Path, domains: &BTreeSet<String>) -> Vec<PendingOps> {
-    evolution::list_all(root, Some(registry::STATUS_PENDING)).into_iter()
-        .filter(|p| p.kind == registry::KIND_MEMORY_UPDATE && p.target == "domain_memory" && DREAM_CREATORS.contains(&p.created_by.as_str()))
+    evolution::list_all(root, Some(STATUS_PENDING)).into_iter()
+        .filter(|p| p.kind == KIND_MEMORY_UPDATE && p.target == "domain_memory" && DREAM_CREATORS.contains(&p.created_by.as_str()))
         .filter(|p| domains.contains(&p.scope) && registry::intact(p))
         .map(|p| PendingOps {
-            ops: p.ops.iter().filter(|o| o.status == registry::OP_PENDING)
+            ops: p.ops.iter().filter(|o| o.status == OP_PENDING)
                 .filter_map(|o| serde_json::from_value::<ReviewOp>(o.payload.clone()).ok().map(|r| (o.id.clone(), r))).collect(),
             scope: p.scope, target: p.target, section: p.section_or_skill,
         }).collect()
@@ -196,7 +196,7 @@ pub fn eval_api(root: &Path) -> Result<Http> {
         json!({"file": file, "date": f.date, "samples": f.samples.len(), "domains": per, "stats": f.stats})
     });
     let proposals: Vec<eval::ProposalStat> = evolution::list_all(root, None).into_iter().map(|p| eval::ProposalStat {
-        memory: p.kind == registry::KIND_MEMORY_UPDATE, created_by: p.created_by, status: p.status, created_at: p.created_at,
+        memory: p.kind == KIND_MEMORY_UPDATE, created_by: p.created_by, status: p.status, created_at: p.created_at,
     }).collect();
     let online = eval::online_metrics(root, &proposals, Local::now().date_naive());
     Ok((200, json!({"ok": true, "report": report, "fixture": fixture, "online": online})))

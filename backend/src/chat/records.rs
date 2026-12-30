@@ -232,13 +232,3 @@ pub struct ChatSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_resume_ctx: Option<NativeResumeContext>,
 }
-
-#[derive(Clone, Debug, Default)]
-pub struct MainEventInput {
-    pub kind: String,
-    pub domain: Option<String>,
-    pub ref_id: Option<String>,
-    pub title: String,
-    pub body: String,
-    pub proposal_ids: Vec<String>,
-}

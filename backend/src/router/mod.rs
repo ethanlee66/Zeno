@@ -42,7 +42,7 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         "feishu-stream" => return stream::run(root),
         "wecom-stream" => return wecom_stream::run(root),
         "tick" => return tick::run(root, &cfg, options),
-        "feishu-bot" => return crate::bot::run_daemon(root, options.dry_run),
+        "feishu-bot" => return crate::feishu_bot::run_daemon(root, options.dry_run),
         "housekeeping" => return housekeeping::run(root, &cfg, options),
         "memory-dream" => return dream::run(root, &cfg, options),
         "runner-worker" => {

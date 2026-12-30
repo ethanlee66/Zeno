@@ -25,13 +25,13 @@
 //!
 //! `GET /api/chat/spawns?session_id=&run_id=` ([`spawns_api`]) lists a batch for the console.
 use crate::{
-    http::Http,
+    chat_log, http::Http,
     chat::{self, FollowupDispatch, FollowupTurn},
     dispatch::{self, Dispatch, State, store, views},
     events, i18n, prompts,
     proposals::{self, ActionProposal},
     runners,
-    session_store::dispatch::Records,
+    session_store::{chat as store_chat, dispatch::Records},
     untrusted,
     util::{self, Result, clip},
     verify::evidence::{self, Verification},
@@ -126,7 +126,7 @@ pub(crate) fn forget(root: &Path) { MEMORY.lock().unwrap_or_else(|e| e.into_inne
 /// landed (only the `reported` stamp was lost); otherwise the main session gets the fallback notice once. Either way
 /// they are stamped `reported`, so this never repeats.
 fn recover_lost_report(root: &Path, sid: &str, run_id: &str, records: Vec<Dispatch>) {
-    let sess = match chat::read_session(root, sid) {
+    let sess = match store_chat::load(root, sid) {
         Ok(sess) => sess,
         // Not settled: the next startup looks again.
         Err(e) => return events::log_error(root, &format!("Ask Zeno dispatch: interrupted follow-up not checked (session={sid}, run={run_id}): {e}")),
@@ -415,7 +415,7 @@ fn originating_user_record<'a>(msgs: &'a [chat::ChatRecord], run_id: &str) -> Op
 }
 
 fn original_request(root: &Path, sid: &str, run_id: &str) -> Option<String> {
-    let msgs = chat::read_session(root, sid).ok().flatten()?.messages;
+    let msgs = store_chat::load(root, sid).ok().flatten()?.messages;
     let found = originating_user_record(&msgs, run_id)?;
     Some(found.content.clone()).filter(|t| !t.trim().is_empty())
 }
@@ -423,7 +423,7 @@ fn original_request(root: &Path, sid: &str, run_id: &str) -> Option<String> {
 /// The follow-up turn's domain: the chat session's own (fixed per session); in the main session the originating
 /// turn's focused domain, else `all`.
 fn turn_domain(root: &Path, sid: &str, run_id: &str) -> String {
-    let sess = chat::read_session(root, sid).ok().flatten();
+    let sess = store_chat::load(root, sid).ok().flatten();
     if sid != chat::MAIN_SESSION_ID { return sess.map(|s| s.domain).filter(|d| !d.is_empty()).unwrap_or_else(|| "all".into()); }
     sess.and_then(|s| originating_user_record(&s.messages, run_id).and_then(|m| m.event_domain.clone())).unwrap_or_else(|| "all".into())
 }
@@ -555,7 +555,7 @@ fn fallback(root: &Path, ready: &Ready, suffix: &str, why: &str) {
     let domain = domains.iter().next().map(|d| d.to_string()).filter(|_| domains.len() == 1);
     let body = format!("{}\n{why}", digest(root, &ready.items));
     let ref_id = format!("{}:{}{suffix}", ready.run_id, ready.items.first().map(|d| d.id.as_str()).unwrap_or_default());
-    let ok = chat::append_main_event(root, chat::MainEventInput {
+    let ok = chat_log::append_main_event(root, chat_log::MainEventInput {
         kind: FALLBACK_KIND.into(), domain, ref_id: Some(ref_id), title: title.clone(), body: body.clone(),
         proposal_ids: topics.iter().filter_map(|t| t.proposal_id.clone()).collect(),
     });

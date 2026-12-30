@@ -321,14 +321,14 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, turn: u32, parsed: &Pars
     Ok(Some(doc))
 }
 
-/// Writes a finished session's chat notice where it was started ([`crate::chat::result_route`]); a chat that is busy or
+/// Writes a finished session's chat notice where it was started ([`crate::chat_log::result_route`]); a chat that is busy or
 /// gone falls back to the main session.
-pub(super) fn post_finished_event(root: &Path, doc: &ActionProposal, input: crate::chat::MainEventInput) {
-    match crate::chat::result_route(doc.session_id.as_deref(), doc.todo_id.as_deref()) {
-        crate::chat::ResultRoute::Nowhere => {}
-        crate::chat::ResultRoute::Session(sid) if crate::chat::session_exists(root, sid)
+pub(super) fn post_finished_event(root: &Path, doc: &ActionProposal, input: crate::chat_log::MainEventInput) {
+    match crate::chat_log::result_route(doc.session_id.as_deref(), doc.todo_id.as_deref()) {
+        crate::chat_log::ResultRoute::Nowhere => {}
+        crate::chat_log::ResultRoute::Session(sid) if crate::chat::session_exists(root, sid)
             && crate::chat::append_session_event(root, sid, input.clone()).unwrap_or(false) => {}
-        _ => { let _ = crate::chat::append_main_event(root, input); }
+        _ => { let _ = crate::chat_log::append_main_event(root, input); }
     }
 }
 
@@ -357,7 +357,7 @@ pub fn notify_session_finished(root: &Path, doc: &ActionProposal, full_summary: 
     events::notify(root, &format!("[{label}] {}（{st_label}）{snip}", clip(&util::clean(&receipt.title), 50)), &crate::i18n::t(root, title_key, &[]), &format!("{label} · {st_label}"));
     let body = if final_summary.trim().is_empty() { clip(&util::clean(&receipt.title), 140) }
         else { format!("{}\n{}", clip(&util::clean(&receipt.title), 100), clip(final_summary, 420)) };
-    post_finished_event(root, doc, crate::chat::MainEventInput {
+    post_finished_event(root, doc, crate::chat_log::MainEventInput {
         kind: "session_finished".into(), domain: Some(domain.into()), ref_id: Some(doc.id.clone()),
         title: format!("任务会话已结束 · {}（{st_label}）", doc.payload.repo_name), body, proposal_ids: vec![doc.id.clone()],
     });

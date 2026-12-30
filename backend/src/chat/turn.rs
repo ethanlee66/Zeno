@@ -6,13 +6,14 @@ use super::{
     history::{
         SystemParts, join_system_text, main_context_block, main_record_in_scope, persona_block, relevant_memory_block,
     },
-    read_session, records::NativeHandle, rewind::{self, Rewind}, runs::{DeliveredSteer, SteerMode, SteerSlot},
-    sessions::{new_main_session, persist_main_turn, persist_turn, sweep_main_attachments, sweep_session_attachments, topic_domain},
+    records::NativeHandle, rewind::{self, Rewind}, runs::{DeliveredSteer, SteerMode, SteerSlot},
+    sessions::{persist_main_turn, persist_turn, sweep_main_attachments, sweep_session_attachments, topic_domain},
     system_context::build_system_context, valid_session_id,
 };
 use crate::{
     brain::{self, fast, providers}, chat_attachments::{self, ChatAttachment, StoredAttachment, reply_images},
-    events::{self, redact}, i18n::Locale, prompts, task_models, task_session::SESSION_DIR, todos::Todos,
+    chat_log::new_main_session, events::{self, redact}, i18n::Locale, prompts, session_store::chat as store_chat,
+    task_models, task_session::SESSION_DIR, todos::Todos,
     usage::TokenUsage, util::{self, Lock, Result, first_str, iso_now, s},
 };
 use serde_json::{Value, json};
@@ -252,7 +253,7 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     let (origin_channel, is_main, now_iso) = (first_str(body, &["channel"]).unwrap_or("desktop").to_string(), session_id == MAIN_SESSION_ID, iso_now());
     let from_owner = origin_channel == "desktop";
     let is_external_channel = !from_owner && followup.is_none();
-    let mut session = match read_session(root, &session_id).map_err(TurnError::msg)? {
+    let mut session = match store_chat::load(root, &session_id).map_err(TurnError::msg)? {
         // A topic keeps the workspace it belongs to, whatever the client sends.
         Some(existing) if !is_main => {
             domain = existing.domain.clone();

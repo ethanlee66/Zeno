@@ -1,7 +1,6 @@
 //! Whether Tailscale on this computer is ready to carry remote access, plus explicit one-click `serve --bg`.
 //! CLI output holds account data (emails, peers, login URLs): nothing but the whitelisted fields built here leaves this file.
-use super::config;
-use crate::{http::Http, i18n, platform, runtime, util::{Result, s}};
+use crate::{http::Http, i18n, platform, remote_config, runtime, util::{Result, s}};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, net::IpAddr, path::{Path, PathBuf}};
 
@@ -148,7 +147,7 @@ fn describe(root: &Path, node: Option<&Node>, port: u16) -> Value {
 
 fn probe(root: &Path, clis: &[Cli]) -> Value {
     // The raw settings: the port matters before remote access is switched on.
-    let port = config::read_raw(root).unwrap_or_default().port;
+    let port = remote_config::read_raw(root).unwrap_or_default().port;
     describe(root, best(root, clis).as_ref(), port)
 }
 
@@ -162,7 +161,7 @@ fn own_ip_with(root: &Path, host: &str, clis: &[Cli]) -> Option<IpAddr> {
 
 fn enable_serve_with_clis(root: &Path, clis: &[Cli]) -> Result<Http> {
     // Only for validated settings that are switched on: they never name the console port.
-    let Some(cfg) = config::load(root).ok().filter(|c| c.enabled) else { return Ok(crate::http::error_tr(root, 400, "remote_disabled", &[])) };
+    let Some(cfg) = remote_config::load(root).ok().filter(|c| c.enabled) else { return Ok(crate::http::error_tr(root, 400, "remote_disabled", &[])) };
     let node = best(root, clis);
     let failed = |code: &str, tailscale: Value| json!({"ok": false, "code": code, "error": i18n::t(root, &format!("err.{code}"), &[]), "tailscale": tailscale});
     let cli = match &node {
@@ -247,9 +246,9 @@ mod tests {
         let r = root.path();
         assert!(find_clis(&[r.into()], None).is_empty() && find_clis(&[r.into()], Some(&r.join("missing"))).is_empty());
         // Remote access is off and has no host yet; the stored port counts all the same.
-        util::write_json(&config::path(r), &json!({"enabled": false, "port": 4000})).unwrap();
+        util::write_json(&remote_config::path(r), &json!({"enabled": false, "port": 4000})).unwrap();
         assert_eq!(probe(r, &[]), json!({"ok": true, "state": "not_installed", "serving": false, "funnel": false, "serve_command": "tailscale serve --bg 4000"}));
-        std::fs::write(config::path(r), "{").unwrap();
+        std::fs::write(remote_config::path(r), "{").unwrap();
         assert_eq!(probe(r, &[])["serve_command"], "tailscale serve --bg 3723");
     }
 
@@ -358,11 +357,11 @@ mod tests {
         let script = bin.join("tailscale");
         // 0. Switched off, or settings that no longer validate (here the console port): nothing is forwarded.
         for cfg in [json!({"enabled": false}), json!({"enabled": true, "port": 3721, "allowed_hosts": ["pc.tailnet.ts.net"]})] {
-            util::write_json(&config::path(r), &cfg).unwrap();
+            util::write_json(&remote_config::path(r), &cfg).unwrap();
             let (st, v) = enable_serve_with_clis(r, &[]).unwrap();
             assert_eq!((st, &v["code"]), (400, &json!("remote_disabled")));
         }
-        util::write_json(&config::path(r), &json!({"enabled": true, "port": 3723, "allowed_hosts": ["pc.tailnet.ts.net"]})).unwrap();
+        util::write_json(&remote_config::path(r), &json!({"enabled": true, "port": 3723, "allowed_hosts": ["pc.tailnet.ts.net"]})).unwrap();
         // 1. Not installed.
         let (st, v) = enable_serve_with_clis(r, &[]).unwrap();
         assert_eq!((st, &v["ok"], &v["code"]), (200, &json!(false), &json!("tailscale_not_installed")));

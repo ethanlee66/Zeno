@@ -2,10 +2,11 @@
 //! Secrets live exclusively in macOS Keychain or env vars; every hook is strictly bound to a
 //! single domain, deduplicated by delivery/body hash, and rate-limited against alert storms.
 use crate::{
-    http::{Http, error},
+    chat_log::{self, MainEventInput, text::strip_choice_block},
+    hooks_config::{HookRule, HooksConfig, load_config}, http::{Http, error},
     bot,
     brain::fast,
-    chat::{self, ChatTicket, MainEventInput},
+    chat::{self, ChatTicket},
     events::{self, date, redact},
     i18n::Locale, prompts,
     skills,
@@ -26,7 +27,6 @@ use std::{
 type HmacSha256 = Hmac<Sha256>;
 const MAX_SEEN_DELIVERIES: usize = 500;
 const MAX_HOOK_LOG_LINES: usize = 60;
-const BODY_DEDUP_TTL_SECS: u64 = 10 * 60;
 const MAX_BODY_DEDUP_SECS: u64 = 24 * 3600;
 const MAX_SEEN_BODIES: usize = 2000;
 const SECRET_CACHE_TTL: Duration = Duration::from_secs(60);
@@ -37,48 +37,12 @@ const MAX_INBOX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_HOOK_SKILL_INJECT_CHARS: usize = 2000;
 const MAX_HOOK_RESULT_CHARS: usize = 800;
 
-fn default_auth_type() -> String { "hmac_sha256".into() }
-fn default_action() -> String { "notify_main".into() }
-fn default_min_interval() -> u64 { 15 }
-fn default_body_dedup() -> u64 { BODY_DEDUP_TTL_SECS }
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct HookRule {
-    pub id: String,
-    #[serde(default)] pub enabled: bool,
-    pub domain: String,
-    #[serde(default)] pub label: String,
-    #[serde(default = "default_auth_type")] pub auth_type: String,
-    #[serde(default)] pub secret_keychain: String,
-    #[serde(default)] pub secret_env: String,
-    #[serde(default = "default_action")] pub action: String,
-    #[serde(default)] pub skill_id: String,
-    #[serde(default = "default_min_interval")] pub min_interval_seconds: u64,
-    #[serde(default = "default_body_dedup")] pub body_dedup_seconds: u64,
-    #[serde(default)] pub match_field: String,
-    #[serde(default)] pub match_equals: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct HookListener { #[serde(default)] pub port: u16 }
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct HooksConfig {
-    #[serde(default)] pub allowed_hosts: Vec<String>,
-    #[serde(default)] pub listener: HookListener,
-    #[serde(default)] pub hooks: Vec<HookRule>,
-}
-
 pub fn valid_hook_id(id: &str) -> bool {
     let t = id.trim();
     if t.len() < 2 || t.len() > 48 || matches!(t, "." | "..") { return false; }
     let b = t.as_bytes();
     b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
 }
-pub fn load_config(root: &Path) -> HooksConfig {
-    util::read_typed::<HooksConfig>(&root.join("config/hooks.json")).ok().flatten().unwrap_or_default()
-}
-pub fn listener_port(root: &Path) -> Option<u16> { Some(load_config(root).listener.port).filter(|p| *p != 0) }
 
 fn is_loopback_host(host: &str) -> bool {
     let h = host.trim().to_lowercase();
@@ -238,7 +202,7 @@ fn select_hook_skill(root: &Path, skill_id: &str, domain: &str) -> Option<skills
     Some(skill)
 }
 fn post_main_event(root: &Path, kind: &str, domain: &str, ref_id: &str, title: String, body: String) -> Result<()> {
-    chat::append_main_event(root, MainEventInput {
+    chat_log::append_main_event(root, MainEventInput {
         kind: kind.into(), domain: Some(domain.into()), ref_id: Some(ref_id.into()), title, body, proposal_ids: vec![],
     }).map(|_| ())
 }
@@ -261,7 +225,7 @@ fn run_hook_skill(root: &Path, hook_id: &str, hook_label: &str, domain: &str, sk
     let session_id = hook_session_id(domain, delivery_key);
     let req = json!({"session_id": session_id, "domain": domain, "channel": "inbound_hook", "message": prompt, "stream": false});
     let reply = match chat::ask_sync_ticketed(root, &req, &ChatTicket::new(&req)) {
-        Ok((200, resp)) => chat::strip_choice_block(&s(&resp["full_text"])),
+        Ok((200, resp)) => strip_choice_block(&s(&resp["full_text"])),
         Ok((st, resp)) => { events::log_error(root, &format!("inbound hook {hook_id} run_skill failed ({st} {}): {}", s(&resp["code"]), redact(&s(&resp["error"]), 200))); return; }
         Err(e) => { events::log_error(root, &format!("inbound hook {hook_id} run_skill error: {}", redact(&e, 200))); return; }
     };
@@ -405,6 +369,7 @@ pub fn save_secret_api(root: &Path, body: &Value) -> Result<Http> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hooks_config::{BODY_DEDUP_TTL_SECS, listener_port};
     fn signed(secret: &[u8], body: &[u8]) -> BTreeMap<String, String> {
         let mut mac = HmacSha256::new_from_slice(secret).unwrap();
         mac.update(body);

@@ -124,4 +124,4 @@ flowchart TB
 1. **Phase 1（Todo 工作台无模式化与同回合直改代码）**：落地 `projects.yaml` `edit_mode`、四执行器本域代码仓只读直通与 `<worktree_root>/<session_id>` 槽位预授权、`zeno_prepare_worktree` MCP 工具与回执实时绑定、以及 `TodoAdeComposer` 去模式化交互。
 2. **Phase 2（统一后端 `AgentSession` 存储、队列与 `fast` Runner）**：新增 `backend/src/sessions/`，下沉服务端消息队列（默认回车入队）、实时 Steer 与权限通道，封装 `fast` Runner，解除 Todo 会话对空壳 `ActionProposal` 的依赖。
 3. **Phase 3（统一前端 `<ZenoSessionThread />`）**：合并 `useAskZeno.ts` 与 `useSessionDetailStream.ts` + `TodoAdeTimeline.tsx`，统一 SSE 事件帧、附件管线与消息排队/插话交互。
-4. **Phase 4（问 Zeno / 飞书 / Webhook / 子任务全面切入并退役 `chat.rs`）**：将 `AskZenoWorkspace`、`bot/feishu.rs`、`hooks.rs`、`chat_followup.rs`、`search.rs` 切换至 `sessions/`，兼容迁移历史 `state/chat_sessions/` 并清理旧无状态聊天栈。
+4. **Phase 4（问 Zeno / 飞书 / Webhook / 子任务全面切入并退役 `chat.rs`）**：将 `AskZenoWorkspace`、`feishu_bot.rs`、`hooks.rs`、`chat_followup.rs`、`search.rs` 切换至 `sessions/`，兼容迁移历史 `state/chat_sessions/` 并清理旧无状态聊天栈。

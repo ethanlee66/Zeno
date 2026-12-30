@@ -379,7 +379,7 @@ fn chat_topic(api: &Api, session_id: &str) -> Option<(String, Option<crate::chat
         session_id.strip_prefix("chat-").map(str::trim).filter(|s| !s.is_empty())?.to_string()
     };
     // Unreadable: `chat_session_meta` then gives the in-flight turn's workspace, or `?`, which allows none.
-    let stored = crate::chat::read_session(&api.root, &sid).ok().flatten();
+    let stored = crate::session_store::chat::load(&api.root, &sid).ok().flatten();
     let focus = stored.as_ref().map(|s| s.domain.trim().to_string()).filter(|d| !d.is_empty() && d != "all")
         .or_else(|| crate::evidence::chat_session_meta(&api.root, &sid).map(|m| m.domain))
         .unwrap_or_else(|| "all".into());
@@ -749,7 +749,7 @@ fn audit_chat_write(api: &Api, name: &str, domain: &str, args: &Value, out: &Val
     let pick = |vs: &[&Value]| vs.iter().map(|v| s(v)).find(|v| !v.trim().is_empty()).unwrap_or_default();
     let tid = pick(&[&out["todo"]["id"], &out["id"], &out["path"], &args["id"], &args["todo_id"]]);
     let title = pick(&[&out["todo"]["text"], &out["title"], &args["title"], &args["match_text"]]);
-    crate::chat::record_chat_action(&api.root, &api.mcp_actor.session, domain, &tid, &title, action, "mcp");
+    crate::chat_log::record_chat_action(&api.root, &api.mcp_actor.session, domain, &tid, &title, action, "mcp");
 }
 
 fn select_recent_completed(list: &[crate::todos::Todo], summaries: &BTreeMap<String, Value>, recent_days: usize, compact: bool) -> Vec<Value> {

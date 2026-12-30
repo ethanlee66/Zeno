@@ -1,10 +1,11 @@
 //! The tools a chat may call, the workspace fence around them, and the record of what they changed.
 use super::{
-    CHAT_ACTIONS_LOG, retrieval::{load_recent_wechat, search_domain_messages, search_other_domains},
+    retrieval::{load_recent_wechat, search_domain_messages, search_other_domains},
 };
 use crate::{
-    brain::fast, context::Context, dispatch::tools as dispatch_tools, events::date, i18n::Locale, prompts,
-    todos::Todos, usage::{self, TokenUsage, UsageRow}, util::{self, first_str, iso_now, s},
+    brain::fast, chat_log::record_chat_action, context::Context, dispatch::tools as dispatch_tools, events::date,
+    i18n::Locale, prompts,
+    todos::Todos, usage::{self, TokenUsage, UsageRow}, util::{first_str, s},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -91,11 +92,6 @@ pub(super) fn chat_tools(loc: Locale) -> Vec<fast::ChatToolDef> {
 }
 
 pub(super) fn tool_def(t: dispatch_tools::Tool) -> fast::ChatToolDef { fast::ChatToolDef { name: t.name.into(), description: t.description.into(), parameters: t.parameters } }
-
-pub fn record_chat_action(root: &Path, session: &str, domain: &str, todo_id: &str, title: &str, action: &str, via: &str) {
-    let row = json!({"at": iso_now(), "session": session, "domain": domain, "todo_id": todo_id, "title": title.chars().take(160).collect::<String>(), "action": action, "via": via});
-    let _ = util::append_jsonl(&root.join(CHAT_ACTIONS_LOG), &[row]);
-}
 
 type TodoSnapshot = BTreeMap<(String, String), (String, Value)>;
 

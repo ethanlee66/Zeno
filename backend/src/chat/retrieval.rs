@@ -1,5 +1,6 @@
 //! Finding messages and notes that match the question.
-use super::{RETRIEVAL_MAX_CHARS, text::one_line};
+use super::RETRIEVAL_MAX_CHARS;
+use crate::chat_log::text::one_line;
 use crate::{
     config::Domains, events::{array, message_domain}, i18n::Locale, inbox_rows, prompts, sync::plugin, timestamps,
     todos::Todos,

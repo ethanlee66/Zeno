@@ -27,7 +27,7 @@ pub use store::{Dispatch, State, listed_targets};
 pub use validate::{ACCEPTANCE_RANGE, MESSAGE_MAX_CHARS};
 
 use crate::{
-    chat, chat_turns::{self, TurnBinding}, i18n,
+    chat, chat_log, chat_turns::{self, TurnBinding}, i18n,
     proposals::ActionProposal,
     session_store::dispatch::Records,
     sessions::Scope,
@@ -70,7 +70,7 @@ fn accept(root: &Path, turn: &TurnBinding, item: &Value) -> Outcome {
     match insert(root, &ok.target, &ok.title, record, None) {
         Ok(d) => {
             let item = views::spawn_item(root, &d);
-            chat::record_chat_action(root, &turn.session_id, &item.domain, item.todo_id.as_deref().unwrap_or(""), &item.title, "spawn", "zeno_dispatch");
+            chat_log::record_chat_action(root, &turn.session_id, &item.domain, item.todo_id.as_deref().unwrap_or(""), &item.title, "spawn", "zeno_dispatch");
             let mut frame = json!(item);
             frame["run_id"] = json!(turn.run_id);
             Outcome { result: json!({"child_id": d.child_id, "dispatch_id": d.id, "title": item.title, "domain": item.domain, "state": d.state}), frame: Some(frame) }

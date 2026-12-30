@@ -777,7 +777,7 @@ fn stopping_a_todo_chat_archives_its_files_and_an_empty_turn_clears_them() {
 
 #[test]
 fn finished_notices_go_back_to_where_the_card_was_started() {
-    use crate::chat::{self, MAIN_SESSION_ID as MAIN, ResultRoute::{Main, Nowhere, Session}};
+    use crate::{chat::{self, MAIN_SESSION_ID as MAIN}, chat_log::{self, ResultRoute::{Main, Nowhere, Session}}, session_store::chat as store_chat};
     for (sid, tid, want) in [
         (None, None, Main),
         (None, Some("td_1"), Nowhere), // the to-do shows its own results
@@ -785,13 +785,13 @@ fn finished_notices_go_back_to_where_the_card_was_started() {
         (Some("s_topic01"), Some("td_1"), Session("s_topic01")),
         (Some(MAIN), None, Main),
     ] {
-        assert_eq!(chat::result_route(sid, tid), want, "{sid:?} {tid:?}");
+        assert_eq!(chat_log::result_route(sid, tid), want, "{sid:?} {tid:?}");
     }
 
     let tmp = setup_repo(); let r = tmp.path();
     chat::write_test_session(r, "s_topic01", "work");
-    let count = |sid: &str| chat::read_session(r, sid).unwrap().map_or(0, |s| s.messages.len());
-    let post = |c: &ActionProposal, reference: &str| post_finished_event(r, c, chat::MainEventInput { kind: "session_finished".into(), ref_id: Some(reference.into()), title: "方案待审".into(), ..Default::default() });
+    let count = |sid: &str| store_chat::load(r, sid).unwrap().map_or(0, |s| s.messages.len());
+    let post = |c: &ActionProposal, reference: &str| post_finished_event(r, c, chat_log::MainEventInput { kind: "session_finished".into(), ref_id: Some(reference.into()), title: "方案待审".into(), ..Default::default() });
     let topic = ActionProposal { id: "p_route0001".into(), domain: "work".into(), session_id: Some("s_topic01".into()), ..Default::default() };
     post(&topic, "a");
     assert_eq!((count("s_topic01"), count(MAIN)), (1, 0));

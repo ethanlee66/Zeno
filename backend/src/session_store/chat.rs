@@ -75,6 +75,7 @@ pub(crate) fn messages_after_on(c: &Connection, id: &str, after: i64, last: i64)
     numbered(c, "SELECT seq, payload FROM chat_messages WHERE session_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq", params![id, after, last])
 }
 
+/// The session with its live messages. `Err` when the store is unavailable: never the same as a missing session.
 pub(crate) fn load(root: &Path, id: &str) -> Result<Option<ChatSession>> { read(root, |c| load_on(c, id)) }
 
 pub(crate) fn exists(root: &Path, id: &str) -> Result<bool> {

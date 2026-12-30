@@ -1,17 +1,12 @@
 //! This computer's addresses in the local network, for the pairing code and for phones that lost track of a changed address.
 use serde::Serialize;
-use std::{net::{IpAddr, Ipv4Addr}, sync::OnceLock};
+use std::{net::IpAddr, sync::OnceLock};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LanInterface { pub ip: String, pub interface: String, pub is_virtual: bool }
 
 /// RFC 1918 only: no loopback, link-local or CGNAT (Tailscale) address, no public one.
 pub fn is_private(ip: IpAddr) -> bool { matches!(ip, IpAddr::V4(v4) if v4.is_private()) }
-
-/// A plain private IPv4 address in its usual form.
-pub fn normalize_ip(raw: &str) -> Option<String> {
-    raw.trim().parse::<Ipv4Addr>().ok().filter(Ipv4Addr::is_private).map(|ip| ip.to_string())
-}
 
 fn is_virtual(name: &str) -> bool {
     const PREFIXES: &[&str] = &[
@@ -74,6 +69,7 @@ pub fn hostname() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote_config::normalize_ip;
 
     #[test]
     fn only_private_ipv4_addresses_count() {

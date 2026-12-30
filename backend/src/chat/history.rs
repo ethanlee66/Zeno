@@ -1,9 +1,8 @@
 //! The earlier dialogue as text, within its budget.
 use super::{
-    ChatRecord, ChatSession, ROLE_SUBAGENT_REPORT, ROLLING_SUMMARY_MAX_CHARS, old_cards, receipts,
-    text::{clip, compact_ts_short, one_line},
+    ChatRecord, ChatSession, ROLE_SUBAGENT_REPORT, old_cards, receipts,
 };
-use crate::{chat_attachments, i18n::Locale, prompts, util};
+use crate::{chat_attachments, chat_log::{text::{clip, compact_ts_short, one_line}, window::ROLLING_SUMMARY_MAX_CHARS}, i18n::Locale, prompts, util};
 use serde_json::{Value, json};
 
 /// Keeps ~60% head + ~40% tail so a long reply's closing next-steps / questions survive the clip.

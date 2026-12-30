@@ -1,6 +1,6 @@
 //! What a chat message from a paired device needs on top of the shared handlers: it is sent only once, and the device
 //! hears that its reply has ended even if it left in the meantime. Send ids live in memory only.
-use super::events::{self, Event};
+use crate::attention::{self, Event};
 use crate::{chat_runlog::Subscriber, util::s};
 use std::{cell::{Cell, RefCell}, collections::VecDeque, path::PathBuf, sync::{Arc, Mutex, MutexGuard}};
 
@@ -47,7 +47,7 @@ impl DeviceAsk {
                 "done" | "error" if f.data["cancelled"] != true => if let Some((domain, sid)) = turn.take() {
                     // On a thread of its own: subscribers run under the log lock and must not wait for a file.
                     let root = self.root.clone();
-                    std::thread::spawn(move || events::emit(&root, Event::new("chat_reply", &domain, &sid).in_session(&sid)));
+                    std::thread::spawn(move || attention::emit(&root, Event::new("chat_reply", &domain, &sid).in_session(&sid)));
                 },
                 _ => {}
             }
@@ -81,7 +81,7 @@ mod tests {
     fn run() -> Arc<RunLog> {
         RunLog::start(RunLogInit { session_id: "s_phone01".into(), domain: "personal".into(), todo_id: None, origin: "console".into(), user: json!({"text": "MARKER"}), permission_url: None })
     }
-    fn rows(root: &Path) -> Vec<Value> { crate::util::read_json(&events::path(root))["events"].as_array().cloned().unwrap_or_default() }
+    fn rows(root: &Path) -> Vec<Value> { crate::util::read_json(&attention::path(root))["events"].as_array().cloned().unwrap_or_default() }
     fn wait_rows(root: &Path, n: usize) -> Vec<Value> {
         for _ in 0..200 { if rows(root).len() >= n { break; } std::thread::sleep(Duration::from_millis(10)); }
         rows(root)
@@ -97,7 +97,7 @@ mod tests {
         stopped.attach(0, ask().follow(Box::new(|_| true)));
         stopped.push("done", json!({"ok": true, "cancelled": true}));
         std::thread::sleep(Duration::from_millis(100));
-        assert!(!events::path(r).exists());
+        assert!(!attention::path(r).exists());
         for (i, end) in ["done", "error"].into_iter().enumerate() {
             let log = run();
             let seen = Arc::new(Mutex::new(0));
@@ -109,7 +109,7 @@ mod tests {
             let row = wait_rows(r, i + 1).pop().unwrap();
             assert_eq!((&row["type"], &row["domain"], &row["ref_id"], &row["session_id"]), (&json!("chat_reply"), &json!("personal"), &json!("s_phone01"), &json!("s_phone01")), "{end}");
         }
-        assert!(rows(r).len() == 2 && !crate::util::read_text(&events::path(r)).unwrap().contains("MARKER"));
+        assert!(rows(r).len() == 2 && !crate::util::read_text(&attention::path(r)).unwrap().contains("MARKER"));
     }
 
     #[test]
@@ -120,6 +120,6 @@ mod tests {
         sub(&Frame::unlogged("error", json!({"code": "session_busy"})));
         assert!(sends.claim("dev_a", "send-000").is_some());
         std::thread::sleep(Duration::from_millis(100));
-        assert!(!events::path(root.path()).exists());
+        assert!(!attention::path(root.path()).exists());
     }
 }

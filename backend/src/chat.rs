@@ -1,6 +1,6 @@
 //! "Ask Zeno": the conversational assistant with SSE streaming and restricted tool calling.
 use crate::{
-    chat_permissions, chat_queue, chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
+    chat_log::record_chat_action, chat_permissions, chat_queue, chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
     chat_turns, events::{self, redact}, http::Http, i18n::Locale, prompts, util::{self, Result, first_str, s},
 };
 use serde_json::{Value, json};
@@ -23,7 +23,6 @@ mod row_sections;
 mod runs;
 mod sessions;
 mod system_context;
-mod text;
 mod tools;
 mod turn;
 #[cfg(test)]
@@ -31,18 +30,16 @@ mod tests;
 
 pub use engine_pref::engines;
 pub use records::{
-    ChatRecord, ChatSession, ChatThoughtRecord, ChatToolRecord, EnginePref, FOLLOWUP_CHANNEL, FollowupTurn, MainEventInput,
+    ChatRecord, ChatSession, ChatThoughtRecord, ChatToolRecord, EnginePref, FOLLOWUP_CHANNEL, FollowupTurn,
     NativeResumeContext, ROLE_SUBAGENT_REPORT, SpawnItem, valid_session_id,
 };
 pub use runs::{ChatTicket, cancel_run, cancel_session_run_with, run_log, session_running, steer_run};
 pub use sessions::{
-    append_main_event, append_session_event, delete_session, ensure_main_session, get_main_session, get_session,
+    append_session_event, delete_session, ensure_main_session, get_main_session, get_session,
     list_sessions, main_history, rename_session,
 };
-pub use text::strip_choice_block;
-pub use tools::record_chat_action;
 pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_queued};
-pub(crate) use sessions::{ResultRoute, read_session, result_route, session_exists, topic_domain};
+pub(crate) use sessions::{session_exists, topic_domain};
 use cli::run_local_cli;
 use compaction::compact_main_outside_lock;
 use runs::{RunFlags, active_run_logs, with_coord};
@@ -51,9 +48,7 @@ use turn::{TurnCtx, TurnError, TurnState, close_steers, finalize_turn, prepare_t
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 pub const MAIN_SESSION_ID: &str = "main";
 pub const CANCELLED_MARKER: &str = "（已中止生成）";
-pub const CHAT_ACTIONS_LOG: &str = "state/chat_actions.log";
 pub const MAIN_HISTORY_DEFAULT: i64 = 30;
-const ROLLING_SUMMARY_MAX_CHARS: usize = 2400;
 const MAX_TOOL_TURNS: usize = 4;
 const RETRIEVAL_MAX_CHARS: usize = 6000;
 const HISTORY_MAX_CHARS: usize = 8000;

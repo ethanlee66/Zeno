@@ -55,7 +55,7 @@ impl Env {
         self.chat(sid, &run_id, &ids);
         (run_id, ids)
     }
-    fn messages(&self, sid: &str) -> Vec<chat::ChatRecord> { chat::read_session(&self.root, sid).unwrap().map(|s| s.messages).unwrap_or_default() }
+    fn messages(&self, sid: &str) -> Vec<chat::ChatRecord> { session_store::chat::load(&self.root, sid).unwrap().map(|s| s.messages).unwrap_or_default() }
     fn main_events(&self) -> Vec<chat::ChatRecord> {
         self.messages(chat::MAIN_SESSION_ID).into_iter().filter(|m| m.event_kind.as_deref() == Some(FALLBACK_KIND)).collect()
     }
