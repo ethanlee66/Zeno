@@ -8,9 +8,9 @@
 mod api;
 mod code;
 mod replies;
-use super::{BrainConfig, oneshot};
 use crate::{
-    attachments, chat_rows, config::Domains, context::Context, draft_compose, events::{self, array}, evidence, feishu_ids,
+    attachments, brain::{self, BrainConfig, oneshot}, chat_rows, config::Domains, context::Context, draft_compose,
+    events::{self, array}, evidence, feishu_ids,
     i18n::{self, Locale}, memory, next_input, outbox, perf_cache::{self, FileStamp},
     projects::{self, ProjectRepo}, prompts, proposals, records::scope::Scope, runners::managed_cli, sessions,
     signals::Signals, sources::{self, Collector}, task_session, timestamps,
@@ -97,7 +97,7 @@ fn stamps(root: &Path) -> Vec<Option<FileStamp>> {
 /// One pass. Without an engine, or with automatic triage switched off, only replies and removed to-dos are looked after.
 fn run(root: &Path) -> Result<()> {
     let events_cfg = util::read_json(&root.join("config/events.json"));
-    let (_, cfg) = super::load(root, &events_cfg)?;
+    let (_, cfg) = brain::load(root, &events_cfg)?;
     let write = cfg.mode != "disabled" && events_cfg["triage_prescreen"]["enabled"] != false && oneshot::supported(root, &cfg, oneshot::Need::Text);
     pass(root, write.then_some(&cfg))
 }

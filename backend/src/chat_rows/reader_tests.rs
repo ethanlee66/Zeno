@@ -59,7 +59,7 @@ fn messages_travel_from_disk_to_the_todo_and_back_inside_their_workspace() {
     let result = json!({"event": "result", "result": {"conversation_id": "c1", "status": "SUCCESS", "num_turns": 1, "response": reply, "usage": {"input_tokens": 1, "output_tokens": 1}}});
     let bin = write_exec_script(r, "fake-agy.sh", &format!("#!/bin/sh\ncat >> \"{}\"\necho '{{\"event\":\"init\",\"conversation_id\":\"c1\",\"init\":{{\"model\":\"gemini-4-hydrogen\"}}}}'\ncat <<'EOF'\n{result}\nEOF\n", log.display()));
     let cfg = crate::brain::BrainConfig { provider: "agy".into(), model: "gemini-4-hydrogen-medium".into(), effort: "medium".into(), triage_effort: "low".into(), binary: bin.to_string_lossy().into_owned(), ..Default::default() };
-    assert!(crate::brain::triage::run_domain_triage(r, &cfg, "work", "prescreen_guard", &json!({}), "evt_rows").unwrap().ok);
+    assert!(crate::triage::single_shot::run_domain_triage(r, &cfg, "work", "prescreen_guard", &json!({}), "evt_rows").unwrap().ok);
     let prompt = util::read_text(&log).unwrap();
     for text in ["please approve the rollout", "lunch tomorrow at noon?", "contract draft is ready for review", "I will send the numbers tonight"] { assert_eq!(prompt.matches(text).count(), 1, "{text}\n{prompt}"); }
     for text in ["background chatter", ":tada:", "side project secret"] { assert!(!prompt.contains(text), "{text}"); }

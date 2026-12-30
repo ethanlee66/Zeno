@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
 pub fn dispatch(root: &Path, cfg: &Value, domain: &str, source: &str, summary: &Value, id: Option<&str>, dry: bool) -> bool {
-    crate::brain::dispatch(root, cfg, domain, source, summary, id, dry)
+    crate::triage::dispatch(root, cfg, domain, source, summary, id, dry)
 }
 
 pub fn webhook(root: &Path, cfg: &Value, domain: &str, source: &str, summary: &Value, id: Option<&str>, dry: bool) -> bool {

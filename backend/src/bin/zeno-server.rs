@@ -662,7 +662,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !args.demo {
         zeno::runners::resident::warm(&root);
         let root = root.clone();
-        std::thread::spawn(move || zeno::brain::todo_cards::watch(&root));
+        std::thread::spawn(move || zeno::triage::todo_cards::watch(&root));
     }
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     let port = listener.local_addr()?.port();

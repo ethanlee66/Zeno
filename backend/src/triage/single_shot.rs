@@ -1,8 +1,7 @@
 //! Rust-orchestrated single-shot deterministic triage engine.
 mod history;
-use super::{BrainConfig, fast, oneshot::{self, Session}, providers};
 use crate::{
-    events::{self, array, date, message_domain, object},
+    brain::{BrainConfig, fast, oneshot::{self, Session}, providers}, events::{self, array, date, message_domain, object},
     external_refs::{ExternalTracker, SnapshotItem, collector_doc, snapshot_items}, i18n::{self, Locale},
     inbox_rows, memory::TriageMemory, prompts, proposals, signals::{OpenChats, Signals}, sources::{self, Collector},
     todos::{self, Todo, Todos}, triage_ledger, usage::{TokenUsage, TriageAttempt, TriageStats},

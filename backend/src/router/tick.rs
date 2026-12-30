@@ -2,7 +2,7 @@
 //! that are due, then calls the AI for a workspace only when its held messages are due, so most ticks cost almost
 //! nothing. Everything a tick knows is in `state/event_state.json`: held messages are simply not marked as seen.
 use super::{guards::{Dispatch, Guard, Held, deliver_catchup, idle_note, mark_seen, read_state, scan, send_batch, sent_note, set}, *};
-use crate::{brain, chat_rows, sources, todos::Todos, wechat_api};
+use crate::{chat_rows, sources, todos::Todos, triage, wechat_api};
 use indexmap::IndexMap;
 use std::collections::HashSet;
 
@@ -88,7 +88,7 @@ fn tick(root: &Path, cfg: &Value, options: &Options, io: &mut Io<'_>) -> Result<
             due_times[domain] = json!(iso_at(due));
         }
         let waits = catchups.get(domain).is_some();
-        if dry || !(waits || (!items.is_empty() && now >= due)) || backing_off(&state, domain, now) || brain::cooling_down(root, cfg, domain, now) { continue; }
+        if dry || !(waits || (!items.is_empty() && now >= due)) || backing_off(&state, domain, now) || triage::cooling_down(root, cfg, domain, now) { continue; }
         let mut progress = true;
         let delivered = if let Some(sent) = deliver_catchup(&mut catchups, domain, io.send) {
             dispatched[domain] = json!("catchup_guard");

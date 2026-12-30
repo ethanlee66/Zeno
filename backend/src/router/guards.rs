@@ -44,7 +44,7 @@ fn event_time(raw: &Value, now: i64) -> i64 {
     parse_time(raw).map(|t| t.timestamp()).filter(|t| (1..=now + 60).contains(t)).unwrap_or(0)
 }
 
-/// Reads the same windows as `brain::triage`, so a held message stays visible until it is triaged.
+/// Reads the same windows as `triage::single_shot`, so a held message stays visible until it is triaged.
 pub(super) fn scan(root: &Path, reg: &Domains, collectors: &[sources::Collector], seen: &IndexSet<String>, now: i64) -> Scan {
     let (store, signals) = (Todos::new(root), Signals::load(root));
     let open_chats: BTreeMap<_, _> = reg.domains.iter().filter_map(|d| {

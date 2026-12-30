@@ -120,7 +120,7 @@ fn cli_shot(
 }
 
 /// One Text shot on Fast Brain, whatever `plan` says: the caller has checked that the owner allows it.
-pub(super) fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunResult {
+pub(crate) fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunResult {
     let (fb, started) = (&cfg.fast_brain, Instant::now());
     let preview = format!("fast_brain {} {}", fb.provider, fast::effective_model(fb));
     let base = |ok, exit_code| CliRunResult {

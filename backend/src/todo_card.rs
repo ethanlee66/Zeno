@@ -1,5 +1,5 @@
 //! Message cards of open to-dos (docs/design/todo-card.md): the records, one file per workspace
-//! (`state/todo_cards/<domain>.json`). The to-do's markdown never knows about its card; `brain::todo_cards` writes them.
+//! (`state/todo_cards/<domain>.json`). The to-do's markdown never knows about its card; `triage::todo_cards` writes them.
 use crate::{http::{self, Http}, util::{self, Lock, Result}};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
@@ -66,7 +66,7 @@ pub struct Entry {
     pub asked: String,
     /// The source message is the owner's own, so nobody waits for a reply.
     pub own: bool,
-    /// What the card was written from ([`crate::brain::todo_cards`]); another value makes it outdated.
+    /// What the card was written from ([`crate::triage::todo_cards`]); another value makes it outdated.
     pub basis: String,
     /// What the last attempt was made with, how many there were with it, and when that one started (Unix seconds).
     pub tried: String,

@@ -100,7 +100,7 @@ fn previous_session(root: &Path, domain: &str, todo_id: &str, pid: &str) -> Opti
 }
 
 /// Files of the to-do's messages that `session` does not have yet. Only what is on this computer: the caller holds the
-/// session's lock, and `brain::todo_cards` has fetched them before the card can be clicked.
+/// session's lock, and `triage::todo_cards` has fetched them before the card can be clicked.
 fn later_source_inputs(root: &Path, domain: &str, todo_id: &str, session: &SessionProposalPayload) -> Result<Vec<InputRef>> {
     let Some(todo) = Todos::new(root).get(domain, todo_id)? else { return Ok(vec![]) };
     let known: Vec<InputRef> = session.inputs.iter().chain(&session.removed_inputs).cloned().collect();

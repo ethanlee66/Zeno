@@ -76,7 +76,7 @@
 记忆模块是**下层**：它不依赖 `evolution`、`chat`、`brain` 的业务代码；提案的提交与通知由上层编排。
 
 ```
-L4 编排层   chat.rs · mcp/* · events/rhythms.rs · brain/triage.rs · brain/mod.rs · draft_compose.rs · search.rs · artifacts.rs
+L4 编排层   chat.rs · mcp/* · events/rhythms.rs · triage/single_shot.rs · brain/mod.rs · draft_compose.rs · search.rs · artifacts.rs
               │ 读：memory::inject_*（门面）
               │ 写：memory::policy 校验 → evolution::submit(draft)
               ▼

@@ -494,7 +494,7 @@ fn fallback_messages(root: &Path, source: &str, domain: &str, summary: &Value, c
 
 /// Text digest for the runs without a single shot of their own (every workspace at once, reminders …): it changes no
 /// to-dos. New messages of one workspace go through `triage::run_fast_brain_triage`.
-pub(super) fn fallback_digest(root: &Path, cfg: &BrainConfig, domain: &str, source: &str, summary: &Value) -> Result<(String, String, TokenUsage)> {
+pub(crate) fn fallback_digest(root: &Path, cfg: &BrainConfig, domain: &str, source: &str, summary: &Value) -> Result<(String, String, TokenUsage)> {
     let fb = &cfg.fast_brain;
     let todos_store = Todos::new(root);
     let reg = todos_store.registry()?;

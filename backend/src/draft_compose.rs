@@ -1,5 +1,5 @@
 //! The one composing step behind every reply draft (docs/design/reply-voice.md): Ask Zeno (`zeno_draft_reply`), to-do
-//! sessions (`zeno_save_todo_draft`), deliveries (`task_session::draft_reply`) and to-do cards (`brain::todo_cards`).
+//! sessions (`zeno_save_todo_draft`), deliveries (`task_session::draft_reply`) and to-do cards (`triage::todo_cards`).
 //! Fresh tool-less sandboxed single shot (the configured brain's `Need::Text` engine, see `brain::oneshot::plan`) with
 //! target-domain context only: the points, the owner's own messages as tone reference ([`crate::reply_voice`]) and the
 //! messages being answered. The output is checked against its sources.
@@ -324,7 +324,7 @@ pub(crate) fn compose_for_todo_with(root: &Path, input: outbox::NewDraft, style:
     outbox::upsert_for_todo(root, draft)
 }
 
-/// The reply on a to-do's card (`brain::todo_cards`): `input.text` holds only the points, so nothing is saved when
+/// The reply on a to-do's card (`triage::todo_cards`): `input.text` holds only the points, so nothing is saved when
 /// writing fails. `old` gets the new text instead of a second draft. `None`: the to-do got a draft in the meantime, or
 /// `old` was touched; both stay as they are.
 pub(crate) fn compose_for_card(root: &Path, input: outbox::NewDraft, old: Option<&outbox::Draft>, cfg: &BrainConfig) -> Result<Option<outbox::Draft>> {

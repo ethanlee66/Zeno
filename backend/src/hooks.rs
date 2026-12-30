@@ -290,7 +290,7 @@ pub fn handle_inbound(root: &Path, hook_id: &str, headers: &BTreeMap<String, Str
     match rule.action.as_str() {
         "ingest_signal" => {
             let ev_cfg = util::read_json(&root.join("config/events.json"));
-            let _ = crate::brain::dispatch(root, &ev_cfg, &domain, "inbound_hook", &json!({"hook_id": hook_id, "title": title, "summary": body_md}), Some(&delivery_key), false);
+            let _ = crate::triage::dispatch(root, &ev_cfg, &domain, "inbound_hook", &json!({"hook_id": hook_id, "title": title, "summary": body_md}), Some(&delivery_key), false);
         }
         "run_skill" => {
             let _ = post_main_event(root, "inbound_hook", &domain, &delivery_key, title.clone(), body_md.clone());

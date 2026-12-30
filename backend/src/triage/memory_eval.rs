@@ -1,14 +1,14 @@
 //! `zeno-runtime memory-eval` (§9.1, M6): offline replay of past single-domain triage batches. Builds (or reuses the
 //! frozen) fixture from the raw layer (WeChat / Feishu messages via `evidence`, outcomes from `state/decisions.json`
 //! and the todo files), then for each sample and variant (`none` / `current` / `dreamed`) renders the live triage
-//! prompt with that memory block (`triage::replay_prompt`), runs it once through the agy single shot (sequential, the
+//! prompt with that memory block (`single_shot::replay_prompt`), runs it once through the agy single shot (sequential, the
 //! one-shot timeout applies), scores it with `memory::eval` and writes `state/memory/eval/report-<ts>.json`. `dreamed`
 //! applies the pending dream / checkup ops to a scratch copy of the memory files; identical prompts reuse the earlier
 //! result. Also serves `GET /api/memory/eval` (latest report summary + no-LLM online metrics). Output and reports hold
 //! ids, counts and rates only.
-use super::{oneshot, triage};
+use super::single_shot;
 use crate::{
-    http::Http,
+    brain::{self, oneshot}, http::Http,
     evidence,
     evolution::{self, registry},
     memory::{self, eval::{self, Fixture, PendingOps, Sample, SampleScore, Variant, VariantRun}, review::ReviewOp},
@@ -70,7 +70,7 @@ struct Planned { memory_chars: usize, prompt: String }
 
 fn plan(root: &Path, labels: &BTreeMap<String, String>, s: &Sample, memory: Option<String>) -> Planned {
     let label = labels.get(&s.domain).map_or(s.domain.as_str(), String::as_str);
-    Planned { memory_chars: memory.as_deref().map_or(0, |m| m.chars().count()), prompt: triage::replay_prompt(root, &s.domain, label, &s.day, &s.messages, memory.as_deref()) }
+    Planned { memory_chars: memory.as_deref().map_or(0, |m| m.chars().count()), prompt: single_shot::replay_prompt(root, &s.domain, label, &s.day, &s.messages, memory.as_deref()) }
 }
 
 fn render_dry_run(name: &str, frozen: bool, f: &Fixture, samples: &[Sample], opts: &Options, plans: &[(Variant, Option<Vec<Planned>>)], dreamed: Option<(usize, usize)>) -> String {
@@ -164,11 +164,11 @@ pub fn run_with(root: &Path, opts: &Options, model: &str, llm: &mut dyn FnMut(&s
 /// CLI entry: the brain's sandboxed Text single shot at the triage effort, with usage accounting (`memory_eval`).
 pub fn run(root: &Path, opts: &Options) -> Result<String> {
     if opts.dry_run { return run_with(root, opts, "dry-run", &mut |_, _| Err("dry-run".into())); }
-    let (_, cfg) = super::load(root, &util::read_json(&root.join("config/events.json")))?;
+    let (_, cfg) = brain::load(root, &util::read_json(&root.join("config/events.json")))?;
     if !oneshot::supported(root, &cfg, oneshot::Need::Text) {
         return Err(format!("{}: 评测需要可沙箱单发的大脑（当前 {} / {}）：切换到 claude / codex / agy，或开启 Fast Brain 单发兜底", oneshot::UNSUPPORTED, cfg.mode, cfg.provider));
     }
-    let effort = triage::effective_effort(&cfg);
+    let effort = single_shot::effective_effort(&cfg);
     let label = format!("{} · {effort}", cfg.model);
     run_with(root, opts, &label, &mut |domain, prompt| {
         let res = oneshot::single(root, &cfg, prompt, &effort, oneshot::Session::Off)?;

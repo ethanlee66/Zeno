@@ -155,7 +155,7 @@ pub fn mcp_binary_path() -> PathBuf {
     PathBuf::from(bin)
 }
 
-pub(super) fn round_dur(started: Instant) -> f64 { (started.elapsed().as_secs_f64() * 100.0).round() / 100.0 }
+pub(crate) fn round_dur(started: Instant) -> f64 { (started.elapsed().as_secs_f64() * 100.0).round() / 100.0 }
 
 #[cfg(test)]
 mod tests;

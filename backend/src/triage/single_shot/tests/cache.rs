@@ -71,7 +71,7 @@ cat "{dir}/cold.json"
             json!({"id":format!("wx3:{id}"),"domain":"work","chat_name":"研发群","sender":"小张",
                 "at_me":true,"timestamp":util::iso_now(),"content":"请确认发布窗口"}),
         ]).unwrap();
-        crate::brain::dispatch(r, &json!({}), "work", "prescreen_guard", &json!({}), Some(id), false)
+        crate::triage::dispatch(r, &json!({}), "work", "prescreen_guard", &json!({}), Some(id), false)
     };
     reply("cold.json", "old", "{}", 1000, 20, 500);
     assert!(run("a"));

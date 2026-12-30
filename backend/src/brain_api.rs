@@ -1,6 +1,8 @@
 //! HTTP API for reading, saving (with optimistic versions & backups), and probing AI Brain settings.
-use super::{BrainConfig, FastBrainConfig, fast, load, probe, providers, recent_runs, running_status, validate};
-use crate::{http::Http, util::{self, Lock, Result, s}};
+use crate::{
+    brain::{BrainConfig, FastBrainConfig, fast, load, probe, providers, recent_runs, running_status, validate},
+    http::Http, util::{self, Lock, Result, s},
+};
 use serde_json::{Value, json};
 use std::path::Path;
 
