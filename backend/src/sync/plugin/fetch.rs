@@ -1,7 +1,7 @@
 //! `fetch` (docs/design/collector-plugins.md §3.4): asks the plugin for the file or image of one collected message. What
 //! it answers is checked here, `attachments` stores it.
 use super::{host::Host, intake::still_allowed};
-use crate::{attachments::{self as att, Located, Match}, timestamps, util::s};
+use crate::{attachment_store::{self as att, Located, Match}, timestamps, util::s};
 use serde_json::{Value, json};
 use std::path::Path;
 

@@ -434,7 +434,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 11.7 实现偏差（2026-12-11）
 
-实现：`backend/src/attachments.rs`（存储、缓存、引用、清理）；邮件 `sync/mail/{mod,normalize,imap,ews}.rs`；分拣计时 `triage_ledger.rs`；周期任务 `events` 的 reminders tick；卡片 `task_session.rs` / `proposals.rs`；控制台 `TaskSessionSections.tsx` / `SessionApprovalCard.tsx`。
+实现：`backend/src/attachment_store.rs`（类型、上限、存储、缓存）、`attachments.rs`（引用、下载、清理）；邮件 `sync/mail/{mod,normalize,imap,ews}.rs`；分拣计时 `triage_ledger.rs`；周期任务 `events` 的 reminders tick；卡片 `task_session.rs` / `proposals.rs`；控制台 `TaskSessionSections.tsx` / `SessionApprovalCard.tsx`。
 
 | # | 设计 | 实现 |
 |---|---|---|

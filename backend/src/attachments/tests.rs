@@ -1,5 +1,5 @@
 use super::*;
-use crate::testkit::root_with_domains;
+use crate::{attachment_store::cache_dir, testkit::root_with_domains};
 
 fn root() -> tempfile::TempDir {
     root_with_domains(json!([

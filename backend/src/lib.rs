@@ -4,6 +4,7 @@ pub mod actions;
 pub mod api;
 pub mod api_context;
 pub mod artifacts;
+pub mod attachment_store;
 pub mod attachments;
 pub mod attention;
 pub mod bindings_migration;

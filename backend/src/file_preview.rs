@@ -194,7 +194,7 @@ fn read_magic_head(path: &Path) -> std::result::Result<Vec<u8>, (u16, &'static s
 }
 
 fn load_target_from_meta(meta: ResolvedTarget) -> std::result::Result<LoadedFile, (u16, &'static str)> {
-    let bytes = attachments::read_regular(&meta.path, meta.max_bytes)
+    let bytes = crate::attachment_store::read_regular(&meta.path, meta.max_bytes)
         .map_err(|_| (404u16, "file not found"))?;
     if bytes.len() as u64 != meta.size {
         return Err((404, "attachment content mismatch"));
