@@ -3,7 +3,7 @@
 > **English summary:** Decouples Zeno's task-session orchestration (approval cards, per-session workspaces, task groups, verification-first coding loop, worktree inventory & reclaim) from any single coding agent. Introduces a narrow `TaskRunner` trait with explicit capability negotiation, a Zeno-managed `WorktreeManager` + `ManagedCliHost` for standalone CLI agents, built-in adapters for **Codex CLI (`codex`)**, **OpenCode (`opencode`)**, and **Antigravity CLI (`agy`)** (using strictly official CLI flags & session-scoped sandbox settings), plus a language-agnostic **External Runner Protocol (`zeno-runner-v1`)** so users can plug in any custom agent or orchestrator without recompiling Zeno. The document below is in Chinese.
 
 > 状态：设计稿（2026-12-12），按 Phase 1 → Phase 4 实施。
-> 依据：现有实现 `backend/src/proposals.rs`、`backend/src/task_session.rs`、`backend/src/verify/`、`backend/src/worktrees.rs`、`backend/src/reclaim.rs`、`backend/src/brain/providers.rs`；关联设计 [task-sessions.md](task-sessions.md)、[coding-loop.md](coding-loop.md)。
+> 依据：现有实现 `backend/src/proposals.rs`、`backend/src/task_session.rs`、`backend/src/verify/`、`backend/src/worktrees.rs`、`backend/src/reclaim.rs`、`backend/src/brain/providers/`；关联设计 [task-sessions.md](task-sessions.md)、[coding-loop.md](coding-loop.md)。
 > 本文件不含凭据或个人数据；示例均为占位。
 
 ---
@@ -246,7 +246,7 @@ pub trait TaskRunner: Send + Sync {
     -s <read-only | workspace-write>
     [--approve-for-me]                     # 非 design_only 且工作区执行模式时启用 workspace-write 自动审批
     [-m <model>]
-    [-c model_reasoning_effort=<effort>]   # effort 映射与 brain/providers.rs 一致（max -> xhigh）
+    [-c model_reasoning_effort=<effort>]   # effort 映射与 brain/providers/invoke.rs 一致（max -> xhigh）
     [--skip-git-repo-check]                # workspace_kind == "session_dir" 时必须附加
     -
   ```
@@ -293,7 +293,7 @@ pub trait TaskRunner: Send + Sync {
 | `supports_model_catalog` | `true`（优先调用官方 `agy models` 带缓存；未登录或不可用时平滑回退到静态已知目录 + `runtime.json` 配置） |
 | `supports_open_external` | `false` |
 
-- **首次启动命令**（复用 `brain/providers.rs` 已验证的官方 `stream-json` 协议，Prompt 以单行 NDJSON `{"event":"user","message":{"content":...}}` 经 stdin 送入）：
+- **首次启动命令**（复用 `brain/providers/invoke.rs` 已验证的官方 `stream-json` 协议，Prompt 以单行 NDJSON `{"event":"user","message":{"content":...}}` 经 stdin 送入）：
   ```text
   agy
     --input-format stream-json

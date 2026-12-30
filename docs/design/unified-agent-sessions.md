@@ -1,6 +1,6 @@
 # Zeno 统一无模式 Agent 会话设计（Unified Mode-less Agent Sessions）
 
-> **English summary:** Unifies Zeno's two parallel conversational stacks — *Todo ADE Workbench* (`proposals.rs` + `runners/`) and *Ask Zeno* (`chat.rs` + `brain/providers.rs`) — into a single mode-less `AgentSession` runtime backed by pluggable `TaskRunner` adapters (`agy`, `codex`, `claude`, `opencode`, `external:*`, plus an embedded `fast` adapter). Eliminates the manual "Lightweight Chat vs. Repository Worktree" mode switch by mounting scoped repositories read-through by default, pre-granting a per-session worktree slot, and providing `zeno_prepare_worktree` so agents read code with zero git overhead and seamlessly check out an isolated branch to edit code and run tests within the same turn without breaking native `--resume`. The document below is in Chinese.
+> **English summary:** Unifies Zeno's two parallel conversational stacks — *Todo ADE Workbench* (`proposals.rs` + `runners/`) and *Ask Zeno* (`chat.rs` + `brain/providers/`) — into a single mode-less `AgentSession` runtime backed by pluggable `TaskRunner` adapters (`agy`, `codex`, `claude`, `opencode`, `external:*`, plus an embedded `fast` adapter). Eliminates the manual "Lightweight Chat vs. Repository Worktree" mode switch by mounting scoped repositories read-through by default, pre-granting a per-session worktree slot, and providing `zeno_prepare_worktree` so agents read code with zero git overhead and seamlessly check out an isolated branch to edit code and run tests within the same turn without breaking native `--resume`. The document below is in Chinese.
 
 > **2026-12-29：严格隔离已移除，工作区只表示归属。** 下文关于严格隔离工作区、域守卫（`domain_guard`）和话题绑定工作区的内容是历史记录。
 
@@ -18,7 +18,7 @@
 
 Zeno 演进至今同时存在两套交互会话体系：
 
-1. **问 Zeno（`chat.rs` + `brain/providers.rs`）**：早期按无状态聊天框设计（`--no-session-persistence` + 8,000 字滑动历史裁剪），虽然支持绑定 `todo_id` 和通过 `zeno_spawn_agent` 派子任务，但禁用了 `codex` / `opencode` / `external`，且把 `agy` 锁为只读禁命令。
+1. **问 Zeno（`chat.rs` + `brain/providers/`）**：早期按无状态聊天框设计（`--no-session-persistence` + 8,000 字滑动历史裁剪），虽然支持绑定 `todo_id` 和通过 `zeno_spawn_agent` 派子任务，但禁用了 `codex` / `opencode` / `external`，且把 `agy` 锁为只读禁命令。
 2. **Todo 工作台 ADE（`proposals.rs` + `runners/`）**：基于 `TaskRunner` 原生多轮会话（`--resume`），但为了兼顾“只聊两句不建分支”，在 UI 上划分了「轻量对话（`session_dir`）」与「代码仓库（`worktree`）」两种模式。默认 `session_dir` 是隔离空目录，未挂载当前域的代码仓，导致用户想查/改代码必须手工切换模式重开会话，且每次轻量聊天都在后台伪造一张自动批准的空 `ActionProposal`。
 
 现代通用 Agent（`agy`、`codex`、`claude`、`opencode`、`external:*`）本身就能在同一个会话内完成**查消息、写草稿、读代码定位、拉分支改代码跑测试**。人为拆分双内核与多模式既造成约 18,000 行前后端代码高度重复，也割裂了使用体验。
