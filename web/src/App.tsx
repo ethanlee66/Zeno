@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { MotionConfig } from "motion/react";
 import { Toaster, toast } from "sonner";
 import { dismissHealthAlert, fetchConfig, fetchOverview, fetchOverviewStatus, triggerSync } from "./api";
+import { TOPICS_WIDTH } from "./components/ask/askLocalState";
 import { isWorking } from "./components/ask/childTopics";
 import { useAskZeno } from "./components/ask/useAskZeno";
 import { DemoBanner, readWelcomeDismissed, writeWelcomeDismissed } from "./components/DemoBanner";
@@ -94,6 +95,7 @@ export default function App() {
   const setSidebarCollapsed = useCallback((next: boolean) => { setSidebarCollapsedState(next); writeJsonStorage("zeno.layout.sidebarCollapsed", next); }, []);
   const resetLayout = useCallback(() => {
     setSidebarCollapsed(false);
+    writeJsonStorage(TOPICS_WIDTH.storageKey, TOPICS_WIDTH.defaultWidth);
     setLayoutResetNonce((n) => n + 1);
   }, [setSidebarCollapsed]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -483,7 +485,7 @@ export default function App() {
             )}
             {data && view === "ask" && (
               <LazyPart>
-                <AskZenoWorkspace controller={askController} mode="page" domainScope={domainScope} onOpenMessage={openMessage} onToast={showToast} onTodoChanged={reloadData} onOpenTodo={openTodoFromAsk} />
+                <AskZenoWorkspace controller={askController} mode="page" domainScope={domainScope} onOpenMessage={openMessage} onToast={showToast} onTodoChanged={reloadData} onOpenTodo={openTodoFromAsk} layoutResetNonce={layoutResetNonce} />
               </LazyPart>
             )}
           </div>

@@ -154,6 +154,7 @@ const ask = {
       : "删除后将无法恢复该话题的历史记录与附件。",
     deleteChildrenDesc: (n: number) => `还有 ${n} 条子话题没结束。它们会移到「问 Zeno」下面继续运行，结果也汇报到那里。`,
     toggleSidebar: "展开 / 收起话题列表",
+    resizeSidebar: "调节话题列表宽度",
     switchChat: "切换话题",
     emptyParallel: "想让 Zeno 同时处理另一件事时，可随时新建话题",
   },
