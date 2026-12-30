@@ -26,15 +26,6 @@ fn specs(root: &Path) -> Result<Vec<Spec>> {
     }).collect())
 }
 
-/// Every configured stream as the console lists it (`enabled` = its connection and the stream are both on).
-pub fn public_rows(root: &Path, reg: &Domains) -> Vec<Value> {
-    let Ok((_, cols)) = sources::load(root, reg) else { return vec![] };
-    cols.iter().filter(|c| c.kind == "feishu").flat_map(|c| sources::feishu_streams(&c.config).iter().map(|st| json!({
-        "enabled": c.enabled() && st["enabled"] == true, "domain": c.domain, "profile": s(&c.config["profile"]).trim(),
-        "event_key": s(&st["event_key"]), "as": st["as"].as_str().unwrap_or("auto"), "note": s(&st["note"]),
-    }))).collect()
-}
-
 fn wait_unless(wait: Duration, stopped: &dyn Fn() -> bool) {
     let end = Instant::now() + wait;
     while !stopped() && Instant::now() < end { std::thread::sleep(Duration::from_millis(100).min(wait)); }

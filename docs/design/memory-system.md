@@ -109,7 +109,7 @@ L1 基础层   util（含下沉后的 redact）· config · domain_guard · brai
 | `dream/validate.rs` | 校验 LLM 输出：JSON、证据归属、引文子串、来源矩阵、作用域、置信度、限额 | M5 |
 | `eval.rs` | 离线回放评测 | M6 |
 
-命名避开 crate 级同名模块（`store.rs`、`api.rs`、`proposals.rs`、`events/health.rs`）。
+命名避开 crate 级同名模块（`store.rs`、`api.rs`、`proposals.rs`、`health.rs`）。
 
 ### 2.3 现有模块的调整
 

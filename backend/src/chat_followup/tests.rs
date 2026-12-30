@@ -301,10 +301,10 @@ fn a_turn_nobody_dispatched_keeps_the_finished_notice() {
     // The owner spoke last: the running turn is not the dispatched one.
     proposals::update_proposal(r, "work", &ids[0], |d| { d.receipt.as_mut().unwrap().turn += 1; true });
     e.finish(&ids[0], "completed", "结果");
-    let row = events::harvest_one_with_hooks(r, "work", &ids[0], None).expect("harvested");
+    let row = proposals::harvest_one_with_hooks(r, "work", &ids[0], None).expect("harvested");
     assert!(row["proposal_id"] == json!(ids[0]) && row["session_status"] == "completed");
     assert_eq!(proposals::FINISHED_NOTICES.with(|n| n.borrow().clone()), vec![ids[0].clone()]);
-    assert!(events::harvest_one_with_hooks(r, "work", &ids[0], None).is_none(), "idempotent");
+    assert!(proposals::harvest_one_with_hooks(r, "work", &ids[0], None).is_none(), "idempotent");
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn followup_prompt_snapshot_and_en_template() {
     let e = env(); let r = e.r();
     let (run_id, ids) = e.batch("s_fu0012", &["快照"]);
     e.finish(&ids[0], "completed", "快照结果");
-    events::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
+    proposals::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
     let ready = ready_batches(r, Some("s_fu0012"), Utc::now()).remove(0);
     let zh = followup_message(r, "s_fu0012", &ready).replace(&ready.items[0].child_id, "<ID>").replace(&r.display().to_string(), "<ROOT>");
     crate::prompts::assert_zh_snapshot("chat_subagent_followup", &zh, None);
@@ -424,7 +424,7 @@ fn a_followup_lost_to_a_restart_is_posted_to_the_main_session_once() {
     let e = env(); let r = e.r();
     let (_, ids) = e.batch("s_fu0017", &["重启丢失"]);
     e.finish(&ids[0], "completed", "结果");
-    events::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
+    proposals::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
     // The follow-up turn had started (`followup_at`) when the server went down; its report never landed.
     let stamp = |id: &str| { store::update(r, &e.rec(id).id, |d| { d.followup_at = Some(store::now()); true }).unwrap(); };
     stamp(&ids[0]);
@@ -439,7 +439,7 @@ fn a_followup_lost_to_a_restart_is_posted_to_the_main_session_once() {
     // A report that did land (only the `reported` stamp was lost): no notice.
     let (run_id, ids) = e.batch("s_fu0018", &["已汇报"]);
     e.finish(&ids[0], "completed", "结果");
-    events::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
+    proposals::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
     stamp(&ids[0]);
     let report: chat::ChatRecord = serde_json::from_value(json!({"role": ROLE_SUBAGENT_REPORT, "content": "- 已汇报 · 已完成", "at": iso_now(), "run_id": run_id, "spawns": [{"proposal_id": ids[0], "domain": "work", "title": "已汇报", "state": "completed", "dispatch_id": e.rec(&ids[0]).id}]})).unwrap();
     session_store::write(r, |c| session_store::chat::save_on(c, &session_store::chat::header_on(c, "s_fu0018")?.unwrap(), &[report])).unwrap();
@@ -647,7 +647,7 @@ fn verification_evidence_and_unverified_warnings_flow_from_harvest_to_followup_a
     if let Some(dir) = e.card(&ids[4]).receipt.unwrap().session_dir { let _ = fs::remove_file(Path::new(&dir).join("DELIVERY.md")); }
 
     for id in &ids {
-        events::harvest_one_with_hooks(r, "work", id, None).unwrap();
+        proposals::harvest_one_with_hooks(r, "work", id, None).unwrap();
     }
 
     // Verify stored dispatch records after harvest.

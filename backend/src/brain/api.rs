@@ -86,7 +86,7 @@ pub fn save(root: &Path, body: &Value) -> Result<Http> {
     }
     util::write_json(&path, &json!(cfg))?;
     let engine_changed = prev_cfg.as_ref().is_none_or(|p| engine_settings(p) != engine_settings(&cfg));
-    let _ = crate::events::health::on_brain_config_saved(root, engine_changed);
+    let _ = crate::health::on_brain_config_saved(root, engine_changed);
     Ok((200, json!({
         "ok": true, "source": "file", "version": file_version(&path), "config": cfg,
         "providers": providers::discover(root, &cfg),
@@ -132,7 +132,7 @@ pub fn test(root: &Path, body: &Value) -> Result<Http> {
     // An unsaved draft says nothing about the engine background runs use.
     if res["ok"] == true && cfg.mode == "local_cli" && saved.is_ok_and(|p| engine_settings(&p) == engine_settings(&cfg)) {
         let events_cfg = util::read_json(&root.join("config/events.json"));
-        let _ = crate::events::health::update(root, &events_cfg, Some(true), None, None, false);
+        let _ = crate::health::update(root, &events_cfg, Some(true), None, None, false);
     }
     Ok((200, res))
 }
@@ -191,8 +191,8 @@ mod tests {
         });
         assert_eq!(save(root.path(), &json!({"config": base_cfg})).unwrap().0, 200);
         // Trigger a brain_failing alert.
-        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
-        let alerted = crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        crate::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        let alerted = crate::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
         assert_eq!(alerted["alerts"].as_array().unwrap().len(), 1);
         // Passing probe on the saved config clears the alert and records last_ok_at.
         let (code, res) = test(root.path(), &json!({})).unwrap();
@@ -201,8 +201,8 @@ mod tests {
         assert!(h["alerts"].as_array().unwrap().is_empty() && h["brain"]["consecutive_failures"] == 0 && h["brain"]["last_ok_at"].is_string());
 
         // Trigger again, then change timeout_seconds and save: alert clears immediately.
-        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
-        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        crate::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        crate::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
         assert_eq!(util::read_json(&root.path().join("state/health.json"))["alerts"].as_array().unwrap().len(), 1);
         let mut updated = base_cfg.clone();
         updated["timeout_seconds"] = json!(600);
@@ -221,7 +221,7 @@ mod tests {
             "custom": {"binary": bin.to_string_lossy(), "args": [], "prompt_via": "stdin"}});
         let alerts = || util::read_json(&r.join("state/health.json"))["alerts"].as_array().unwrap().len();
         assert_eq!(save(r, &json!({"config": config(&bad, "low")})).unwrap().0, 200);
-        for _ in 0..2 { crate::events::health::update(r, &json!({}), Some(false), Some("boom"), None, false).unwrap(); }
+        for _ in 0..2 { crate::health::update(r, &json!({}), Some(false), Some("boom"), None, false).unwrap(); }
         assert_eq!((test(r, &json!({"config": config(&good, "low")})).unwrap().1["ok"].clone(), alerts()), (json!(true), 1));
         assert_eq!(save(r, &json!({"config": config(&bad, "medium")})).unwrap().0, 200);
         assert_eq!(alerts(), 0);

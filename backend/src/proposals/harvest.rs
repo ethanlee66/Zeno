@@ -402,7 +402,7 @@ pub(crate) fn probe_session(root: &Path, p: &ActionProposal) -> Option<SessionSn
 /// One card of the harvest (`p` as read before probing, `snap` its runner snapshot): when the session finished,
 /// persists the result (notifying the owner, see [`persist_harvest`]) and returns the harvest row `{domain,
 /// proposal_id, todo_id, session_id, session_status, design_ready, session_failed, delivery_*}` that drives the
-/// post-harvest hooks (`events::after_harvest`). `None` when still running or already harvested by someone else.
+/// post-harvest hooks (`settle::after_harvest`). `None` when still running or already harvested by someone else.
 pub(crate) fn harvest_probed(root: &Path, p: &ActionProposal, snap: &SessionSnapshot, dry: bool) -> Option<Value> {
     let r = harvest_target(p)?;
     // `snap` may predate `p`: a follow-up sent in between runs now, and the old answer is not its result.
@@ -422,7 +422,7 @@ pub(crate) fn harvest_probed(root: &Path, p: &ActionProposal, snap: &SessionSnap
 }
 
 pub(super) fn run_post_harvest_hooks(root: &Path, doc: &mut ActionProposal, row: &Value) {
-    crate::events::after_harvest(root, std::slice::from_ref(row));
+    super::after_harvest(root, std::slice::from_ref(row));
     if let Ok(Some(fresh)) = read_proposal(root, &doc.domain, &doc.id) {
         *doc = fresh;
     }

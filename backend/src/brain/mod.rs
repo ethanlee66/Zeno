@@ -11,7 +11,7 @@ pub mod triage;
 pub mod webhook;
 
 use crate::{
-    domain_map, events::{self, health, object, parse_time, redact},
+    domain_map, events::{self, object, parse_time, redact}, health,
     todos::Todos, usage::TokenUsage, util::{self, Lock, Result},
 };
 use chrono::Local;

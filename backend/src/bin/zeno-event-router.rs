@@ -1,6 +1,6 @@
 use clap::Parser;
 use std::path::PathBuf;
-use zeno::{draft_compose, events, runtime};
+use zeno::{draft_compose, events, router, runtime};
 
 #[derive(Parser)]
 #[command(about = "Local event guards, realtime streams, health and due reminders")]
@@ -23,7 +23,7 @@ fn main() {
     let a = Args::parse();
     let result = runtime::install_signal_cleanup().and_then(|_| {
         zeno::mcp::binding::clear_stale_run_binding(&a.root);
-        events::run(&a.root, &events::Options {
+        router::run(&a.root, &router::Options {
             mode: a.mode, session: a.session, dry_run: a.dry_run, seed: a.seed, force: a.force, skip_sync: a.skip_sync,
             wechat_watched: a.wechat_watched, wechat_changed: a.wechat_changed,
         })

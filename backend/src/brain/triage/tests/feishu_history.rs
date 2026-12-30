@@ -1,5 +1,5 @@
 use super::*;
-use crate::events::{Options, guards::Guard};
+use crate::{router::{Options, guards::Guard}};
 
 fn historical_chat(kind: &str) -> (tempfile::TempDir, Collector, String) {
     let root = setup_domains(json!([{"id":"personal","is_default":true}]));

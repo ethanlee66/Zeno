@@ -1,7 +1,7 @@
 //! Every reader handles a source that writes the shared rows, with Slack as the example.
 use super::*;
 use crate::{
-    api::Api, attachments, events, outbox, search, task_session, testkit::{root_with_domains, write_exec_script},
+    api::Api, attachments, events, outbox, router, search, task_session, testkit::{root_with_domains, write_exec_script},
     todos::{self, Todos}, triage_ledger,
 };
 use serde_json::json;
@@ -46,8 +46,8 @@ fn messages_travel_from_disk_to_the_todo_and_back_inside_their_workspace() {
     let tmp = root();
     let r = tmp.path();
     let mut batches = std::collections::BTreeMap::new();
-    let opts = events::Options { mode: "prescreen".into(), force: true, skip_sync: true, ..Default::default() };
-    events::guards::Guard::new(r, &json!({}), &opts).prescreen_with(&mut |d, _, v, _| { batches.insert(d.to_string(), v.clone()); true }).unwrap();
+    let opts = router::Options { mode: "prescreen".into(), force: true, skip_sync: true, ..Default::default() };
+    router::guards::Guard::new(r, &json!({}), &opts).prescreen_with(&mut |d, _, v, _| { batches.insert(d.to_string(), v.clone()); true }).unwrap();
     let ids = |v: &Value| v["message_ids"].as_array().unwrap().iter().map(s).collect::<Vec<_>>();
     assert_eq!(ids(&batches["work"]), [AT_ME, P2P, "slack:T01ABC-D03QRS-1766712350-000001", EXTRA], "neither context nor emoji-only rows");
     assert_eq!((&batches["work"]["signals"], &batches["work"]["channels"]), (&json!(["slack_at_me", "slack_delta", "slack_p2p"]), &json!(["slack"])));

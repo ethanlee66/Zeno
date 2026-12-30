@@ -478,7 +478,7 @@ fn auth_and_network_failures_are_told_apart() {
     fx.slack.post("D1", ts(HOUR), "U1", "hi");
     fx.sync();
     let before = fx.state().convs["D1"].cursor;
-    let kind = |r: &Value| (s(&r["status"]), s(&r["api_status"]), crate::events::health::source_kind(r));
+    let kind = |r: &Value| (s(&r["status"]), s(&r["api_status"]), crate::health::source_kind(r));
     fx.slack.force.insert("auth.test".into(), refused("token_revoked"));
     let res = fx.sync();
     assert_eq!((kind(&res), &res["errors"]), (("error".into(), "auth_failed".into(), "auth"), &json!(["auth.test: token_revoked"])));

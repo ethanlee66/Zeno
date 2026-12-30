@@ -271,7 +271,7 @@ pub(crate) fn tick_at(root: &Path, now: DateTime<Utc>) {
             with_index(root, |i| i.latest.insert(p.id.clone(), clip(&crate::util::redact_secrets(&t), LATEST_TEXT_CHARS)));
         }
         // Terminal at the runner ⇒ harvested now, with the same hooks as the periodic harvest.
-        events::harvest_one_with_hooks(root, &p.domain, &p.id, Some(snap));
+        proposals::harvest_one_with_hooks(root, &p.domain, &p.id, Some(snap));
     }
     dispatch::queue::recover(root);
     kick_ready(root, Some(now));

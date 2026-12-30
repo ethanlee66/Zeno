@@ -185,13 +185,13 @@ impl Api {
             "/api/config" => {
                 let res = config_api::save(&self.root, body)?;
                 if res.0 == 200 {
-                    let _ = crate::events::health::update(&self.root, &util::read_json(&self.root.join("config/events.json")), None, None, None, false);
+                    let _ = crate::health::update(&self.root, &util::read_json(&self.root.join("config/events.json")), None, None, None, false);
                 }
                 Ok(res)
             }
             "/api/health/dismiss" => {
                 let key = s(&body["key"]);
-                match crate::events::health::dismiss(&self.root, &key) {
+                match crate::health::dismiss(&self.root, &key) {
                     Ok(health) => Ok((200, json!({"ok": true, "dismissed": key.trim(), "alerts": health["alerts"]}))),
                     Err(e) => Ok(error(400, e)),
                 }
@@ -233,7 +233,7 @@ impl Api {
             "/api/memory/checkup/run" => crate::evolution::checkup_run_api(&self.root),
             "/api/memory/habits" => crate::memory::habits::edit_api(&self.root, body),
             "/api/memory/config" => crate::memory::config_save_api(&self.root, body),
-            "/api/memory/dream/run" => crate::events::dream::run_api(&self.root, body),
+            "/api/memory/dream/run" => crate::router::dream::run_api(&self.root, body),
             "/api/notes/config" => crate::notes::config_save_api(&self.root, body),
             "/api/notes/save" => crate::notes::save_api(&self.root, body),
             "/api/notes/export-memory" => crate::notes::export_memory_api(&self.root, body),
@@ -442,8 +442,8 @@ mod locale_tests {
         let root = util::test_root();
         let mut api = Api::new(root.path());
         assert_eq!(api.post("/api/health/dismiss", &json!({"key": "  "})).unwrap().0, 400);
-        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
-        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        crate::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        crate::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
         let (st, res) = api.post("/api/health/dismiss", &json!({"key": "brain_failing"})).unwrap();
         assert_eq!((st, &res["ok"], &res["dismissed"], &res["alerts"]), (200, &json!(true), &json!("brain_failing"), &json!([])));
         let status = api.get("/api/overview/status", &[]).unwrap().1;

@@ -74,11 +74,11 @@ pub(crate) fn passes_min_level(min_level: &str, kind: &str, priority: Option<&st
 pub fn check(root: &Path, now: DateTime<FixedOffset>, dry: bool) -> Result<Value> {
     let now_disp = now.with_timezone(&tz::display_offset(root, now.timestamp()));
     let ev_cfg = util::read_json(&root.join("config/events.json"));
-    let rem_cfg = super::schedules::reminders_cfg(&ev_cfg);
+    let rem_cfg = schedules::reminders_cfg(&ev_cfg);
     let now_hm = (now_disp.hour() * 60 + now_disp.minute()) as u16;
     let quiet_now = rem_cfg.quiet_hours.enabled
-        && super::schedules::parse_hm(&rem_cfg.quiet_hours.start)
-            .zip(super::schedules::parse_hm(&rem_cfg.quiet_hours.end))
+        && schedules::parse_hm(&rem_cfg.quiet_hours.start)
+            .zip(schedules::parse_hm(&rem_cfg.quiet_hours.end))
             .is_some_and(|(st, en)| in_quiet_hours(now_hm, st, en));
 
     let todos: Vec<_> = active(root, now_disp)?.into_iter().filter(|t| t.due.is_some()).collect();

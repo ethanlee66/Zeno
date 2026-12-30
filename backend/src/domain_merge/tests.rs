@@ -1,5 +1,8 @@
 use super::*;
-use crate::{memory, session_store::{self as store, seed_chat, seed_row, seed_runner}, sessions::Scope, sources, testkit::root_with_domains, todos::{self, Todos}, util::s};
+use crate::{
+    memory, session_store::{self as store, seed_chat, seed_row, seed_runner}, sessions::Scope, sources,
+    testkit::root_with_domains, todos::{self, Todos}, util::s,
+};
 use std::collections::{BTreeMap, HashMap};
 
 const FROM: &str = "family";
@@ -283,7 +286,7 @@ fn completeness_every_store_is_moved_or_rewritten() {
     let sdoc = util::read_json(&r.join("config/sources.json"));
     assert_eq!(sdoc["connections"].as_array().unwrap().len(), 5, "family-mail merged into personal-mail");
     // The Feishu connection keeps its realtime streams.
-    let streams = crate::events::stream::public_rows(r, &reg);
+    let streams = crate::events::feishu_stream_rows(r, &reg);
     assert_eq!((streams.len(), &streams[0]["domain"], &streams[0]["profile"]), (1, &json!("personal"), &json!("fam")));
     let gh = sdoc["connections"].as_array().unwrap().iter().find(|c| c["id"] == "family-github").unwrap();
     assert_eq!((gh["workspace"].as_str(), gh["primary"].as_bool()), (Some("personal"), Some(false)));

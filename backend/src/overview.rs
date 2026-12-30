@@ -147,7 +147,7 @@ fn events_config(root: &Path, reg: &crate::config::Domains) -> (Value, Value) {
     let schedules = crate::events::schedules::schedules(&events);
     let mut pub_ev = json!({"scheduled_task_id":"","coalesce_window_seconds":180,"catchup":{},"triage_prescreen":{}});
     for (k, v) in pub_ev.as_object_mut().unwrap() { if let Some(ev) = events.get(k) { *v = ev.clone(); } }
-    pub_ev["feishu_streams"] = json!(crate::events::stream::public_rows(root, reg));
+    pub_ev["feishu_streams"] = json!(crate::events::feishu_stream_rows(root, reg));
     pub_ev["schedules"] = schedules.clone();
     (pub_ev, schedules)
 }

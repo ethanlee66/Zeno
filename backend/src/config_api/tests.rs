@@ -334,7 +334,7 @@ fn feishu_streams_are_validated_and_move_with_their_connection() {
     assert!(!out["notices"].to_string().contains("feishu-events"), "{out}");
     assert_eq!(util::read_json(&r.join("config/sources.json"))["connections"][0]["config"]["streams"], streams);
     let reg = crate::todos::Todos::new(r).registry().unwrap();
-    assert_eq!(crate::events::stream::public_rows(r, &reg)[0]["domain"], "company");
+    assert_eq!(crate::events::feishu_stream_rows(r, &reg)[0]["domain"], "company");
 }
 
 #[test]

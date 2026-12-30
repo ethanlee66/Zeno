@@ -1,18 +1,10 @@
-//! Deterministic event guards and desktop reminders. Webhooks are sent only by explicit router modes.
-pub mod dream;
-pub mod guards;
-pub mod health;
-pub mod housekeeping;
-pub mod reminders;
+//! The event log, `config/events.json`, `state/event_state.json` and local notifications.
 pub mod schedules;
-pub mod stream;
-pub mod tick;
-pub mod wecom_stream;
 
-use crate::{config::Domains, runtime, util::{self, Result, s}};
+use crate::{config::Domains, runtime, sources, util::{self, Result, s}};
 use chrono::{DateTime, FixedOffset, Local, TimeZone, Timelike};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs::OpenOptions, io::Write, path::Path, time::Duration};
+use std::{collections::BTreeSet, fs::OpenOptions, io::Write, path::Path};
 
 pub use crate::util::redact;
 pub(crate) use crate::util::mask;
@@ -111,103 +103,17 @@ pub fn notify(root: &Path, message: &str, title: &str, subtitle: &str) {
         if out.code != 0 { log_error(root, &format!("Local notification failed: {}", redact(&out.stderr, 120))); }
     }
 }
-pub fn dispatch(root: &Path, cfg: &Value, domain: &str, source: &str, summary: &Value, id: Option<&str>, dry: bool) -> bool {
-    crate::brain::dispatch(root, cfg, domain, source, summary, id, dry)
-}
-pub fn webhook(root: &Path, cfg: &Value, domain: &str, source: &str, summary: &Value, id: Option<&str>, dry: bool) -> bool {
-    dispatch(root, cfg, domain, source, summary, id, dry)
-}
-
-/// Harvests finished task sessions, then starts what waits for a free slot.
-pub(crate) fn harvest_and_enqueue(root: &Path, dry: bool) -> Option<Value> {
-    let out = harvest_and_enqueue_inner(root, dry);
-    if !dry { crate::dispatch::pump(root); }
-    out
-}
-
-fn harvest_and_enqueue_inner(root: &Path, dry: bool) -> Option<Value> {
-    let h = match crate::proposals::harvest_finished_sessions(root, dry) {
-        Ok(h) => h,
-        Err(e) => { log_error(root, &format!("Session harvest failed: {}", redact(&e, 160))); return None; }
-    };
-    if !dry { after_harvest(root, array(&h["harvested"])); }
-    Some(h)
-}
-
-/// One session's harvest with every post-harvest hook, the same path as the periodic harvest: probe its runner,
-/// persist the result when the session finished, run [`after_harvest`]. The caller reports it and starts what waits for a slot. Returns the harvest row, or `None` (still running, unreachable, not a harvest target, or another process
-/// harvested it first: `persist_harvest` is idempotent under the card lock, whoever writes `harvested_at` first runs
-/// the hooks). `snap`: a snapshot the caller already polled.
-pub fn harvest_one_with_hooks(root: &Path, domain: &str, id: &str, snap: Option<crate::runners::SessionSnapshot>) -> Option<Value> {
-    let p = crate::proposals::read_proposal(root, domain, id).ok().flatten()?;
-    let snap = match snap { Some(s) => s, None => crate::proposals::probe_session(root, &p)? };
-    let row = crate::proposals::harvest_probed(root, &p, &snap, false)?;
-    after_harvest(root, std::slice::from_ref(&row));
-    Some(row)
-}
-
-/// Post-harvest hooks for harvest rows (`proposals::harvest_probed`): a plan that is ready gets its git check.
-pub(crate) fn after_harvest(root: &Path, rows: &[Value]) {
-    for row in rows.iter().filter(|r| r["design_ready"] == true) {
-        crate::verify::design::on_design_ready(root, &s(&row["domain"]), &s(&row["proposal_id"]));
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct Options {
-    pub mode: String, pub session: Option<String>, pub dry_run: bool, pub seed: bool, pub force: bool, pub skip_sync: bool,
-    /// `tick`: the supervisor watches every `wechat_watch_files` path and the queue directory / one of them changed.
-    pub wechat_watched: bool, pub wechat_changed: bool,
-}
 
 /// How long `prescreen` and `catchup` wait for `router.lock`: a tick may hold it during several AI runs.
 pub const LOCK_WAIT_SECS: f64 = 300.0;
 
-pub fn run(root: &Path, options: &Options) -> Result<Value> {
-    let cfg = util::read_json_opt(&root.join("config/events.json"))?.unwrap_or_default();
-    match options.mode.as_str() {
-        "health" => return health::update(root, &cfg, None, None, None, false),
-        "feishu-stream" => return stream::run(root),
-        "wecom-stream" => return wecom_stream::run(root),
-        "tick" => return tick::run(root, &cfg, options),
-        "feishu-bot" => return crate::bot::run_daemon(root, options.dry_run),
-        "housekeeping" => return housekeeping::run(root, &cfg, options),
-        "memory-dream" => return dream::run(root, &cfg, options),
-        "runner-worker" => {
-            let sid = options.session.as_deref().unwrap_or("").trim();
-            return crate::runners::run_worker(root, sid);
-        }
-        "reminders" => {
-            let mut res = reminders::check(root, Local::now().fixed_offset(), options.dry_run)?;
-            if let Some(h) = harvest_and_enqueue(root, options.dry_run) { res["sessions_harvested"] = h["harvested"].clone(); }
-            // Source-message attachments: copy / download for open todos, then cache + retention cleanup.
-            res["attachments"] = crate::attachments::tick(root, options.dry_run);
-            health::update(root, &cfg, None, None, None, false)?;
-            if !options.dry_run && let Err(e) = crate::merge_watch::scan(root, false) {
-                log_error(root, &format!("Merge watch failed: {}", redact(&e, 160)));
-            }
-            return Ok(res);
-        }
-        _ => {}
-    }
-    if !matches!(options.mode.as_str(), "catchup" | "prescreen") { return Err("unknown router mode".into()); }
-    let lock = util::Lock::wait(&root.join("state/locks/router.lock"), LOCK_WAIT_SECS)?;
-    let mut guard = guards::Guard::new(root, &cfg, options);
-    let result = if lock.is_none() {
-        Ok(json!({"ok": true, "busy": true}))
-    } else {
-        if options.mode == "prescreen" {
-            let _ = harvest_and_enqueue(root, options.dry_run);
-        }
-        if options.mode == "catchup" { guard.catchup() } else { guard.prescreen() }
-    };
-    if options.mode == "prescreen" {
-        if let Err(e) = reminders::check(root, Local::now().fixed_offset(), options.dry_run) { log_error(root, &format!("Due reminders failed: {}", redact(&e, 160))); }
-    }
-    if let Err(e) = health::update(root, &cfg, None, None, guard.sync_summary().as_ref(), !options.dry_run) {
-        log_error(root, &format!("Health update failed: {}", redact(&e, 160)));
-    }
-    result
+/// Every configured stream as the console lists it (`enabled` = its connection and the stream are both on).
+pub fn feishu_stream_rows(root: &Path, reg: &Domains) -> Vec<Value> {
+    let Ok((_, cols)) = sources::load(root, reg) else { return vec![] };
+    cols.iter().filter(|c| c.kind == "feishu").flat_map(|c| sources::feishu_streams(&c.config).iter().map(|st| json!({
+        "enabled": c.enabled() && st["enabled"] == true, "domain": c.domain, "profile": s(&c.config["profile"]).trim(),
+        "event_key": s(&st["event_key"]), "as": st["as"].as_str().unwrap_or("auto"), "note": s(&st["note"]),
+    }))).collect()
 }
 
 #[cfg(test)]

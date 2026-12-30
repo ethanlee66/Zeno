@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use crate::{
-    events, next_input, proposals,
+    next_input, proposals,
     runners::managed_cli,
     sessions::{self, queue as session_queue},
     testkit::{root_with_domains, set_external_runner, write_exec_script, write_repos},
@@ -58,7 +58,7 @@ impl Env {
         let sid = &p.receipt.as_ref().unwrap().session_id;
         let snap = json!({"state": state, "updated_at": util::iso_now(), "messages": [{"role": "user", "text": "go"}, {"role": "assistant", "text": text}]});
         fs::write(self.root.join("status").join(sid), snap.to_string()).unwrap();
-        events::harvest_one_with_hooks(&self.root, &p.domain, &p.id, None).expect("harvested");
+        proposals::harvest_one_with_hooks(&self.root, &p.domain, &p.id, None).expect("harvested");
         pump(&self.root);
     }
 }
