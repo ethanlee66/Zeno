@@ -571,7 +571,7 @@ export const openChangedRepo = (scope: SessionScope, repo: string, app: string) 
   post<OkErr>("/api/sessions/changes/open", { ...scopeFields(scope), repo, app }, "codeChanges");
 
 export const fetchTodoAttachments = (domain: DomainId, todoId: string, refresh = false) =>
-  get<OkErr & { domain: DomainId; todo_id: string; inputs: TaskInputRef[]; source_attachments: AttachmentNote[] }>(
+  get<OkErr & { domain: DomainId; todo_id: string; inputs: TaskInputRef[]; source_attachments: AttachmentNote[]; refresh_error?: string }>(
     "/api/todos/attachments",
     { domain, todo_id: todoId, refresh: refresh ? 1 : undefined },
   );

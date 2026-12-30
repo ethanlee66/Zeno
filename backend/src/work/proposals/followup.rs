@@ -101,6 +101,7 @@ pub fn todo_attachments_api(root: &Path, raw_domain: &str, raw_todo_id: &str, re
         }
     }
 
+    let refresh_err = std::cell::RefCell::new(None::<String>);
     let (auto, notes) = task_session::collect_todo_attachments(
         root,
         &domain,
@@ -109,7 +110,14 @@ pub fn todo_attachments_api(root: &Path, raw_domain: &str, raw_todo_id: &str, re
         &inputs,
         |sid| {
             if refresh {
-                crate::channels::attachments::reference(root, sid, &domain)
+                match crate::channels::attachments::reference_force(root, sid, &domain) {
+                    Ok(v) => Ok(v),
+                    Err(e) => {
+                        let mut slot = refresh_err.borrow_mut();
+                        if slot.is_none() { *slot = Some(redact(&e, 200)); }
+                        crate::channels::attachments::inspect_local(root, sid, &domain)
+                    }
+                }
             } else {
                 crate::channels::attachments::inspect_local(root, sid, &domain)
             }
@@ -117,13 +125,17 @@ pub fn todo_attachments_api(root: &Path, raw_domain: &str, raw_todo_id: &str, re
     );
     inputs.extend(auto);
 
-    Ok((200, json!({
+    let mut payload = json!({
         "ok": true,
         "domain": domain,
         "todo_id": todo_id,
         "inputs": inputs,
         "source_attachments": notes,
-    })))
+    });
+    if let Some(err) = refresh_err.into_inner() {
+        payload["refresh_error"] = json!(err);
+    }
+    Ok((200, payload))
 }
 
 /// `POST /api/todos/attachments/remove` `{domain, todo_id | proposal_id, attachment_id}`: deletes an upload no message used yet.
@@ -476,6 +488,57 @@ pub fn attach_proposal_worktree(
     doc.updated_at = iso_now();
     save_proposal(root, &doc)?;
     Ok(())
+}
+
+/// Result of staging extra inputs onto a task-session proposal's `inputs/` directory.
+pub struct AttachedInputs {
+    pub inputs_dir: PathBuf,
+    pub in_cwd: bool,
+    pub matched: Vec<(InputRef, String)>,
+}
+
+/// Copies `extra` inputs into a task-session proposal's `inputs/` directory (preserving existing files and
+/// updating `payload.inputs` / `receipt.inputs_dir`).
+pub fn attach_proposal_inputs(
+    root: &Path,
+    domain: &str,
+    proposal_id: &str,
+    extra: &[InputRef],
+) -> Result<Option<AttachedInputs>> {
+    if !valid_proposal_id(proposal_id) {
+        return Err("proposal_id 格式无效".into());
+    }
+    let _lock = proposal_lock(root, domain, proposal_id)?;
+    let Some(mut doc) = read_proposal(root, domain, proposal_id)? else {
+        return Ok(None);
+    };
+    if doc.kind != KIND_TASK_SESSION {
+        return Ok(None);
+    }
+    let (inputs_dir, in_cwd) = proposal_inputs_dir(root, domain, proposal_id, &doc);
+    let (combined, added_paths) = task_session::append_inputs_to_dir(
+        root,
+        domain,
+        &inputs_dir,
+        &doc.payload.inputs,
+        extra,
+        !in_cwd,
+    )?;
+    if !added_paths.is_empty() {
+        doc.payload.inputs = combined;
+        doc.content_hash = compute_content_hash(domain, &doc.payload);
+        doc.updated_at = iso_now();
+        if !in_cwd {
+            let dir_str = inputs_dir.to_string_lossy().into_owned();
+            if let Some(r) = doc.receipt.as_mut() {
+                r.inputs_dir = Some(dir_str.clone());
+                let _ = runners::managed_cli::update_session_inputs_dir(root, &r.session_id, &dir_str);
+            }
+        }
+        save_proposal(root, &doc)?;
+    }
+    let matched = task_session::find_inputs(root, domain, &doc.payload.inputs, extra);
+    Ok(Some(AttachedInputs { inputs_dir, in_cwd, matched }))
 }
 
 /// Test convenience wrapper around `crate::work::sessions::send_api`.

@@ -1,4 +1,5 @@
 //! MCP JSON-RPC over stdio and HTTP, sharing domain-safe native services.
+mod attachments;
 pub mod schema;
 pub mod tools;
 use crate::{

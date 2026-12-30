@@ -86,6 +86,12 @@ pub fn find_item_xml(folder: &str, since: &str, max: usize) -> String {
         fields(&["item:DateTimeReceived", "item:Size"]), esc(since), folder_ref(folder))
 }
 
+/// Newest-first item ids / receive times / sizes within `[since, until]` (`YYYY-MM-DDTHH:MM:SSZ`), for exact legacy record lookup.
+pub fn find_item_window_xml(folder: &str, since: &str, until: &str, max: usize) -> String {
+    format!(r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{}</t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="{max}" Offset="0" BasePoint="Beginning"/><m:Restriction><t:And><t:IsGreaterThanOrEqualTo><t:FieldURI FieldURI="item:DateTimeReceived"/><t:FieldURIOrConstant><t:Constant Value="{}"/></t:FieldURIOrConstant></t:IsGreaterThanOrEqualTo><t:IsLessThanOrEqualTo><t:FieldURI FieldURI="item:DateTimeReceived"/><t:FieldURIOrConstant><t:Constant Value="{}"/></t:FieldURIOrConstant></t:IsLessThanOrEqualTo></t:And></m:Restriction><m:SortOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived"/></t:FieldOrder></m:SortOrder><m:ParentFolderIds>{}</m:ParentFolderIds></m:FindItem>"#,
+        fields(&["item:DateTimeReceived", "item:Size"]), esc(since), esc(until), folder_ref(folder))
+}
+
 pub fn get_item_mime_xml(ids: &[&str]) -> String {
     format!(r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:IncludeMimeContent>true</t:IncludeMimeContent></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>"#, item_ids(ids))
 }
@@ -109,7 +115,7 @@ pub fn parse_get_attachment(body: &str) -> Result<Vec<u8>> {
     let att = child(msg, "Attachments").and_then(|a| a.children().find(Node::is_element)).ok_or("EWS GetAttachment returned no attachment")?;
     let b64 = child(att, "Content").or_else(|| att.descendants().find(|n| n.is_element() && n.tag_name().name() == "MimeContent"))
         .and_then(|n| n.text()).ok_or("EWS attachment has no content")?;
-    B64.decode(b64.split_whitespace().collect::<String>()).map_err(|_| "EWS attachment content is not base64".into())
+    super::imap::decode_section(b64.as_bytes(), "base64").ok_or_else(|| "EWS attachment content is not base64".into())
 }
 
 /// Meeting requests whose MIME carries no `text/calendar`: start / end / location / organizer as properties.
@@ -428,6 +434,7 @@ impl EwsProvider {
                 out.push(RawMessage {
                     uid: out.len() as u32 + 1, key: item_key(&r.id), size: r.size, partial: oversized, extra, attachments,
                     internal_date: r.received.or(it.received).map(|d| d.format("%d-%b-%Y %H:%M:%S +0000").to_string()), raw,
+                    item_id: Some(r.id.clone()),
                 });
             }
         }
@@ -454,20 +461,18 @@ impl EwsProvider {
 }
 
 impl EwsProvider {
-    /// Attachments of one oversized item, one `GetAttachment` each: ≤ 10, ≤ 20 MB (by the listed size and the
-    /// decoded content); failures are listed by name. Throttling stops attachment reads for the rest of the run.
+    /// Attachments of one oversized item, one `GetAttachment` each: ≤ 10 per message, without an arbitrary
+    /// per-file byte cap; failures are listed by name. Throttling stops attachment reads for the rest of the run.
     fn fetch_attachments(&mut self, it: &Item) -> Vec<crate::data::attachment_store::Part> {
-        use crate::data::attachment_store::{MAX_FILE_BYTES, MAX_PER_MESSAGE, Part, REASON_NOT_FOUND, REASON_OVER_LIMIT, REASON_TOO_LARGE};
+        use crate::data::attachment_store::{MAX_PER_MESSAGE, Part, REASON_NOT_FOUND, REASON_OVER_LIMIT};
         let mut out = vec![];
         for (i, (name, size)) in it.attachments.iter().take(super::normalize::MAX_ATTACHMENTS).enumerate() {
             let name = if name.is_empty() { "未命名附件" } else { name.as_str() };
             let id = it.attachment_ids.get(i).map(String::as_str).unwrap_or("");
             if i >= MAX_PER_MESSAGE { out.push(Part::missing(name, *size, REASON_OVER_LIMIT)); continue; }
-            if *size > MAX_FILE_BYTES { out.push(Part::missing(name, *size, REASON_TOO_LARGE)); continue; }
             if id.is_empty() || self.throttled.is_some() { out.push(Part::missing(name, *size, REASON_NOT_FOUND)); continue; }
             match self.call(&get_attachment_xml(id)).and_then(|b| parse_get_attachment(&b)) {
-                Ok(bytes) if bytes.len() as u64 <= MAX_FILE_BYTES => out.push(Part::fetched(name, bytes)),
-                Ok(bytes) => out.push(Part::missing(name, bytes.len() as u64, REASON_TOO_LARGE)),
+                Ok(bytes) => out.push(Part::fetched(name, bytes)),
                 Err(e) => {
                     if is_throttled(&e) { self.throttled = Some(e); }
                     out.push(Part::missing(name, *size, REASON_NOT_FOUND));
@@ -564,6 +569,68 @@ impl MailProvider for EwsProvider {
     fn close(&mut self) { self.client.close(); }
 
     fn set_attachment_fetch(&mut self, on: bool) { self.attachments = on; }
+
+    fn fetch_message_attachments(&mut self, rec: &Value) -> Result<Vec<crate::data::attachment_store::Part>> {
+        let sid = s(&rec["id"]).trim().to_string();
+        let account = s(&rec["account"]).trim().to_string();
+        let folder_name = s(&rec["folder"]).trim().to_string();
+        if sid.is_empty() {
+            return Err("邮件记录缺少 id，无法定位服务器邮件".into());
+        }
+        let pref = &rec["provider_ref"];
+        let mut item_id = s(&pref["item_id"]).trim().to_string();
+        if item_id.is_empty() {
+            if folder_name.is_empty() {
+                return Err("邮件记录缺少 folder，无法定位服务器邮件".into());
+            }
+            let mut folder_raw = s(&pref["folder_raw"]).trim().to_string();
+            if folder_raw.is_empty() {
+                if folder_name.eq_ignore_ascii_case("Inbox") || folder_name == self.inbox.name {
+                    folder_raw = INBOX.into();
+                } else if folder_name.eq_ignore_ascii_case("Sent Items")
+                    || self.sent.as_ref().is_some_and(|sf| sf.name == folder_name)
+                {
+                    folder_raw = SENT.into();
+                } else {
+                    let prev = self.configured_folders;
+                    self.configured_folders = true;
+                    let all = self.folders()?;
+                    self.configured_folders = prev;
+                    if let Some(found) = all.iter().find(|f| f.name == folder_name || f.raw == folder_name) {
+                        folder_raw = found.raw.clone();
+                    }
+                }
+            }
+            if folder_raw.is_empty() {
+                return Err(format!("Exchange 上未找到文件夹 `{folder_name}`"));
+            }
+            let parsed_dt = utc(&s(&rec["date"]));
+            let queries: Vec<String> = match parsed_dt {
+                Some(dt) => vec![
+                    find_item_window_xml(&folder_raw, &utc_str(dt - chrono::Duration::days(2)), &utc_str(dt + chrono::Duration::days(2)), 200),
+                    find_item_window_xml(&folder_raw, &utc_str(dt - chrono::Duration::days(14)), &utc_str(dt + chrono::Duration::days(14)), 500),
+                ],
+                None => vec![find_item_xml(&folder_raw, &utc_str(Utc::now() - chrono::Duration::days(31)), 500)],
+            };
+            for xml in queries {
+                let (refs, _) = parse_find_item(&self.call(&xml)?)?;
+                if let Some(found) = refs.into_iter().find(|r| {
+                    super::normalize::record_id(&account, &folder_name, &item_key(&r.id)) == sid
+                }) {
+                    item_id = found.id;
+                    break;
+                }
+            }
+        }
+        if item_id.is_empty() {
+            return Err("Exchange 服务器上未找到该邮件（可能已被移动或删除）".into());
+        }
+        let got = parse_get_item(&self.call(&get_item_props_xml(&[&item_id]))?)?
+            .into_iter()
+            .next()
+            .ok_or("EWS GetItem returned no item")??;
+        Ok(self.fetch_attachments(&got))
+    }
 }
 
 #[cfg(test)]
@@ -891,6 +958,7 @@ mod tests {
                 match ids.as_slice() {
                     [id] if id == "att-1" => (200, resp_doc(&ok_msg("GetAttachment", &format!(r#"<m:Attachments><t:FileAttachment><t:AttachmentId Id="att-1"/><t:Name>deck.pdf</t:Name><t:Content>{}</t:Content></t:FileAttachment></m:Attachments>"#, B64.encode("%PDF-1.4\n"))))),
                     [id] if id == "att-2" => (200, resp_doc(&ok_msg("GetAttachment", &format!(r#"<m:Attachments><t:ItemAttachment><t:AttachmentId Id="att-2"/><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent></t:Message></t:ItemAttachment></m:Attachments>"#, B64.encode("Subject: fwd\r\n\r\nx"))))),
+                    [id] if id == "att-3" => (200, resp_doc(&ok_msg("GetAttachment", &format!(r#"<m:Attachments><t:FileAttachment><t:AttachmentId Id="att-3"/><t:Name>video.mp4</t:Name><t:Content>{}</t:Content></t:FileAttachment></m:Attachments>"#, B64.encode("big-video-bytes"))))),
                     other => panic!("unexpected attachment request {other:?}"),
                 }
             }
@@ -906,7 +974,7 @@ mod tests {
         let b = p.fetch_new(&inbox, &Value::Null, day, 10).unwrap();
         use crate::data::attachment_store::Part;
         assert_eq!(b.messages[0].attachments, vec![
-            Part::fetched("deck.pdf", b"%PDF-1.4\n".to_vec()), Part::fetched("Fwd", b"Subject: fwd\r\n\r\nx".to_vec()), Part::missing("video.mp4", 30_000_000, "too_large"),
+            Part::fetched("deck.pdf", b"%PDF-1.4\n".to_vec()), Part::fetched("Fwd", b"Subject: fwd\r\n\r\nx".to_vec()), Part::fetched("video.mp4", b"big-video-bytes".to_vec()),
         ]);
         assert!(log.lock().unwrap().iter().filter(|(_, e)| !e.starts_with('t')).all(|(_, e)| READ_OPERATIONS.contains(&e.as_str())));
     }
@@ -1003,5 +1071,39 @@ mod tests {
         let mut ids = vec![item_key("N1"), item_key("N2")];
         ids.sort();
         assert_eq!(b.cursor, json!({"last_received": utc_str(t1), "ids_at_last": ids}));
+    }
+
+    #[test]
+    fn on_demand_attachment_refetch_supports_provider_ref_and_legacy_records() {
+        let t0 = utc("2026-12-10T03:00:00Z").unwrap();
+        let id = normalize::record_id("ex", "Inbox", &item_key("AAMkLegacy="));
+        let script: Script = Arc::new(move |op: &str, body: &str| match op {
+            "GetFolder" => (200, get_folder_resp()),
+            "FindItem" => {
+                assert!(body.contains("IsLessThanOrEqualTo"), "uses bounded window: {body}");
+                (200, find_item_resp(&[("Message", "AAMkOther=", t0, 100), ("Message", "AAMkLegacy=", t0, 26_000_000)], 2))
+            }
+            "GetItem" => {
+                assert_eq!(request_ids(body), ["AAMkLegacy="]);
+                (200, resp_doc(&ok_msg("GetItem", &format!(r#"<m:Items><t:Message><t:ItemId Id="AAMkLegacy="/><t:Subject>V1.3</t:Subject><t:DateTimeReceived>{}</t:DateTimeReceived><t:HasAttachments>true</t:HasAttachments><t:Attachments><t:FileAttachment><t:AttachmentId Id="att-zip"/><t:Name>V1.3.zip</t:Name><t:Size>25165824</t:Size></t:FileAttachment></t:Attachments><t:Body BodyType="Text">see</t:Body></t:Message></m:Items>"#, utc_str(t0)))))
+            }
+            "GetAttachment" => (200, resp_doc(&ok_msg("GetAttachment", &format!(r#"<m:Attachments><t:FileAttachment><t:AttachmentId Id="att-zip"/><t:Name>V1.3.zip</t:Name><t:Content>{}</t:Content></t:FileAttachment></m:Attachments>"#, B64.encode(b"PK\x03\x04zip"))))),
+            other => panic!("unexpected EWS operation {other}"),
+        });
+        let (port, log) = spawn(script, 0, false);
+        let mut p = EwsProvider::open(client(port, PASSWORD), &json!({})).unwrap();
+        // 1. Legacy record without `provider_ref`: finds exact ItemId via hash match.
+        let legacy = json!({"id": id, "account": "ex", "folder": "Inbox", "date": "2026-12-10T11:00:00+08:00"});
+        let parts = p.fetch_message_attachments(&legacy).unwrap();
+        assert_eq!(parts, vec![crate::data::attachment_store::Part::fetched("V1.3.zip", b"PK\x03\x04zip".to_vec())]);
+        assert!(log.lock().unwrap().iter().any(|(_, e)| e == "FindItem"));
+
+        // 2. Fast path with `provider_ref`: skips FindItem completely.
+        let before = log.lock().unwrap().iter().filter(|(_, e)| e == "FindItem").count();
+        let fast = json!({"id": id, "account": "ex", "folder": "Inbox", "date": "2026-12-10T11:00:00+08:00", "provider_ref": {"folder_raw": "inbox", "item_id": "AAMkLegacy="}});
+        let parts2 = p.fetch_message_attachments(&fast).unwrap();
+        assert_eq!(parts2.len(), 1);
+        assert_eq!(log.lock().unwrap().iter().filter(|(_, e)| e == "FindItem").count(), before);
+        assert!(log.lock().unwrap().iter().filter(|(_, e)| !e.starts_with('t')).all(|(_, e)| READ_OPERATIONS.contains(&e.as_str())));
     }
 }

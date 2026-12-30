@@ -235,6 +235,8 @@ function HandoffButton({ m, ctx }: { m: AskMessage; ctx: MessageCtx }) {
 
 export interface MessageItemProps {
   m: AskMessage; replyText: string | undefined; canRetry: boolean;
+  /** The message's questions are shown in `QuestionPanel` above the message box, so not repeated inside the reply. */
+  asking?: boolean;
   isCompact: boolean; chatPermissionMode: ChatPermissionMode; ctx: MessageCtx;
   selecting: boolean; selected: boolean; staggerOrder: number;
   editDisabled: boolean;
@@ -251,7 +253,7 @@ export const MessageItem = memo(function MessageItem({ selecting, selected, stag
   );
 });
 
-function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ctx, editDisabled, editing }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
+function MessageBody({ m, replyText, asking = false, canRetry, isCompact, chatPermissionMode, ctx, editDisabled, editing }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
   const tt = useT(), tc = tt.common, ta = tt.ask, t = ta.message;
   const isAsst = m.role === "assistant", running = m.status === "running";
   const parsed = useMemo(() => (isAsst ? extractChoice(m.content, running) : null), [isAsst, m.content, running]);
@@ -351,7 +353,7 @@ function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ct
             {running && <span aria-hidden="true" className="bui-caret" />}
           </div>
         )}
-        {choices.map((c, i) => <ChoiceCard key={i} choice={c} state={choiceStateOf(choices, i, replyText)} compact={isCompact} fold />)}
+        {!asking && choices.map((c, i) => <ChoiceCard key={i} choice={c} state={choiceStateOf(choices, i, replyText)} compact={isCompact} fold />)}
         {configuredSources.length > 0 && (
           <div className="space-y-2 pt-1">
             {configuredSources.map((target) => (

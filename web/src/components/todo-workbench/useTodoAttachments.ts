@@ -126,12 +126,18 @@ export function useTodoAttachments({
         return [...merged, ...uploading];
       });
       setAutoLoaded(true);
-    } catch {
+      if (refresh && res.refresh_error) {
+        onToast?.(res.refresh_error, { tone: "error" });
+      }
+    } catch (err) {
+      if (refresh && activeKeyRef.current === scopeKey) {
+        onToast?.(errMsg(err, tw.refetchAttachmentsFailed), { tone: "error" });
+      }
       // Non-blocking: composer stays usable even if attachment discovery fails.
     } finally {
       if (refresh && activeKeyRef.current === scopeKey) setRechecking(false);
     }
-  }, [domain, todoId, draftKey, hasBoundSession]);
+  }, [domain, todoId, draftKey, hasBoundSession, onToast, tw.refetchAttachmentsFailed]);
 
   useEffect(() => {
     if (!proposalsLoaded) return;

@@ -193,6 +193,38 @@ pub fn chat_neighbours(root: &Path, id: &str, window_secs: i64) -> Option<ChatNe
     Some(ChatNeighbours { domain, at, source_row: src, rows })
 }
 
+/// Other mail records in the same thread (`thread_key` + same mailbox snapshot & exact `account`) and domain as `id`,
+/// newest first. `None` when `id` is not a known mail record. Other domains and other mailboxes are never read.
+pub fn mail_thread_siblings(root: &Path, id: &str) -> Option<(String, Vec<Value>)> {
+    let id = id.trim();
+    if Source::of(id) != Some(Source::Mail) { return None; }
+    let reg = registry(root)?;
+    let (domain, src, account_rows) = reg.domains.iter().find_map(|d| {
+        let rd = fs::read_dir(root.join(&d.inbox).join("mail")).ok()?;
+        rd.flatten().find_map(|e| {
+            let msgs = util::read_json(&e.path().join("latest.json"))["messages"].as_array().cloned()?;
+            let found = msgs.iter().find(|r| r["id"] == id).cloned()?;
+            Some((d.id.clone(), found, msgs))
+        })
+    })?;
+    let key = util::s(&src["thread_key"]).trim().to_string();
+    if key.is_empty() { return Some((domain, vec![])); }
+    let account = util::s(&src["account"]).trim().to_string();
+    let mut seen: HashSet<String> = HashSet::from([id.to_string()]);
+    let mut rows: Vec<Value> = account_rows
+        .into_iter()
+        .filter(|r| {
+            let rid = util::s(&r["id"]).trim().to_string();
+            !rid.is_empty()
+                && util::s(&r["thread_key"]).trim() == key
+                && util::s(&r["account"]).trim() == account
+                && seen.insert(rid)
+        })
+        .collect();
+    rows.sort_by(|a, b| util::s(&b["date"]).cmp(&util::s(&a["date"])).then_with(|| util::s(&a["id"]).cmp(&util::s(&b["id"]))));
+    Some((domain, rows))
+}
+
 /// `task:<domain>:<proposal_id>`: a task-session card stored under exactly that canonical domain (aliases and
 /// cross-domain ids never resolve). Text = the owner's console feedback (reject reason, dismiss / send-back notes;
 /// owner direction) or else the latest QA findings (failed gates, hard fails, legacy reviewer issues; inbound).

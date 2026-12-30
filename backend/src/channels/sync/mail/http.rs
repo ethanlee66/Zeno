@@ -10,8 +10,8 @@ use crate::base::{tls::Io, util::Result};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use std::io::{Read, Write};
 
-/// Largest response body accepted (GetItem batches are capped well below this).
-const MAX_BODY: usize = 100 * 1024 * 1024;
+/// Defensible transport-memory ceiling for a single EWS HTTP response (~192 MiB decoded base64 attachment).
+const MAX_BODY: usize = 256 * 1024 * 1024;
 const MAX_HEADER: usize = 64 * 1024;
 
 pub enum Auth {

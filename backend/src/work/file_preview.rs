@@ -111,7 +111,7 @@ fn resolve_target_meta(root: &Path, params: &[(String, String)]) -> std::result:
             let (meta, path) = attachments::lookup(root, domain, source_id, attachment_id)
                 .ok_or((404u16, "attachment not found"))?;
             let md = fs::symlink_metadata(&path).map_err(|_| (404u16, "attachment not found"))?;
-            if !md.is_file() || md.len() != meta.size || meta.size > attachments::MAX_FILE_BYTES {
+            if !md.is_file() || md.len() != meta.size {
                 return Err((404, "attachment not found"));
             }
             let name = if meta.original_name.trim().is_empty() {
@@ -125,7 +125,7 @@ fn resolve_target_meta(root: &Path, params: &[(String, String)]) -> std::result:
                 ext,
                 size: meta.size,
                 expected_sha256: Some(meta.sha256),
-                max_bytes: attachments::MAX_FILE_BYTES,
+                max_bytes: meta.size.max(attachments::MAX_FILE_BYTES),
                 path,
                 cached_text: None,
             })
@@ -192,7 +192,7 @@ fn read_magic_head(path: &Path) -> std::result::Result<Vec<u8>, (u16, &'static s
 }
 
 fn load_target_from_meta(meta: ResolvedTarget) -> std::result::Result<LoadedFile, (u16, &'static str)> {
-    let bytes = crate::data::attachment_store::read_regular(&meta.path, meta.max_bytes)
+    let bytes = crate::data::attachment_store::read_regular(&meta.path, Some(meta.max_bytes))
         .map_err(|_| (404u16, "file not found"))?;
     if bytes.len() as u64 != meta.size {
         return Err((404, "attachment content mismatch"));
@@ -434,6 +434,28 @@ pub fn preview_api(root: &Path, params: &[(String, String)]) -> util::Result<Htt
                 "size": size,
                 "viewer": "unsupported",
                 "reason": "legacy_office",
+            }),
+        ));
+    }
+
+    // 3b. Non-OOXML archives & media binaries: O(1) short-circuit so large zips/videos never load into RAM just to show unsupported.
+    if Ooxml::from_ext(&ext).is_none()
+        && (head.starts_with(ZIP_MAGIC)
+            || matches!(
+                ext.as_str(),
+                "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "dmg" | "pkg" | "iso"
+                    | "mp4" | "mov" | "avi" | "mkv" | "mp3" | "wav" | "exe" | "dylib" | "so"
+            ))
+    {
+        return Ok((
+            200,
+            json!({
+                "ok": true,
+                "name": meta.name,
+                "ext": ext,
+                "size": size,
+                "viewer": "unsupported",
+                "reason": "binary",
             }),
         ));
     }

@@ -16,12 +16,13 @@ use crate::{base::util::{self, Lock, Result, s}, data::{evidence, records::task:
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
 pub const DIR: &str = "state/attachments";
 pub(crate) const CACHE: &str = "_cache";
+pub(crate) const TMP: &str = "_tmp";
 pub(crate) const MANIFEST: &str = "manifest.json";
 const META_SUFFIX: &str = ".meta.json";
 pub(crate) const LOCK: &str = "attachments.lock";
@@ -177,17 +178,24 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Reads a regular file of at most `max` bytes without following symlinks (the opened inode must be the checked one).
-pub(crate) fn read_regular(path: &Path, max: u64) -> std::result::Result<Vec<u8>, &'static str> {
+/// Reads a regular file (optionally capped at `max` bytes) without following symlinks (the opened inode must be the checked one).
+pub(crate) fn read_regular(path: &Path, max: Option<u64>) -> std::result::Result<Vec<u8>, &'static str> {
     let md = fs::symlink_metadata(path).map_err(|_| REASON_NOT_FOUND)?;
     if !md.is_file() { return Err(REASON_NOT_FOUND); }
-    if md.len() > max { return Err(REASON_TOO_LARGE); }
+    if let Some(limit) = max && md.len() > limit { return Err(REASON_TOO_LARGE); }
     let mut f = crate::base::platform::open_regular_nofollow(path).map_err(|_| REASON_NOT_FOUND)?;
     let fmd = f.metadata().map_err(|_| REASON_NOT_FOUND)?;
     if !crate::base::platform::file_identity_matches(&md, &fmd) { return Err(REASON_NOT_FOUND); }
     let mut out = vec![];
-    Read::by_ref(&mut f).take(max + 1).read_to_end(&mut out).map_err(|_| REASON_NOT_FOUND)?;
-    if out.len() as u64 > max { return Err(REASON_TOO_LARGE); }
+    match max {
+        Some(limit) => {
+            Read::by_ref(&mut f).take(limit.saturating_add(1)).read_to_end(&mut out).map_err(|_| REASON_NOT_FOUND)?;
+            if out.len() as u64 > limit { return Err(REASON_TOO_LARGE); }
+        }
+        None => {
+            f.read_to_end(&mut out).map_err(|_| REASON_NOT_FOUND)?;
+        }
+    }
     Ok(out)
 }
 
@@ -223,6 +231,110 @@ fn merge_unavailable(into: &mut Vec<Unavailable>, more: impl IntoIterator<Item =
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StoreLimits {
+    pub max_bytes: Option<u64>,
+    pub max_files: Option<usize>,
+}
+impl StoreLimits {
+    pub const SOURCE: Self = Self { max_bytes: None, max_files: Some(MAX_PER_MESSAGE) };
+    pub const UPLOAD: Self = Self { max_bytes: Some(MAX_FILE_BYTES), max_files: None };
+}
+
+/// A blob already hashed and written privately outside `attachments.lock`, ready for O(1) rename on publish.
+pub(crate) struct StagedBlob {
+    pub name: String,
+    pub sha256: String,
+    pub ext: String,
+    pub size: u64,
+    pub matched: Match,
+    pub staged_path: PathBuf,
+}
+
+/// Private temp directory under `state/attachments/_tmp` (same filesystem as cache/domain dirs for atomic rename).
+pub(crate) fn stage_dir(root: &Path) -> std::result::Result<tempfile::TempDir, &'static str> {
+    let tmp_base = base(root).join(TMP);
+    ensure_private_dir(&tmp_base).map_err(|_| REASON_NOT_FOUND)?;
+    tempfile::Builder::new().prefix("dl-").tempdir_in(&tmp_base).map_err(|_| REASON_NOT_FOUND)
+}
+
+/// Streams a regular file (never through a symlink) into `stage_dir` in 64 KB chunks while computing SHA-256 once,
+/// verifying it matches `expected_sha` (called outside `attachments.lock`).
+pub(crate) fn stage_verified_copy(
+    src: &Path,
+    stage_dir: &Path,
+    meta: &Meta,
+    idx: usize,
+) -> std::result::Result<StagedBlob, &'static str> {
+    use sha2::{Digest, Sha256};
+    let md = fs::symlink_metadata(src).map_err(|_| REASON_NOT_FOUND)?;
+    if !md.is_file() || md.len() != meta.size { return Err(REASON_NOT_FOUND); }
+    let mut f = crate::base::platform::open_regular_nofollow(src).map_err(|_| REASON_NOT_FOUND)?;
+    let fmd = f.metadata().map_err(|_| REASON_NOT_FOUND)?;
+    if !crate::base::platform::file_identity_matches(&md, &fmd) { return Err(REASON_NOT_FOUND); }
+    let name = clean_name(&meta.original_name);
+    let ext = ext_of(&name);
+    let staged_path = stage_dir.join(format!("blob-{idx}.{ext}"));
+    let mut out = crate::base::platform::create_new_private(&staged_path).map_err(|_| REASON_NOT_FOUND)?;
+    let (mut hasher, mut buf, mut total) = (Sha256::new(), vec![0u8; 64 * 1024], 0u64);
+    loop {
+        let n = f.read(&mut buf).map_err(|_| REASON_NOT_FOUND)?;
+        if n == 0 { break; }
+        total += n as u64;
+        hasher.update(&buf[..n]);
+        out.write_all(&buf[..n]).map_err(|_| REASON_NOT_FOUND)?;
+    }
+    out.flush().map_err(|_| REASON_NOT_FOUND)?;
+    let sha256 = format!("{:x}", hasher.finalize());
+    if total != meta.size || sha256 != meta.sha256 {
+        let _ = fs::remove_file(&staged_path);
+        return Err(REASON_NOT_FOUND);
+    }
+    Ok(StagedBlob { name, sha256, ext, size: total, matched: meta.matched.clone(), staged_path })
+}
+
+/// Hashes and writes `bytes` privately into `stage_dir` (called outside `attachments.lock`).
+pub(crate) fn stage_bytes(stage_dir: &Path, name: &str, bytes: &[u8], matched: Match, idx: usize) -> std::result::Result<StagedBlob, &'static str> {
+    let name = clean_name(name);
+    let ext = ext_of(&name);
+    let sha256 = util::sha256(bytes, 64);
+    let staged_path = stage_dir.join(format!("blob-{idx}.{ext}"));
+    util::write_private(&staged_path, bytes).map_err(|_| REASON_NOT_FOUND)?;
+    Ok(StagedBlob { name, sha256, ext, size: bytes.len() as u64, matched, staged_path })
+}
+
+/// Publishes a pre-staged blob into `dir` under `attachments.lock`: O(1) rename + sidecar write, no bulk I/O.
+pub(crate) fn publish_staged(
+    dir: &Path,
+    source_id: &str,
+    kind: &str,
+    staged: &StagedBlob,
+    limits: StoreLimits,
+) -> std::result::Result<Meta, &'static str> {
+    if let Some(limit) = limits.max_bytes && staged.size > limit { return Err(REASON_TOO_LARGE); }
+    ensure_private_dir(dir).map_err(|_| REASON_NOT_FOUND)?;
+    let existing = read_metas(dir);
+    let prev = existing.iter().find(|m| m.sha256 == staged.sha256);
+    if prev.is_none() && limits.max_files.is_some_and(|cap| existing.len() >= cap) { return Err(REASON_OVER_LIMIT); }
+    let meta = Meta {
+        source_id: source_id.trim().into(), source_kind: kind.into(),
+        ext: prev.map(|p| p.ext.clone()).unwrap_or_else(|| staged.ext.clone()),
+        original_name: staged.name.clone(), size: staged.size, sha256: staged.sha256.clone(),
+        collected_at: prev.map(|p| p.collected_at.clone()).unwrap_or_else(util::iso_now),
+        matched: staged.matched.clone(),
+    };
+    let blob = blob_path(dir, &meta);
+    if !fs::symlink_metadata(&blob).is_ok_and(|m| m.is_file() && m.len() == meta.size) {
+        if fs::rename(&staged.staged_path, &blob).is_err() {
+            fs::copy(&staged.staged_path, &blob).map_err(|_| REASON_NOT_FOUND)?;
+        }
+        crate::base::platform::set_private_file(&blob);
+    }
+    let side = serde_json::to_vec_pretty(&meta).map_err(|_| REASON_NOT_FOUND)?;
+    util::write_private(&dir.join(format!("{}{META_SUFFIX}", meta.sha256)), &side).map_err(|_| REASON_NOT_FOUND)?;
+    Ok(meta)
+}
+
 /// Content-addressed write of one file into `dir` (created private). Returns the reason code on refusal.
 pub(crate) fn store_in(
     dir: &Path,
@@ -231,14 +343,14 @@ pub(crate) fn store_in(
     name: &str,
     bytes: &[u8],
     matched: Match,
-    max_files: Option<usize>,
+    limits: StoreLimits,
 ) -> std::result::Result<Meta, &'static str> {
-    if bytes.len() as u64 > MAX_FILE_BYTES { return Err(REASON_TOO_LARGE); }
+    if let Some(limit) = limits.max_bytes && bytes.len() as u64 > limit { return Err(REASON_TOO_LARGE); }
     ensure_private_dir(dir).map_err(|_| REASON_NOT_FOUND)?;
     let sha = util::sha256(bytes, 64);
     let existing = read_metas(dir);
     let prev = existing.iter().find(|m| m.sha256 == sha);
-    if prev.is_none() && max_files.is_some_and(|cap| existing.len() >= cap) { return Err(REASON_OVER_LIMIT); }
+    if prev.is_none() && limits.max_files.is_some_and(|cap| existing.len() >= cap) { return Err(REASON_OVER_LIMIT); }
     let name = clean_name(name);
     let meta = Meta {
         source_id: source_id.trim().into(), source_kind: kind.into(), ext: prev.map(|p| p.ext.clone()).unwrap_or_else(|| ext_of(&name)),
@@ -278,7 +390,7 @@ pub fn store_bytes(root: &Path, domain: &str, source_id: &str, kind: &str, origi
         Err(reason.to_string())
     };
     if collection_blocked(root) { return refused(REASON_REDACTION); }
-    match store_in(&dir, source_id, kind, original_name, bytes, matched, Some(MAX_PER_MESSAGE)) {
+    match store_in(&dir, source_id, kind, original_name, bytes, matched, StoreLimits::SOURCE) {
         Ok(m) => { upsert_manifest(&dir, source_id, kind, domain, vec![])?; Ok(m) }
         Err(r) => refused(r),
     }
@@ -295,7 +407,7 @@ pub fn store_upload(root: &Path, domain: &str, owner: &str, original_name: &str,
     let sid = format!("upload:{id}");
     let dir = domain_source_dir(root, domain, &sid);
     let _lock = Lock::acquire(root, LOCK)?;
-    match store_in(&dir, &sid, KIND_UPLOAD, original_name, bytes, Match::exact(), None) {
+    match store_in(&dir, &sid, KIND_UPLOAD, original_name, bytes, Match::exact(), StoreLimits::UPLOAD) {
         Ok(m) => { upsert_manifest(&dir, &sid, KIND_UPLOAD, domain, vec![])?; Ok(m) }
         Err(REASON_TOO_LARGE) => Err("上传文件超过 20 MB 上限".into()),
         Err(r) => Err(format!("保存上传文件失败：{r}")),
@@ -317,9 +429,9 @@ pub fn remove_upload(root: &Path, domain: &str, owner: &str, attachment_id: &str
     Ok(true)
 }
 
-/// [`store_bytes`] from a file on disk: regular files only, never through a symlink, ≤ 20 MB.
+/// [`store_bytes`] from a file on disk: regular files only, never through a symlink, ≤ 20 MB (collector plugin cap).
 pub fn store_file(root: &Path, domain: &str, source_id: &str, kind: &str, original_name: &str, src: &Path, matched: Match) -> Result<Meta> {
-    match read_regular(src, MAX_FILE_BYTES) {
+    match read_regular(src, Some(MAX_FILE_BYTES)) {
         Ok(bytes) => store_bytes(root, domain, source_id, kind, original_name, &bytes, matched),
         Err(reason) => {
             let size = fs::symlink_metadata(src).map(|m| m.len()).unwrap_or(0);
@@ -401,20 +513,29 @@ pub fn lookup(root: &Path, domain: &str, source_id: &str, attachment_id: &str) -
 
 /// Saves the attachments of one synced mail record into the cache (`account_key` = the collector's source key).
 /// Returns the number of files stored. Re-syncing the same record is idempotent and keeps `triaged_at`.
+/// Bulk hashing and file writes happen in a private temp dir outside `attachments.lock`.
 pub fn cache_mail(root: &Path, account_key: &str, domain: &str, record_id: &str, parts: Vec<Part>) -> Result<usize> {
     if parts.is_empty() || !record_id.starts_with("mail:") { return Ok(0); }
     if collection_blocked(root) { return Ok(0); }
-    let dir = cache_dir(root, account_key, record_id);
-    let _lock = Lock::acquire(root, LOCK)?;
-    ensure_private_dir(&base(root))?;
-    let (mut stored, mut missing) = (0usize, vec![]);
-    for p in parts {
+    let tmp = stage_dir(root).map_err(|r| format!("无法创建附件暂存目录：{r}"))?;
+    let (mut staged, mut missing) = (vec![], vec![]);
+    for (i, p) in parts.into_iter().enumerate() {
         match p.bytes {
-            Some(b) => match store_in(&dir, record_id, KIND_MAIL, &p.name, &b, Match::exact(), Some(MAX_PER_MESSAGE)) {
-                Ok(_) => stored += 1,
+            Some(b) => match stage_bytes(tmp.path(), &p.name, &b, Match::exact(), i) {
+                Ok(sb) => staged.push(sb),
                 Err(r) => missing.push(Unavailable { name: clean_name(&p.name), size: p.size, reason: r.into() }),
             },
             None => missing.push(Unavailable { name: clean_name(&p.name), size: p.size, reason: p.reason.unwrap_or_else(|| REASON_NOT_FOUND.into()) }),
+        }
+    }
+    let dir = cache_dir(root, account_key, record_id);
+    let _lock = Lock::acquire(root, LOCK)?;
+    ensure_private_dir(&base(root))?;
+    let mut stored = 0usize;
+    for sb in &staged {
+        match publish_staged(&dir, record_id, KIND_MAIL, sb, StoreLimits::SOURCE) {
+            Ok(_) => stored += 1,
+            Err(r) => missing.push(Unavailable { name: sb.name.clone(), size: sb.size, reason: r.into() }),
         }
     }
     upsert_manifest(&dir, record_id, KIND_MAIL, domain, missing)?;

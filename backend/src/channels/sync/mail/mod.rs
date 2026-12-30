@@ -5,6 +5,7 @@
 //! local Mail.app slot in behind [`ProviderKind`] later. Cursors are opaque per-folder JSON returned in the sync result (`cursor`) and
 //! persisted by the sync runner under `state/sync_status.json` `cursors[source_key]`.
 pub mod ews;
+pub mod fetch;
 pub mod http;
 pub mod imap;
 pub mod normalize;
@@ -45,6 +46,8 @@ pub struct RawMessage {
     /// Attachments fetched part by part for a `partial` message (IMAP `BODY.PEEK[<part>]`, EWS `GetAttachment`),
     /// only when attachment collection is on. Complete messages carry theirs in `raw`.
     pub attachments: Vec<crate::data::attachment_store::Part>,
+    /// Provider-native item id for fast on-demand attachment refetch (EWS `ItemId`; IMAP uses `key`).
+    pub item_id: Option<String>,
 }
 
 pub struct FolderBatch {
@@ -61,6 +64,10 @@ pub trait MailProvider {
     fn close(&mut self);
     /// Fetch the attachments of oversized messages part by part (read-only); off unless collection is on.
     fn set_attachment_fetch(&mut self, _on: bool) {}
+    /// On-demand read-only fetch of one message's attachments (e.g. when cache expired or was skipped earlier).
+    fn fetch_message_attachments(&mut self, _rec: &Value) -> Result<Vec<crate::data::attachment_store::Part>> {
+        Err("this mail provider does not support on-demand attachment fetch".into())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +229,11 @@ pub fn sync_with(out: &Path, col: &Collector, seen: &mut Value, cursor: &Value, 
                     match normalize::normalize(&m.raw, &m.key, m.internal_date.as_deref(), m.partial, &ctx) {
                         Some(mut r) => {
                             merge_obj(&mut r, m.extra.clone());
+                            let mut pref = json!({"folder_raw": f.raw, "key": m.key});
+                            if let Some(iid) = m.item_id.as_deref().filter(|id| !id.is_empty()) {
+                                pref["item_id"] = json!(iid);
+                            }
+                            r["provider_ref"] = pref;
                             // Part-by-part fetches see every attachment; the partial MIME prefix may not.
                             if m.partial && !m.attachments.is_empty() {
                                 r["attachments"] = json!(m.attachments.iter().take(normalize::MAX_ATTACHMENTS).map(|p| json!({"name": util::clip(&p.name, 120), "size": p.size})).collect::<Vec<_>>());
@@ -272,7 +284,7 @@ mod tests {
             let msgs = self.batches.remove(&f.raw).unwrap_or_default();
             let last = msgs.len() as u64;
             Ok(FolderBatch {
-                messages: msgs.into_iter().enumerate().map(|(i, (k, raw))| RawMessage { uid: i as u32 + 1, key: k, internal_date: None, size: raw.len() as u64, raw, partial: false, extra: Value::Null, attachments: vec![] }).collect(),
+                messages: msgs.into_iter().enumerate().map(|(i, (k, raw))| RawMessage { uid: i as u32 + 1, key: k, internal_date: None, size: raw.len() as u64, raw, partial: false, extra: Value::Null, attachments: vec![], item_id: None }).collect(),
                 cursor: json!({"uidvalidity": 1, "last_uid": last}), truncated: 0, reset: false, warnings: vec![],
             })
         }
