@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
-    dispatch::store::{self, State},
-    proposals::{ChatFollowupRef, CreateSessionProposalInput, SessionExecutionReceipt, SpawnRef},
+    dispatch::store,
+    proposals::CreateSessionProposalInput,
+    records::{card::{CREATED_BY_DISPATCH, ChatFollowupRef, SessionExecutionReceipt, SpawnRef}, dispatch::State},
     testkit::root_with_domains,
 };
 use std::collections::BTreeMap;
@@ -147,7 +148,7 @@ fn reported_old_finished_and_zenos_own_sessions_are_left_alone() {
     e.card("早已结束", |d| { ended(d, "b"); d.spawn = spawn("r_2"); });
     e.card("很久没有动静", |d| { started(d, "c"); d.spawn = spawn("r_3"); d.receipt.as_mut().unwrap().executed_at = "2020-01-01T00:00:00+00:00".into(); });
     e.card("主人自己启动", |d| started(d, "d"));
-    let own = e.card("Zeno 正在启动", |d| d.created_by = proposals::CREATED_BY_DISPATCH.into());
+    let own = e.card("Zeno 正在启动", |d| d.created_by = CREATED_BY_DISPATCH.into());
     assert!(migrate(r).unwrap().is_empty() && store::dispatches(r).is_empty());
     assert_eq!(e.status(&own), "pending_approval");
 }

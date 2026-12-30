@@ -13,11 +13,10 @@ use super::{
 use crate::{
     chat_attachments::reply_images,
     events::{self, redact},
-    runtime,
+    records::runner::{AttachedWorktree, ManagedSessionMeta, SessionEvent, SessionProgress, canonical}, runtime,
     session_store::runner::{self as store, SessionTx},
     util::{self, Result, iso_now},
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -29,146 +28,6 @@ use std::{
 const SESSIONS_DIR: &str = "state/runner_sessions";
 const SPAWN_GRACE_SECS: i64 = 90;
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AttachedWorktree {
-    pub repo_path: String,
-    pub worktree_path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub base_ref: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ManagedSessionMeta {
-    pub session_id: String,
-    pub runner_id: String,
-    pub workspace_path: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repo_path: Option<String>,
-    /// Dedicated worktree path attached at startup or on-demand via `zeno_prepare_worktree` (keeps `workspace_path` stable as `cwd`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree_path: Option<String>,
-    /// All Git worktrees checked out in this session (supports multi-repo `zeno_prepare_worktree` without losing earlier receipts).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attached_worktrees: Vec<AttachedWorktree>,
-    pub workspace_kind: String,
-    pub design_only: bool,
-    pub use_worktree: bool,
-    /// Explicit actor namespace (`"chat"` for Ask Zeno sessions, `None` for Todo/Task sessions).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub actor_mode: Option<String>,
-    /// Explicit Ask Zeno `ChatSession` ID when `actor_mode == Some("chat")`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chat_session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub domain: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub todo_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proposal_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub initial_user_text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inputs_dir: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub base_ref: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub model_options: BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub native_session_id: Option<String>,
-    pub state: SessionState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub active_pid: Option<u32>,
-    pub turn_count: u32,
-    pub started_at: String,
-    pub updated_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// The owner named a merge, push or release in the current turn; otherwise its `git push` is locked.
-    pub release_ok: bool,
-}
-
-impl ManagedSessionMeta {
-    pub fn is_chat(&self) -> bool {
-        self.actor_mode.as_deref() == Some("chat")
-            || self.chat_session_id.is_some()
-            || self.session_id.starts_with("chat-")
-    }
-
-    /// The card's own directory when the session runs in a folder of the owner (`session_dir` with an external
-    /// `inputs/`): it is outside the cwd, and `inputs/`, `deliverables/` and `DELIVERY.md` live there.
-    pub fn own_session_dir(&self) -> Option<&Path> {
-        if self.is_chat() || self.workspace_kind != crate::task_session::SESSION_DIR { return None; }
-        let dir = Path::new(trim_opt(self.inputs_dir.as_deref())?).parent()?;
-        (dir.is_dir() && dir != Path::new(&self.workspace_path)).then_some(dir)
-    }
-
-    pub fn resolved_chat_session_id(&self) -> Option<&str> {
-        self.chat_session_id
-            .as_deref()
-            .and_then(|s| trim_opt(Some(s)))
-            .or_else(|| self.session_id.strip_prefix("chat-").and_then(|s| trim_opt(Some(s))))
-    }
-
-    /// Returns the primary attached Git worktree directory (either pre-created as `workspace_path` or lazily attached via
-    /// `zeno_prepare_worktree` while `workspace_path` stays pinned as the session's `cwd`).
-    pub fn effective_worktree_path(&self) -> Option<String> {
-        self.worktree_path
-            .clone()
-            .or_else(|| self.use_worktree.then(|| self.workspace_path.clone()))
-            .or_else(|| self.attached_worktrees.last().map(|w| w.worktree_path.clone()))
-    }
-
-    /// Returns all worktrees attached to this session (deduplicated, including legacy scalar fields).
-    pub fn all_attached_worktrees(&self) -> Vec<AttachedWorktree> { self.attached_by(&canonical) }
-
-    /// Whether a worktree is attached at all; does not touch the disk.
-    fn has_attached_worktree(&self) -> bool { !self.attached_by(&|p| PathBuf::from(p)).is_empty() }
-
-    fn attached_by(&self, canon: &dyn Fn(&str) -> PathBuf) -> Vec<AttachedWorktree> {
-        let mut out = self.attached_worktrees.clone();
-        if let (Some(rp), Some(wt)) = (
-            self.repo_path.as_deref().and_then(|s| trim_opt(Some(s))),
-            self.worktree_path
-                .clone()
-                .or_else(|| self.use_worktree.then(|| self.workspace_path.clone()))
-                .and_then(|s| trim_opt(Some(&s)).map(str::to_string)),
-        ) {
-            let wt_canon = canon(&wt);
-            if !out.iter().any(|item| canon(&item.worktree_path) == wt_canon) {
-                out.push(AttachedWorktree {
-                    repo_path: rp.to_string(),
-                    worktree_path: wt,
-                    branch: self.branch.clone(),
-                    base_ref: self.base_ref.clone(),
-                });
-            }
-        }
-        out
-    }
-
-    /// Finds an existing live worktree directory already checked out for `repo_path` in this session.
-    pub fn worktree_for_repo(&self, repo_path: &str) -> Option<AttachedWorktree> {
-        let target = util::canonicalize(Path::new(repo_path)).unwrap_or_else(|_| PathBuf::from(repo_path));
-        self.all_attached_worktrees().into_iter().rev().find(|item| {
-            let cand = util::canonicalize(Path::new(&item.repo_path)).unwrap_or_else(|_| PathBuf::from(&item.repo_path));
-            cand == target && Path::new(&item.worktree_path).is_dir()
-        })
-    }
-}
-
-fn canonical(path: &str) -> PathBuf { util::canonicalize(Path::new(path)).unwrap_or_else(|_| PathBuf::from(path)) }
 
 /// Canonical paths of a session, looked up before the transaction that compares them (it must not touch the disk). A path
 /// stored by another process in between stands for itself.
@@ -269,7 +128,7 @@ pub fn read_messages(root: &Path, session_id: &str, limit: usize) -> Vec<Session
 }
 
 /// A message as it is stored: secrets redacted, the `zeno-next` block of a reply taken out. `None` when nothing is left.
-pub(crate) fn new_message(role: &str, text: &str, turn: u32, inputs: &[crate::task_session::InputRef], via: Option<&str>) -> Option<SessionMessage> {
+pub(crate) fn new_message(role: &str, text: &str, turn: u32, inputs: &[crate::records::task::InputRef], via: Option<&str>) -> Option<SessionMessage> {
     let cleaned = util::redact_secrets(text.trim());
     let (text, next) = if role == "assistant" { crate::next_input::extract(&cleaned) } else { (cleaned, None) };
     if text.is_empty() && inputs.is_empty() && next.is_none() { return None; }
@@ -361,7 +220,7 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
         let wt_str = wt_dir.to_string_lossy().into_owned();
         let base = trim_opt(req.base_ref.as_deref()).unwrap_or("HEAD").to_string();
         (wt_str.clone(), Some(wt_str), Some(br.clone()), Some(base), Some((repo, wt_dir, br)))
-    } else if req.workspace_kind == crate::task_session::WORKTREE {
+    } else if req.workspace_kind == crate::records::task::WORKTREE {
         (
             req.workspace_path.clone(),
             Some(req.workspace_path.clone()),
@@ -517,7 +376,7 @@ pub fn attach_session_worktree(
                 repo_path: None,
                 worktree_path: None,
                 attached_worktrees: Vec::new(),
-                workspace_kind: crate::task_session::SESSION_DIR.into(),
+                workspace_kind: crate::records::task::SESSION_DIR.into(),
                 design_only: false,
                 use_worktree: false,
                 actor_mode: Some("chat".into()),
@@ -648,13 +507,13 @@ pub fn execute_chat_runner_turn(
     title: &str,
     model: &str,
     effort: &str,
-    permission_mode: crate::brain::ChatPermissionMode,
+    permission_mode: crate::records::chat::ChatPermissionMode,
     resume_session_id: Option<&str>,
     staged_dir: Option<&Path>,
     dispatch_env: Option<(&str, &str)>,
     prompt: &str,
     cancel: &(dyn Fn() -> bool + Sync),
-    on_event: &mut dyn FnMut(&session_events::SessionEvent),
+    on_event: &mut dyn FnMut(&SessionEvent),
 ) -> Result<TurnOutput> {
     let slot_session_id = format!("chat-{chat_session_id}");
     if !valid_session_id(&slot_session_id) {
@@ -676,7 +535,7 @@ pub fn execute_chat_runner_turn(
         repo_path: None,
         worktree_path: None,
         attached_worktrees: Vec::new(),
-        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        workspace_kind: crate::records::task::SESSION_DIR.into(),
         design_only: false,
         use_worktree: false,
         actor_mode: Some("chat".into()),
@@ -721,7 +580,7 @@ pub fn execute_chat_runner_turn(
             domain: Some(domain.into()),
             todo_id: todo_id.map(str::to_string).or(prev.todo_id),
             title: if title.trim().is_empty() { prev.title } else { title.into() },
-            design_only: permission_mode == crate::brain::ChatPermissionMode::Review,
+            design_only: permission_mode == crate::records::chat::ChatPermissionMode::Review,
             inputs_dir: staged_dir.map(|p| p.to_string_lossy().into_owned()),
             model: trim_opt(Some(model)).map(str::to_string),
             model_options: opts,
@@ -743,7 +602,7 @@ pub fn execute_chat_runner_turn(
     }
     let turn = meta.turn_count.max(1);
     let (stdout_log, stderr_log) = turn_log_paths(root, &slot_session_id, turn);
-    let (tx, rx) = std::sync::mpsc::channel::<session_events::SessionEvent>();
+    let (tx, rx) = std::sync::mpsc::channel::<SessionEvent>();
     let recorder = Arc::new(SessionEventRecorder::with_listener(
         root,
         &slot_session_id,
@@ -890,7 +749,7 @@ pub fn poll_meta_only(root: &Path, session_id: &str) -> Result<ManagedSessionMet
 }
 
 /// What the console shows of a session.
-pub(super) fn snapshot(meta: ManagedSessionMeta, messages: Vec<SessionMessage>, progress: session_events::SessionProgress) -> SessionSnapshot {
+pub(super) fn snapshot(meta: ManagedSessionMeta, messages: Vec<SessionMessage>, progress: SessionProgress) -> SessionSnapshot {
     let worktree_path = meta.effective_worktree_path();
     SessionSnapshot {
         state: meta.state,

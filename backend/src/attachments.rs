@@ -16,7 +16,7 @@
 //! Sources: mail (sync-time cache, [`cache_mail`]), Feishu (`<file key=… name=…/>` / `<image key=…/>` downloaded
 //! on reference with the read-only `lark-cli im +messages-resources-download`) and WeChat (a collector
 //! plugin that declares `fetch`: [`collect_wechat`]).
-use crate::{evidence, sync::plugin::{self, Fetched}, todos::Todos, util::{self, Lock, Result, s}};
+use crate::{evidence, records::task::Candidate, sync::plugin::{self, Fetched}, todos::Todos, util::{self, Lock, Result, s}};
 use chrono::{DateTime, Duration, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -69,11 +69,6 @@ pub const REASON_NOT_FOUND: &str = "not_found";
 pub const REASON_UNSUPPORTED: &str = "unsupported";
 pub const REASON_REDACTION: &str = "redaction_mode";
 pub const REASON_EXPIRED: &str = "expired";
-
-/// One candidate of an ambiguous match (all candidates are stored; only the picked one is copied into a session).
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Candidate { pub attachment_id: String, pub name: String, pub size: u64, pub time: String }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -954,7 +949,7 @@ pub fn collect_wechat(root: &Path, domain: &str, source_id: &str, row: &Value) -
 // Periodic sweep + retention
 // ---------------------------------------------------------------------------
 
-fn is_active_card(p: &crate::proposals::ActionProposal) -> bool {
+fn is_active_card(p: &crate::records::card::ActionProposal) -> bool {
     matches!(p.status.as_str(), "pending_approval" | "executing")
         || (p.status == "executed" && p.receipt.as_ref().is_none_or(|r| r.workspace_reclaimed_at.is_none()))
 }
@@ -970,7 +965,7 @@ fn referenced_sources(root: &Path, domain: &str) -> Option<HashSet<String>> {
         }
     }
     for p in crate::proposals::read_domain_proposals(root, domain).into_iter().filter(is_active_card) {
-        out.extend(p.payload.inputs.iter().filter(|i| i.kind == crate::task_session::INPUT_SOURCE).map(|i| i.source_id.clone()));
+        out.extend(p.payload.inputs.iter().filter(|i| i.kind == crate::records::task::INPUT_SOURCE).map(|i| i.source_id.clone()));
         // Sibling file messages (§11.9) a card is still waiting for or offers a pick from.
         out.extend(p.payload.source_attachments.iter().map(|n| n.source_id.clone()));
         out.extend(p.source_ids);

@@ -1,13 +1,13 @@
 //! HTTP endpoints of dispatches and child topics (shapes: design §12).
 use super::{
     hooks, queue,
-    store::{self, Dispatch, Refused, State},
+    store::{self, Refused},
     validate, views,
 };
 use crate::{
     chat_turns, http::{Http, error, error_code, error_tr},
     chat, i18n, proposals,
-    sessions::queue as session_queue,
+    records::{chat::MAIN_SESSION_ID, dispatch::{Child, Dispatch, State}}, sessions::queue as session_queue,
     util::{self, Result, s},
 };
 use serde_json::{Value, json};
@@ -105,7 +105,7 @@ pub fn child_api(root: &Path, id: &str) -> Result<Http> {
     })
 }
 
-fn change_child(root: &Path, body: &Value, f: impl FnOnce(&mut store::Child)) -> Result<Http> {
+fn change_child(root: &Path, body: &Value, f: impl FnOnce(&mut Child)) -> Result<Http> {
     let id = id_of(body);
     if store::update_child(root, &id, |c| { f(c); true }).is_none() { return Ok(child_missing(root)); }
     child_api(root, &id)
@@ -127,7 +127,7 @@ pub fn rename_api(root: &Path, body: &Value) -> Result<Http> {
 /// Adds each topic's `children` to the `GET /api/chat/sessions` listing.
 pub fn add_children(root: &Path, listing: &mut Value) {
     let Some(rows) = listing["sessions"].as_array_mut() else { return };
-    let mut by_topic = views::by_topic(root, |sid| sid == chat::MAIN_SESSION_ID || chat::session_exists(root, sid));
+    let mut by_topic = views::by_topic(root, |sid| sid == MAIN_SESSION_ID || chat::session_exists(root, sid));
     for row in rows {
         let mine = by_topic.remove(row["id"].as_str().unwrap_or_default()).unwrap_or_default();
         row["children"] = json!(mine);

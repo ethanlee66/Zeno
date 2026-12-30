@@ -49,7 +49,7 @@ pub fn router(root: &Path, mode: &str, body: &Value) -> Result<Value> {
         let _ = std::fs::create_dir_all(&state_dir);
         let open = |ext| OpenOptions::new().create(true).append(true).open(state_dir.join(format!("{stem}.{ext}.log"))).map_err(|e| e.to_string());
         let mut env = runtime::environment(root);
-        runtime::strip_env(&mut env, crate::runners::RUNNER_STRIP_ENV);
+        runtime::strip_env(&mut env, crate::records::runner::RUNNER_STRIP_ENV);
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..]).current_dir(root).env_clear().envs(env)
             .stdin(Stdio::null()).stdout(Stdio::from(open("out")?)).stderr(Stdio::from(open("err")?));

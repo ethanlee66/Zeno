@@ -23,7 +23,7 @@ fn harvest_and_enqueue_inner(root: &Path, dry: bool) -> Option<Value> {
 /// persist the result when the session finished, run [`after_harvest`]. The caller reports it and starts what waits for a slot. Returns the harvest row, or `None` (still running, unreachable, not a harvest target, or another process
 /// harvested it first: `persist_harvest` is idempotent under the card lock, whoever writes `harvested_at` first runs
 /// the hooks). `snap`: a snapshot the caller already polled.
-pub fn harvest_one_with_hooks(root: &Path, domain: &str, id: &str, snap: Option<crate::runners::SessionSnapshot>) -> Option<Value> {
+pub fn harvest_one_with_hooks(root: &Path, domain: &str, id: &str, snap: Option<crate::records::runner::SessionSnapshot>) -> Option<Value> {
     let p = super::read_proposal(root, domain, id).ok().flatten()?;
     let snap = match snap { Some(s) => s, None => super::probe_session(root, &p)? };
     let row = super::harvest_probed(root, &p, &snap, false)?;

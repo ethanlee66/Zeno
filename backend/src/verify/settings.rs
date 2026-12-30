@@ -2,8 +2,7 @@
 //! owner-facing keys are exposed; a save validates (no silent clamping), refuses stale `version`s and malformed
 //! files, and merges the patch into the existing object so `_comment` and unexposed keys
 //! (`allow_auto_detect_gates` …) survive untouched.
-use super::config::{self, CodingLoopConfig};
-use crate::{http::{Http, error_tr}, events, util::{self, Result}};
+use crate::{http::{Http, error_tr}, events, records::coding_loop::{self, CodingLoopConfig}, util::{self, Result}};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, path::Path};
 
@@ -16,7 +15,7 @@ const REMOVED_KEYS: &[&str] = &[
 ];
 /// The same for keys of `general`.
 const REMOVED_GENERAL_KEYS: &[&str] = &["enabled", "domains", "exclude_domains", "auto_rework", "max_input_mb"];
-/// The MB cap of `general` (range [`config::GENERAL_MB_RANGE`]).
+/// The MB cap of `general` (range [`coding_loop::GENERAL_MB_RANGE`]).
 const MAX_DELIVERY_MB: &str = "max_delivery_mb";
 /// `queue` (dispatched work, `crate::dispatch::queue`): `max_running` within its range, `paused` boolean.
 fn apply_queue(root: &Path, v: &Value, next: &mut Map<String, Value>) -> std::result::Result<(), Http> {
@@ -64,9 +63,9 @@ fn exposed(c: &CodingLoopConfig) -> Value {
 /// `doc` is the whole `config/events.json` (`Null` when missing).
 fn reply(root: &Path, doc: &Value) -> Result<Http> {
     let subtree = &doc["coding_loop"];
-    let cfg = config::from_value(subtree);
+    let cfg = coding_loop::from_value(subtree);
     let mut limits = Map::new();
-    limits.insert(format!("general.{MAX_DELIVERY_MB}"), json!({"min": config::GENERAL_MB_RANGE.0, "max": config::GENERAL_MB_RANGE.1}));
+    limits.insert(format!("general.{MAX_DELIVERY_MB}"), json!({"min": coding_loop::GENERAL_MB_RANGE.0, "max": coding_loop::GENERAL_MB_RANGE.1}));
     limits.insert("queue.max_running".into(), json!({"min": crate::dispatch::queue::RUNNING_RANGE.0, "max": crate::dispatch::queue::RUNNING_RANGE.1}));
     let mut config = exposed(&cfg);
     config["queue"] = json!(crate::dispatch::queue::settings_from(subtree));
@@ -98,7 +97,7 @@ fn apply_general(root: &Path, v: &Value, next: &mut Map<String, Value>) -> std::
     for (gk, gv) in patch {
         let key = format!("general.{gk}");
         if gk == MAX_DELIVERY_MB {
-            let (lo, hi) = (config::GENERAL_MB_RANGE.0 as i64, config::GENERAL_MB_RANGE.1 as i64);
+            let (lo, hi) = (coding_loop::GENERAL_MB_RANGE.0 as i64, coding_loop::GENERAL_MB_RANGE.1 as i64);
             let n = gv.as_i64().filter(|_| gv.is_i64() || gv.is_u64()).ok_or_else(|| type_err(root, &key, "integer"))?;
             if n < lo || n > hi { return Err(range_err(root, &key, lo, hi)); }
             g.insert(gk.clone(), json!(n));
@@ -125,16 +124,16 @@ fn merge_model_rows(
         let typed = mk == crate::task_models::CODE || mk == crate::task_models::GENERAL;
         if mk != "default" && !typed { return Err(error_tr(root, 400, "coding_loop_unknown_key", &[("key", &key)])); }
         if mv.is_null() { m.insert(mk.clone(), Value::Null); continue; }
-        if typed && mv.as_str() == Some(config::RUNNER_DEFAULT_TOKEN) { m.insert(mk.clone(), json!(config::RUNNER_DEFAULT_TOKEN)); continue; }
+        if typed && mv.as_str() == Some(coding_loop::RUNNER_DEFAULT_TOKEN) { m.insert(mk.clone(), json!(coding_loop::RUNNER_DEFAULT_TOKEN)); continue; }
         let expected = if typed { "{provider, model, options?} | \"runner_default\" | null" } else { "{provider, model, options?} | null" };
         let obj = mv.as_object().ok_or_else(|| type_err(root, &key, expected))?;
         if let Some(bad) = obj.keys().find(|k| !["provider", "model", "options"].contains(&k.as_str())) {
             return Err(error_tr(root, 400, "coding_loop_unknown_key", &[("key", &format!("{key}.{bad}"))]));
         }
         let opts_ok = mv.get("options").is_none_or(|o| o.is_null() || o.as_object().is_some_and(|o| o.iter().all(|(k, v)| {
-            v.as_str().is_some_and(|v| crate::runners::valid_option_token(v.trim())) && crate::runners::valid_option_token(k.trim())
+            v.as_str().is_some_and(|v| crate::records::runner::valid_option_token(v.trim())) && crate::records::runner::valid_option_token(k.trim())
         })));
-        let sel = config::model_sel_from_value(mv).filter(|_| opts_ok).ok_or_else(|| type_err(root, &key, expected))?;
+        let sel = coding_loop::model_sel_from_value(mv).filter(|_| opts_ok).ok_or_else(|| type_err(root, &key, expected))?;
         if listed.is_none() { listed = Some(list()?); }
         if !crate::task_models::is_available(listed.as_deref().unwrap_or_default(), &sel) {
             return Err(error_tr(root, 400, "coding_loop_model_unknown", &[("key", &key), ("provider", &sel.provider), ("model", &sel.model)]));

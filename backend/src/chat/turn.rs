@@ -6,14 +6,15 @@ use super::{
     history::{
         SystemParts, join_system_text, main_context_block, main_record_in_scope, persona_block, relevant_memory_block,
     },
-    records::NativeHandle, rewind::{self, Rewind}, runs::{DeliveredSteer, SteerMode, SteerSlot},
+    rewind::{self, Rewind}, runs::{DeliveredSteer, SteerMode, SteerSlot},
     sessions::{persist_main_turn, persist_turn, sweep_main_attachments, sweep_session_attachments, topic_domain},
     system_context::build_system_context, valid_session_id,
 };
 use crate::{
-    brain::{self, fast, providers}, chat_attachments::{self, ChatAttachment, StoredAttachment, reply_images},
-    chat_log::new_main_session, events::{self, redact}, i18n::Locale, prompts, session_store::chat as store_chat,
-    task_models, task_session::SESSION_DIR, todos::Todos,
+    brain::{self, fast, providers}, chat_attachments::{self, StoredAttachment, reply_images},
+    chat_log::new_main_session, events::{self, redact}, i18n::Locale, prompts,
+    records::{chat::{ChatAttachment, NativeHandle}, task::SESSION_DIR}, session_store::chat as store_chat,
+    task_models, todos::Todos,
     usage::TokenUsage, util::{self, Lock, Result, first_str, iso_now, s},
 };
 use serde_json::{Value, json};

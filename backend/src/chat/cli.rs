@@ -2,7 +2,7 @@
 use super::{
     ChatToolRecord, EnginePref, HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, RETRIEVAL_MAX_CHARS,
     engine_pref::chat_cli_config, external::run_external_chat, history::{history_window_indexed, main_context_block},
-    records::{NativeHandle, RULES_REV}, retrieval::retrieval_block_capped, rewind, runs::{DeliveredSteer, SteerMode},
+    retrieval::retrieval_block_capped, rewind, runs::{DeliveredSteer, SteerMode},
     system_context::{cli_permission_rules, external_permission_rules}, tools::{audit_snapshot_diff, record_chat_usage, todo_snapshot},
     turn::{
         TraceState, TurnCtx, TurnError, TurnState, deliver_steer, engine_owner_text,
@@ -12,7 +12,8 @@ use super::{
 };
 use crate::{
     brain::{self, providers}, chat_attachments::{self, StoredAttachment}, chat_permissions, chat_turns,
-    events::redact, i18n::Locale, prompts::{self, steer_engine_text}, util,
+    events::redact, i18n::Locale, prompts::{self, steer_engine_text},
+    records::chat::{ChatPermissionMode, NativeHandle, RULES_REV}, util,
 };
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, sync::Arc};
@@ -265,7 +266,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     let local_pref = &ctx.pref;
     let mut run_cfg = chat_cli_config(&ctx.cfg, local_pref);
     if ctx.is_external_channel {
-        run_cfg.chat_permission_mode = brain::ChatPermissionMode::Review;
+        run_cfg.chat_permission_mode = ChatPermissionMode::Review;
         run_cfg.timeout_seconds = providers::EXTERNAL_CHAT_TIMEOUT_SECONDS;
     }
     let external = crate::runners::is_external(&local_pref.provider);
@@ -365,7 +366,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         (run_cfg.provider == "agy").then(|| todo_snapshot(root)),
         providers::chat_turn_access_with_extra(root, &ctx.session_id, &images, &extra_read_dirs).map_err(TurnError::msg)?,
     );
-    let run_guard = (run_cfg.chat_permission_mode == brain::ChatPermissionMode::Review && run_cfg.provider == "claude").then(|| {
+    let run_guard = (run_cfg.chat_permission_mode == ChatPermissionMode::Review && run_cfg.provider == "claude").then(|| {
         chat_permissions::broker().register_run_with_cancel(&ctx.session_id, sink.clone(), &access.read_dirs, &access.secrets, Some(ctx.run_cancel.flags.cancel.clone())).announce_in(root, &ctx.domain)
     });
     let bind_session_id = (!ctx.is_external_channel && valid_session_id(&ctx.session_id))

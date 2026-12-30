@@ -7,7 +7,7 @@ use super::{
     mcp_binary_path, parse::{ChatStreamEvent, CliRunResult, StreamLineDecoder, parse_output_full}, resolve_binary,
     round_dur,
 };
-use crate::{brain::{BrainConfig, ChatPermissionMode, scope_paths}, runtime, util::{self, Result, s}};
+use crate::{brain::{BrainConfig, scope_paths}, records::chat::ChatPermissionMode, runtime, util::{self, Result, s}};
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 
@@ -294,7 +294,7 @@ pub fn execute_chat(
         .ok_or_else(|| format!("未找到 CLI 可执行文件：{}（请确认已安装并在 PATH / 自定义路径中可用）", cfg.provider))?;
     let mut access = chat_turn_access_with_extra(root, session_id, images, &channels.extra_read_dirs)?;
     let wt_slot = channels.bind_session_id.as_deref()
-        .filter(|sid| crate::runners::valid_session_id(sid) && matches!(cfg.chat_permission_mode, ChatPermissionMode::Sandbox | ChatPermissionMode::FullAccess))
+        .filter(|sid| crate::records::runner::valid_session_id(sid) && matches!(cfg.chat_permission_mode, ChatPermissionMode::Sandbox | ChatPermissionMode::FullAccess))
         .map(|sid| crate::runners::worktree_mgr::session_worktree_slot(root, sid));
     if let Some(slot) = &wt_slot {
         let _ = std::fs::create_dir_all(slot);
@@ -316,7 +316,7 @@ pub fn execute_chat(
     } else {
         let mut mcp_args = vec!["--root".into(), root.to_string_lossy().into_owned(), "--actor".into(), "chat".into()];
         if !session_id.trim().is_empty() { mcp_args.extend(["--chat-session".into(), session_id.trim().into()]); }
-        if let Some(bsid) = channels.bind_session_id.as_deref().filter(|s| crate::runners::valid_session_id(s)) {
+        if let Some(bsid) = channels.bind_session_id.as_deref().filter(|s| crate::records::runner::valid_session_id(s)) {
             mcp_args.extend(["--bind-session-id".into(), bsid.into()]);
         }
         let mut server = json!({"command": mcp_binary_path().to_string_lossy(), "args": mcp_args});
@@ -341,7 +341,7 @@ pub fn execute_chat(
     if cfg.provider == "agy" {
         extra.insert(crate::mcp_binding::ENV_MCP_ACTOR.into(), "chat".into());
         if util::valid_store_id(session_id.trim()) { extra.insert(crate::mcp_binding::ENV_CHAT_SESSION.into(), session_id.trim().into()); }
-        if let Some(bsid) = channels.bind_session_id.as_deref().filter(|s| crate::runners::valid_session_id(s)) {
+        if let Some(bsid) = channels.bind_session_id.as_deref().filter(|s| crate::records::runner::valid_session_id(s)) {
             extra.insert(crate::mcp_binding::ENV_BIND_SESSION_ID.into(), bsid.into());
         }
         if let Some(sp) = channels.dispatch.as_ref() {

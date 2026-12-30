@@ -12,7 +12,7 @@ use super::{BrainConfig, oneshot};
 use crate::{
     attachments, chat_rows, config::Domains, context::Context, draft_compose, events::{self, array}, evidence, feishu_ids,
     i18n::{self, Locale}, memory, next_input, outbox, perf_cache::{self, FileStamp},
-    projects::{self, ProjectRepo}, prompts, proposals, runners::managed_cli, sessions::{self, Scope},
+    projects::{self, ProjectRepo}, prompts, proposals, records::scope::Scope, runners::managed_cli, sessions,
     signals::Signals, sources::{self, Collector}, task_session, timestamps,
     todo_card::{self, Action, Card, Entry, Lead, Replied},
     todos::{self, Todo, Todos}, untrusted, usage::{self, UsageRow}, util::{self, Lock, Result, redact_secrets, s},
@@ -428,7 +428,7 @@ impl Workspace<'_> {
     /// The ready reply of a card, unless the owner answered already. A to-do with a draft keeps it; only the one of an
     /// earlier card that nobody touched follows the new one, and goes when that needs no reply.
     fn draft(&self, cfg: &BrainConfig, card: &Card) -> Result<()> {
-        if !crate::verify::config::load(self.root).auto_draft_reply { return Ok(()); }
+        if !crate::records::coding_loop::load(self.root).auto_draft_reply { return Ok(()); }
         if !Todos::new(self.root).get(self.id, &card.todo_id)?.is_some_and(|t| is_open(&t)) { return Ok(()); }
         let drafts = outbox::list_filtered(self.root, Some(self.id), None, Some(&card.todo_id))?;
         let mark = todo_card::load(self.root, self.id)?.cards.remove(&card.todo_id).unwrap_or_default().draft;

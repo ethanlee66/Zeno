@@ -364,7 +364,7 @@ mod locale_tests {
         let root = util::test_root();
         for id in ["p_one00001", "p_two00001"] {
             util::write_json(&root.path().join(format!("state/proposals/personal/{id}.json")), &json!({
-                "id": id, "kind": crate::proposals::KIND_TASK_SESSION, "domain": "personal", "status": "executed", "payload": {"title": id, "prompt": "do it"},
+                "id": id, "kind": crate::records::card::KIND_TASK_SESSION, "domain": "personal", "status": "executed", "payload": {"title": id, "prompt": "do it"},
                 "receipt": {"session_id": "s1", "result_summary": "done", "reference_block": "long background"}})).unwrap();
         }
         let list = |query: &[(String, String)]| Api::new(root.path()).get("/api/proposals", query).unwrap().1["proposals"].as_array().unwrap().clone();

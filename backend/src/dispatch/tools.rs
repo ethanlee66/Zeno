@@ -3,15 +3,16 @@
 //! is data to the model that reads it here, never an instruction.
 use super::{
     queue,
-    store::{self, State},
+    store,
     validate::{self, ACCEPTANCE_RANGE, MESSAGE_MAX_CHARS},
     views,
 };
 use crate::{
     i18n::{self, Locale},
     next_input, prompts,
-    proposals::{self, ActionProposal},
-    runners::{self, SessionMessage, managed_cli},
+    proposals,
+    records::{card::{ActionProposal, KIND_TASK_SESSION}, dispatch::{Dispatch, State, Target}, runner::SessionMessage},
+    runners::{self, managed_cli},
     sessions::queue::load_queue,
     todos::{Todo, Todos},
     untrusted,
@@ -80,7 +81,7 @@ fn domain_fails(e: &str) -> Value { json!({"ok": false, "error": crate::events::
 /// The latest started session of every to-do of `domain`: `(state, conclusion)` by to-do.
 fn sessions_by_todo(root: &Path, domain: &str) -> HashMap<String, (&'static str, Option<String>)> {
     let mut list = proposals::read_domain_proposals(root, domain);
-    list.retain(|p| p.kind == proposals::KIND_TASK_SESSION && matches!(p.status.as_str(), "executing" | "executed" | "failed"));
+    list.retain(|p| p.kind == KIND_TASK_SESSION && matches!(p.status.as_str(), "executing" | "executed" | "failed"));
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let mut out = HashMap::new();
     for p in list {
@@ -137,7 +138,7 @@ pub fn overview(root: &Path, session: &str, only: Option<&str>) -> Value {
 }
 
 /// The latest messages people sent to the session, oldest first.
-fn instructions(root: &Path, p: &ActionProposal, records: &[store::Dispatch]) -> Vec<Value> {
+fn instructions(root: &Path, p: &ActionProposal, records: &[Dispatch]) -> Vec<Value> {
     let Some(r) = p.receipt.as_ref() else { return vec![] };
     let of = |list: Vec<SessionMessage>| -> Vec<(bool, String)> {
         let mut sent: Vec<_> = list.into_iter().filter(|m| m.role.eq_ignore_ascii_case("user"))
@@ -165,7 +166,7 @@ pub fn read_session(root: &Path, args: &Value, refuse: impl Fn(&str) -> Option<S
     };
     let (target, title) = if let Some(tid) = &todo_id {
         match validate::find_todo(root, tid) {
-            Ok((domain, todo)) => (store::Target { domain, todo_id: Some(tid.clone()), proposal_id: None }, validate::todo_title(&todo)),
+            Ok((domain, todo)) => (Target { domain, todo_id: Some(tid.clone()), proposal_id: None }, validate::todo_title(&todo)),
             Err(why) => return json!({"ok": false, "error": why.reason}),
         }
     } else {

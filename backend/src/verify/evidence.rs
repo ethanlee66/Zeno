@@ -6,13 +6,10 @@
 //! verified, while non-code tasks and `plan_only` turns are never flagged.
 use super::{git_snap, policy};
 use crate::{
-    proposals::ActionProposal,
-    session_store::runner as runner_store,
-    task_session,
+    records::{card::ActionProposal, task::Verification}, session_store::runner as runner_store, task_session,
     util::{self, clip, redact_secrets},
 };
 use fancy_regex::Regex;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, path::Path, sync::LazyLock};
 
@@ -20,22 +17,6 @@ const MAX_CHANGED_FILES: usize = 8;
 const MAX_EVIDENCE_ITEMS: usize = 4;
 const EVIDENCE_LINE_CHARS: usize = 160;
 const FOLLOWUP_RESULT_WINDOW: usize = 6;
-
-/// What the harvest observed about code/config changes and verification evidence for a completed turn.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct Verification {
-    /// Whether this turn produced code/config changes (git diff or file-editing tool records).
-    pub code_changed: bool,
-    /// Sample of changed file paths observed (capped), for follow-up reporting context.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub changed_files: Vec<String>,
-    /// Whether verifiable verification commands and observed pass results were found.
-    pub verified: bool,
-    /// Concise extracted verification evidence lines (commands + observed results), surviving truncation.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub evidence: Vec<String>,
-}
 
 /// Reusable harvest-time probe data for one proposal turn, computed once and shared across open dispatch records.
 pub struct HarvestContext {
@@ -528,9 +509,8 @@ mod tests {
     use crate::{
         git_tools::tests::{g, repo_with_worktree}, i18n::Locale,
         next_input,
-        proposals::{ActionProposal, SessionExecutionReceipt, SessionProposalPayload},
-        session_store, task_session,
-        };
+        records::{card::{ActionProposal, SessionExecutionReceipt, SessionProposalPayload}, task}, session_store,
+    };
     use serde_json::json;
     use std::fs;
 
@@ -605,7 +585,7 @@ mod tests {
             domain: "work".into(),
             payload: SessionProposalPayload {
                 repo_path: repo.to_string_lossy().into_owned(),
-                workspace_kind: task_session::WORKTREE.into(),
+                workspace_kind: task::WORKTREE.into(),
                 use_worktree: true,
                 ..Default::default()
             },
@@ -650,7 +630,7 @@ mod tests {
         let proposal = |sid: &str| ActionProposal {
             id: format!("p_{sid}"),
             domain: "work".into(),
-            payload: SessionProposalPayload { workspace_kind: task_session::SESSION_DIR.into(), use_worktree: false, ..Default::default() },
+            payload: SessionProposalPayload { workspace_kind: task::SESSION_DIR.into(), use_worktree: false, ..Default::default() },
             receipt: Some(SessionExecutionReceipt {
                 session_id: sid.into(),
                 session_dir: Some(sdir.to_string_lossy().into_owned()),

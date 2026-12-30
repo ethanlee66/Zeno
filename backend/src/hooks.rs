@@ -369,7 +369,7 @@ pub fn save_secret_api(root: &Path, body: &Value) -> Result<Http> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hooks_config::{BODY_DEDUP_TTL_SECS, listener_port};
+    use crate::{hooks_config::{BODY_DEDUP_TTL_SECS, listener_port}, records::chat::{MAIN_SESSION_ID, valid_session_id}};
     fn signed(secret: &[u8], body: &[u8]) -> BTreeMap<String, String> {
         let mut mac = HmacSha256::new_from_slice(secret).unwrap();
         mac.update(body);
@@ -388,10 +388,10 @@ mod tests {
     #[test]
     fn run_skill_session_is_per_domain_and_never_main() {
         let sid = hook_session_id("personal", "ci-alerts:deliv-42");
-        assert!(sid.starts_with("hook-personal-") && chat::valid_session_id(&sid) && sid != chat::MAIN_SESSION_ID);
+        assert!(sid.starts_with("hook-personal-") && valid_session_id(&sid) && sid != MAIN_SESSION_ID);
         assert!(sid != hook_session_id("personal", "ci-alerts:deliv-43") && sid != hook_session_id("company", "ci-alerts:deliv-42"));
         let odd = hook_session_id(&"域/x.y".repeat(20), "k");
-        assert!(chat::valid_session_id(&odd) && odd.len() <= 64, "{odd}");
+        assert!(valid_session_id(&odd) && odd.len() <= 64, "{odd}");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    chat_turns::{self, TurnBinding, TurnGuard}, next_input, proposals,
-    runners::managed_cli,
+    chat, chat_turns::{self, TurnBinding, TurnGuard}, next_input, proposals,
+    records::chat::MAIN_SESSION_ID, runners::managed_cli,
     sessions::{self, queue as session_queue},
     testkit::{root_with_domains, set_external_runner, write_exec_script, write_repos},
     todos::Todos,
@@ -414,7 +414,7 @@ fn parallel_calls_of_one_turn_never_share_a_number() {
     std::thread::scope(|s| for w in 0..8 {
         s.spawn(move || for i in 0..5 {
             let record = Dispatch { chat_session: "s_disp17".into(), run_id: "r_1".into(), ..Default::default() };
-            super::insert(r, &store::Target { domain: "side".into(), ..Default::default() }, &format!("{w}-{i}"), record, None).unwrap();
+            super::insert(r, &Target { domain: "side".into(), ..Default::default() }, &format!("{w}-{i}"), record, None).unwrap();
         });
     });
     let all = store::dispatches(r);
@@ -474,7 +474,7 @@ fn a_to_do_is_listed_under_the_topic_that_sent_to_it_last() {
     assert_eq!(api::child_api(r, "c_missing").unwrap().0, 404);
     // Its chat topic is gone: under the main session.
     chat::delete_session(r, &json!({"id": "s_disp11"})).unwrap();
-    assert!(listed("main").len() == 2 && store::dispatches(r).iter().filter(|x| !x.reported).all(|x| x.chat_session == chat::MAIN_SESSION_ID || x.id == first.id));
+    assert!(listed("main").len() == 2 && store::dispatches(r).iter().filter(|x| !x.reported).all(|x| x.chat_session == MAIN_SESSION_ID || x.id == first.id));
 }
 
 #[test]
@@ -556,7 +556,7 @@ fn a_reply_moved_to_the_background_goes_to_its_to_do() {
     let (_g, turn) = e.turn_of("s_disp15", "all", Some(&tid));
     let off = |message: &str| hand_off(r, HandOff { turn: &turn, message, context: vec!["- 读了报价表".into(), " ".into()], attachments: &[] });
     let d = off("接着比完").unwrap();
-    assert!(d.state == State::Running && d.context == ["- 读了报价表"] && store::child(r, &d.child_id).unwrap().target == store::Target::of(&Scope::todo("side", &tid)), "{d:?}");
+    assert!(d.state == State::Running && d.context == ["- 读了报价表"] && store::child(r, &d.child_id).unwrap().target == Target::of(&Scope::todo("side", &tid)), "{d:?}");
 }
 
 #[test]

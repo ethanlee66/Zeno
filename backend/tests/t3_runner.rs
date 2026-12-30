@@ -13,7 +13,7 @@ use std::{
     process::Command,
 };
 use zeno::{
-    runners::{self, StartSessionRequest},
+    records::runner, runners::{self, StartSessionRequest},
     util,
 };
 
@@ -149,7 +149,7 @@ esac
     assert!(prompt_sent.contains("Please fix billing. token=sk-abcdefghijklmnopqrstuvwxyz0123"));
 
     let snap = runner.poll_status(r, "thr-12345678", 4, 10.0).unwrap();
-    assert_eq!(snap.state, runners::SessionState::Completed);
+    assert_eq!(snap.state, runner::SessionState::Completed);
     assert_eq!(
         runners::latest_assistant_text(&snap).as_deref(),
         Some("Done and verified.")
@@ -232,7 +232,7 @@ fn status_maps_states_errors_waiting_and_long_histories() {
         runner.poll_status(r, "thr-12345678", 200, 10.0).unwrap()
     };
 
-    use runners::SessionState::{Cancelled, Failed, Running};
+    use runner::SessionState::{Cancelled, Failed, Running};
     for (status, want) in [("preparing", Running), ("interrupted", Cancelled), ("rolled_back", Cancelled)] {
         assert_eq!(show(json!({"status": status}), json!([]), None).state, want, "{status}");
     }

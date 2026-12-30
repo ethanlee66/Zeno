@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    memory, session_store::{self as store, seed_chat, seed_row, seed_runner}, sessions::Scope, sources,
+    memory, records::scope::Scope, session_store::{self as store, seed_chat, seed_row, seed_runner}, sources,
     testkit::root_with_domains, todos::{self, Todos}, util::s,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -85,7 +85,7 @@ fn seed(step: &str, r: &Path) {
             t(r, "memory/archive/family.md", "# family 归档记忆\n- 旧的家庭安排\n");
         }
         "state_dirs" => {
-            let payload = crate::proposals::SessionProposalPayload {
+            let payload = crate::records::card::SessionProposalPayload {
                 repo_path: crate::projects::session_workspace_dir(r, "family", "p_aaaaaaaaaaaa").to_string_lossy().into_owned(), ..Default::default()
             };
             w(r, "state/proposals/family/p_aaaaaaaaaaaa.json", json!({"id": "p_aaaaaaaaaaaa", "kind": "task_session", "domain": "family", "status": "pending_approval",
@@ -318,7 +318,7 @@ fn completeness_every_store_is_moved_or_rewritten() {
     assert!(nov.contains("个人旧事") && nov.contains("十一月旧事"), "{nov}");
     // State: records moved, card hash re-derived for the new domain, queue renamed, cursors re-keyed.
     let card = util::read_json(&r.join("state/proposals/personal/p_aaaaaaaaaaaa.json"));
-    let payload: crate::proposals::SessionProposalPayload = serde_json::from_value(card["payload"].clone()).unwrap();
+    let payload: crate::records::card::SessionProposalPayload = serde_json::from_value(card["payload"].clone()).unwrap();
     assert_eq!(s(&card["content_hash"]), crate::proposals::compute_content_hash("personal", &payload));
     assert!(r.join("state/sessions/queues/todo__personal__abc123.json").is_file() && r.join("state/sessions/queues/session__personal__p_fam01.json").is_file());
     assert_eq!(crate::dispatch::store::child(r, "c_fam01").unwrap().target.scope(), Some(Scope::session("personal", "p_fam01")));
@@ -640,7 +640,7 @@ fn shared_session_workspace_parent_keeps_other_roots_entries() {
     let mut meta = runner(r, "sess1").meta;
     meta["inputs_dir"] = json!(base.join("family/run-dir/inputs").to_string_lossy());
     seed_runner(r, "sess1", meta, vec![], vec![]);
-    let payload = crate::proposals::SessionProposalPayload { repo_path: base.join("family").to_string_lossy().into_owned(), ..Default::default() };
+    let payload = crate::records::card::SessionProposalPayload { repo_path: base.join("family").to_string_lossy().into_owned(), ..Default::default() };
     w(r, "state/proposals/family/p_bbbbbbbbbbbb.json", json!({"id": "p_bbbbbbbbbbbb", "kind": "task_session", "domain": "family", "status": "executed",
         "content_hash": crate::proposals::compute_content_hash("family", &payload), "payload": payload}));
     let p = plan(r, &args(FROM)).unwrap();

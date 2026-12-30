@@ -230,7 +230,7 @@ pub(super) fn warm(root: &Path) {
         let cfg = runtime::config(&root);
         let tasks = s(&cfg["task_runner"]["active"]) == "agy";
         let chat = crate::brain::load(&root, &cfg).is_ok_and(|(_, b)| {
-            b.mode == "local_cli" && b.provider == "agy" && b.chat_permission_mode == crate::brain::ChatPermissionMode::FullAccess
+            b.mode == "local_cli" && b.provider == "agy" && b.chat_permission_mode == crate::records::chat::ChatPermissionMode::FullAccess
         });
         thread::scope(|scope| {
             for profile in [tasks.then_some(Profile::PushLocked), chat.then_some(Profile::Standard)].into_iter().flatten() {

@@ -1,7 +1,7 @@
 //! The window of the main session: when it is overfull and how older records become a summary without a model.
 use crate::{
-    chat::{ChatRecord, ChatSession, ROLE_SUBAGENT_REPORT},
-    chat_log::text::{clip, compact_ts_short, one_line, strip_choice_block}, i18n::Locale, prompts, util::{self, iso_now},
+    chat_log::text::{clip, compact_ts_short, one_line, strip_choice_block}, i18n::Locale, prompts,
+    records::chat::{ChatRecord, ChatSession, ROLE_SUBAGENT_REPORT}, util::{self, iso_now},
 };
 
 /// Main-session window, in `user` / `assistant` records (notices do not push the conversation out): compacted above

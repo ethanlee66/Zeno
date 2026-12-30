@@ -9,8 +9,8 @@
 use crate::{
     git_tools::{self, git_out, is_hex_oid, parse_ts}, http::Http,
     projects,
-    proposals::{self, KIND_TASK_SESSION, SessionExecutionReceipt},
-    runners,
+    proposals,
+    records::{card::{ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt, valid_proposal_id}, runner}, runners,
     todos::Todos,
     util::{self, Lock, Result, iso_now, real_dir},
     worktrees::{self, Dirty, Entry, LiveFn, Receipt, Worktree, canonical},
@@ -102,7 +102,7 @@ impl<'a> SessionRef<'a> {
 /// harvested the session).
 pub(crate) fn session_blockers(root: &Path, s: &SessionRef, live: LiveFn) -> Vec<&'static str> {
     if s.pending_nonce { return vec!["live_session"]; }
-    let probed = runners::valid_session_id(s.session_id).then(|| live(root, s.runner_id, s.session_id)).flatten();
+    let probed = runner::valid_session_id(s.session_id).then(|| live(root, s.runner_id, s.session_id)).flatten();
     match probed {
         Some(true) => vec!["live_session"],
         Some(false) => vec![],
@@ -165,7 +165,7 @@ pub struct PrunableRepo { pub repo_path: String, pub repo: String, pub paths: Ve
 /// (does not resolve to `<workspace root>/<domain>/<id>`) or `not_session_workspace` (the receipt points elsewhere,
 /// e.g. an owner directory used as a session directory).
 fn session_path(root: &Path, domain: &str, id: &str, recorded: &str) -> std::result::Result<PathBuf, &'static str> {
-    if !proposals::valid_proposal_id(id) || !util::valid_store_id(domain) { return Err("invalid_item"); }
+    if !valid_proposal_id(id) || !util::valid_store_id(domain) { return Err("invalid_item"); }
     let expected = projects::session_workspace_dir(root, domain, id);
     let meta = fs::symlink_metadata(&expected).map_err(|_| "missing")?;
     if meta.file_type().is_symlink() { return Err("symlink"); }
@@ -178,7 +178,7 @@ fn session_path(root: &Path, domain: &str, id: &str, recorded: &str) -> std::res
 }
 
 /// The card's own title, else the one recorded on the receipt.
-fn card_title(p: &proposals::ActionProposal, r: &SessionExecutionReceipt) -> String {
+fn card_title(p: &ActionProposal, r: &SessionExecutionReceipt) -> String {
     Some(p.payload.title.trim()).filter(|t| !t.is_empty()).unwrap_or(r.title.trim()).to_string()
 }
 
@@ -449,7 +449,7 @@ fn plan_session_dir(root: &Path, ctx: &Ctx, sc: &Scope, domain: &str, id: &str) 
     let Ok(Some(dom)) = Todos::new(root).lookup(domain) else { return Err(skip("invalid_item")) };
     if !sc.domains.contains(&dom) { return Err(skip("out_of_scope")); }
     let id = id.trim();
-    if !proposals::valid_proposal_id(id) { return Err(skip("invalid_item")); }
+    if !valid_proposal_id(id) { return Err(skip("invalid_item")); }
     let Ok(Some(p)) = proposals::read_proposal(root, &dom, id) else { return Err(skip("not_found")) };
     let Some(r) = p.receipt.as_ref().filter(|_| p.kind == KIND_TASK_SESSION && p.status == "executed") else { return Err(skip("not_executed")) };
     if r.workspace_reclaimed_at.is_some() { return Err(skip("already_reclaimed")); }

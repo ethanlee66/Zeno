@@ -6,7 +6,7 @@ use super::{
     save_proposal,
 };
 use crate::{
-    artifacts, events, i18n::Locale, projects, runners::{self, SessionSnapshot, SessionState},
+    artifacts, events, i18n::Locale, projects, records::runner::{self, SessionSnapshot, SessionState}, runners,
     task_session, todos::Todos, util::{self, Result, clip, iso_now},
 };
 use serde_json::{Value, json};
@@ -390,7 +390,7 @@ pub fn harvest_finished_sessions(root: &Path, dry: bool) -> Result<Value> {
 
 /// The receipt of a task-session card the harvest still has to look at (executed, not harvested, valid session).
 pub(crate) fn harvest_target(p: &ActionProposal) -> Option<&SessionExecutionReceipt> {
-    p.receipt.as_ref().filter(|r| p.kind == KIND_TASK_SESSION && p.status == "executed" && r.harvested_at.is_none() && runners::valid_session_id(&r.session_id))
+    p.receipt.as_ref().filter(|r| p.kind == KIND_TASK_SESSION && p.status == "executed" && r.harvested_at.is_none() && runner::valid_session_id(&r.session_id))
 }
 
 /// Runner snapshot of a [`harvest_target`] card (`None`: not a target, or the runner could not be reached).

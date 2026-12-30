@@ -8,14 +8,14 @@ use super::{
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
     RUNNER_STRIP_ENV, RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     events::SessionEventRecorder,
-    managed_cli::{self, ManagedSessionMeta, TurnOutput},
+    managed_cli::{self, TurnOutput},
     model_cache::saved_default_models,
     trim_opt, valid_model_token, valid_option_token, worktree_mgr,
 };
 use crate::{
     brain::providers::{self, claude::{find_binary, runner_cfg}, model_list::{CliModel, ModelList, locked}},
     events::redact,
-    runtime,
+    records::runner::ManagedSessionMeta, runtime,
     sessions::steer::TurnSteers,
     util::{self, Result, first_str, s},
 };

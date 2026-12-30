@@ -1,9 +1,9 @@
 //! What moves a dispatch record from state to state (design §7.6). Each hook runs where the event happens, in
 //! whichever process that is, and only ever moves a record forward.
-use super::store::{self, Checks, Dispatch, State};
+use super::store::{self, Checks};
 use crate::{
-    proposals::{self, ActionProposal},
-    runners::managed_cli,
+    proposals,
+    records::{card::{ActionProposal, CREATED_BY_TODO_ADE}, dispatch::{Dispatch, State}}, runners::managed_cli,
     session_store::dispatch::Records,
     sessions::queue::SessionQueueView,
     task_session,
@@ -78,7 +78,7 @@ pub(crate) fn on_queued(root: &Path, id: &str, queue: &SessionQueueView) {
 }
 
 /// The owner changed the waiting message.
-pub(crate) fn on_edited(root: &Path, id: &str, message: &str, inputs: Vec<crate::task_session::InputRef>) {
+pub(crate) fn on_edited(root: &Path, id: &str, message: &str, inputs: Vec<crate::records::task::InputRef>) {
     store::update(root, id, |d| {
         (d.message, d.inputs) = (message.into(), inputs);
         true
@@ -104,7 +104,7 @@ pub(super) fn matches(root: &Path, d: &Dispatch, p: &ActionProposal) -> bool {
     let turn = p.receipt.as_ref().map_or(0, |r| r.turn);
     if d.proposal_id.is_some() || d.state != State::Sending { return d.proposal_id.as_deref() == Some(p.id.as_str()) && d.turn == Some(turn); }
     let since = d.sent_at.as_deref().and_then(store::time).map(|t| t - chrono::Duration::seconds(1));
-    turn == 0 && p.created_by == proposals::CREATED_BY_TODO_ADE
+    turn == 0 && p.created_by == CREATED_BY_TODO_ADE
         && store::time(&p.created_at).zip(since).is_some_and(|(made, since)| made >= since)
         && store::child(root, &d.child_id).is_some_and(|c| c.target.domain == p.domain && c.target.todo_id.is_some() && c.target.todo_id == p.todo_id)
 }

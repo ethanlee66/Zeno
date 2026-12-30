@@ -3,7 +3,7 @@ use super::row_sections;
 use crate::chat_log::text::{cap_lines, one_line};
 use crate::{
     artifacts, brain, config::{Domain, Domains}, context::Context, events::{array, date, message_domain},
-    i18n::Locale, inbox_rows, projects, prompts, todos::Todos, util::{Result, s},
+    i18n::Locale, inbox_rows, projects, prompts, records::chat::ChatPermissionMode, todos::Todos, util::{Result, s},
 };
 use serde_json::Value;
 use std::path::Path;
@@ -12,20 +12,20 @@ const TODOS_MAX_LINES: usize = 20;
 const WECHAT_MAX_LINES: usize = 12;
 
 /// The permission line for a turn a plugin answers (`runners::is_external`).
-pub(super) fn external_permission_rules(loc: Locale, mode: brain::ChatPermissionMode) -> &'static str {
+pub(super) fn external_permission_rules(loc: Locale, mode: ChatPermissionMode) -> &'static str {
     prompts::text(loc, match mode {
-        brain::ChatPermissionMode::FullAccess => "chat.perm.external.full",
-        brain::ChatPermissionMode::Sandbox => "chat.perm.external.sandbox",
-        brain::ChatPermissionMode::Review => "chat.perm.external.read_only",
+        ChatPermissionMode::FullAccess => "chat.perm.external.full",
+        ChatPermissionMode::Sandbox => "chat.perm.external.sandbox",
+        ChatPermissionMode::Review => "chat.perm.external.read_only",
     })
 }
 
 pub(super) fn cli_permission_rules(loc: Locale, cfg: &brain::BrainConfig, interactive: bool) -> &'static str {
     prompts::text(loc, match cfg.chat_permission_mode {
-        brain::ChatPermissionMode::FullAccess => "chat.perm.full",
-        brain::ChatPermissionMode::Sandbox => "chat.perm.sandbox",
-        brain::ChatPermissionMode::Review if cfg.provider == "claude" && interactive => "chat.perm.review",
-        brain::ChatPermissionMode::Review => "chat.perm.background",
+        ChatPermissionMode::FullAccess => "chat.perm.full",
+        ChatPermissionMode::Sandbox => "chat.perm.sandbox",
+        ChatPermissionMode::Review if cfg.provider == "claude" && interactive => "chat.perm.review",
+        ChatPermissionMode::Review => "chat.perm.background",
     })
 }
 

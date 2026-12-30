@@ -23,15 +23,13 @@ pub(crate) use hooks::{on_design_sent, on_harvested, on_interrupted, on_edited, 
 pub use hooks::owns_turn;
 pub use queue::pump;
 pub(crate) use queue::{send_kept, send_queued};
-pub use store::{Dispatch, State, listed_targets};
+pub use store::listed_targets;
 pub use validate::{ACCEPTANCE_RANGE, MESSAGE_MAX_CHARS};
 
 use crate::{
-    chat, chat_log, chat_turns::{self, TurnBinding}, i18n,
-    proposals::ActionProposal,
+    chat_log, chat_turns::{self, TurnBinding}, i18n,
+    records::{card::ActionProposal, chat::MAIN_SESSION_ID, dispatch::{Dispatch, State, Target}, scope::Scope, task::InputRef},
     session_store::dispatch::Records,
-    sessions::Scope,
-    task_session::InputRef,
     util::{Result, clip, s},
 };
 use serde_json::{Value, json};
@@ -89,7 +87,7 @@ fn refusal_text(root: &Path, why: Refused) -> String {
 }
 
 /// Stores a waiting record, unless its target already has one waiting; `retry_of`: the record it repeats.
-fn insert(root: &Path, target: &store::Target, title: &str, d: Dispatch, retry_of: Option<&str>) -> std::result::Result<Dispatch, Refused> {
+fn insert(root: &Path, target: &Target, title: &str, d: Dispatch, retry_of: Option<&str>) -> std::result::Result<Dispatch, Refused> {
     let (_, d) = store::insert(root, target, title, d, Checks { one_waiting: true, retry_of })?;
     crate::events::log(root, &format!("Dispatched (dispatch_id={}, child_id={}, session={}, run={})", d.id, d.child_id, d.chat_session, d.run_id));
     Ok(d)
@@ -125,13 +123,13 @@ pub fn hand_off(root: &Path, h: HandOff) -> Result<Dispatch> {
     let request = crate::util::redact_secrets(h.message.trim());
     let scope = hand_off_scope(root, h.turn);
     let (target, title) = match &scope {
-        Some(sc) => (store::Target::of(sc), String::new()),
+        Some(sc) => (Target::of(sc), String::new()),
         None => {
             let domain = match h.turn.domain.as_str() {
                 "all" | "" => crate::domain_pick::infer(root, None, "", &[&[request.as_str()]])?.domain,
                 d => d.to_string(),
             };
-            (store::Target { domain, ..Default::default() }, clip(&crate::util::clean(&request), validate::TITLE_MAX_CHARS - 1))
+            (Target { domain, ..Default::default() }, clip(&crate::util::clean(&request), validate::TITLE_MAX_CHARS - 1))
         }
     };
     let context: Vec<String> = h.context.into_iter().filter(|c| !c.trim().is_empty()).collect();
@@ -159,7 +157,7 @@ pub fn adopt(root: &Path, p: &ActionProposal) -> Option<Dispatch> {
         ..Default::default()
     };
     let title = clip(&crate::util::clean(&p.payload.title), validate::TITLE_MAX_CHARS);
-    store::insert(root, &store::Target::of(&Scope::of(p)), &title, record, Checks::default()).ok().map(|(_, d)| d)
+    store::insert(root, &Target::of(&Scope::of(p)), &title, record, Checks::default()).ok().map(|(_, d)| d)
 }
 
 /// `(chat session, run)` an older card still owes its result to; `None` when it never started, was reported or already
@@ -167,7 +165,7 @@ pub fn adopt(root: &Path, p: &ActionProposal) -> Option<Dispatch> {
 pub(crate) fn unreported(root: &Path, p: &ActionProposal) -> Option<(String, String)> {
     let (chat_session, run_id, done) = match (&p.spawn, &p.chat_followup) {
         (Some(sp), _) if !sp.run_id.is_empty() => (sp.chat_session.clone(), sp.run_id.clone(), sp.followup_at.is_some()),
-        (_, Some(cf)) if p.group_id.is_none() => (cf.chat_session.clone(), format!("{}{}", crate::chat_followup::CARD_RUN_PREFIX, p.id), cf.followup_at.is_some()),
+        (_, Some(cf)) if p.group_id.is_none() => (cf.chat_session.clone(), format!("{}{}", crate::records::chat::CARD_RUN_PREFIX, p.id), cf.followup_at.is_some()),
         _ => return None,
     };
     let started = p.status == "executed" && p.receipt.as_ref().is_some_and(|r| !r.session_id.is_empty());
@@ -175,7 +173,7 @@ pub(crate) fn unreported(root: &Path, p: &ActionProposal) -> Option<(String, Str
 }
 
 /// A chat topic was deleted: its children move to the main session, which also hears about what is still running.
-pub fn on_topic_deleted(root: &Path, session: &str) { store::reparent(root, session, chat::MAIN_SESSION_ID); }
+pub fn on_topic_deleted(root: &Path, session: &str) { store::reparent(root, session, MAIN_SESSION_ID); }
 
 #[cfg(test)]
 mod tests;

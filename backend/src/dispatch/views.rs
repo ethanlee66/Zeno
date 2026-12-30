@@ -2,9 +2,13 @@
 //! and whatever the owner did in the session since.
 use super::{
     queue,
-    store::{self, Child, Dispatch, State},
+    store,
 };
-use crate::{chat, proposals::{self, ActionProposal}, session_store::dispatch::Records, util::clip};
+use crate::{
+    proposals,
+    records::{card::ActionProposal, chat::{MAIN_SESSION_ID, SpawnItem}, dispatch::{Child, Dispatch, State}},
+    session_store::dispatch::Records, util::clip,
+};
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashMap}, path::Path};
 
@@ -86,7 +90,7 @@ pub fn by_topic(root: &Path, exists: impl Fn(&str) -> bool) -> BTreeMap<String, 
     let last: HashMap<String, Dispatch> = store::records(root, Records::LastOfEachChild).into_iter().map(|d| (d.child_id.clone(), d)).collect();
     let mut out: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for mut c in store::children(root).into_iter().filter(|c| c.hidden_at.is_none()) {
-        if !exists(&c.parent_chat) { c.parent_chat = chat::MAIN_SESSION_ID.into(); }
+        if !exists(&c.parent_chat) { c.parent_chat = MAIN_SESSION_ID.into(); }
         out.entry(c.parent_chat.clone()).or_default().push(child_view(root, &c, last.get(&c.id)));
     }
     out
@@ -116,9 +120,9 @@ pub fn spawn_rows(root: &Path, session: &str, run: &str, live: impl Fn(&str) -> 
 }
 
 /// The `spawns` entry of a chat record, and the `spawn` frame of the run log.
-pub fn spawn_item(root: &Path, d: &Dispatch) -> chat::SpawnItem {
+pub fn spawn_item(root: &Path, d: &Dispatch) -> SpawnItem {
     let c = store::child(root, &d.child_id).unwrap_or_default();
-    chat::SpawnItem {
+    SpawnItem {
         proposal_id: d.proposal_id.clone(), domain: c.target.domain.clone(), title: queue::live_title(root, &c), state: d.state.as_str().into(),
         dispatch_id: Some(d.id.clone()), child_id: Some(d.child_id.clone()), todo_id: c.target.todo_id,
     }

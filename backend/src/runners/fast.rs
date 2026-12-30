@@ -6,7 +6,7 @@ use super::{
     DefaultModelSelection, ModelCatalog, ModelEntry, ModelProviderEntry,
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     events::SessionEventRecorder,
-    managed_cli::{self, ManagedSessionMeta, TurnOutput},
+    managed_cli::{self, TurnOutput},
     resident::Steers,
     trim_opt,
 };
@@ -15,7 +15,8 @@ use crate::{
     doc_extract::{self, Ooxml, PdfText, ZIP_MAGIC},
     events::redact,
     mcp,
-    mcp_binding::{self, McpBinding}, prompts::steer_engine_text, sessions::steer::TurnSteers,
+    mcp_binding::{self, McpBinding}, prompts::steer_engine_text, records::runner::ManagedSessionMeta,
+    sessions::steer::TurnSteers,
     usage::TokenUsage,
     util::{self, Result, s},
 };

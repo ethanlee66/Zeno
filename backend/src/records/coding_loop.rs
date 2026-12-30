@@ -1,4 +1,5 @@
 //! `config/events.json` → `coding_loop` (missing ⇒ defaults): default models, size caps and switches of task sessions.
+use super::{card::parse_model_options_value, runner::valid_model_token};
 use crate::util::{self, s};
 use serde::Serialize;
 use serde_json::Value;
@@ -79,8 +80,8 @@ pub fn general_from_value(g: &Value) -> GeneralConfig {
 /// `{provider, model, options?}` with valid tokens, else `None` (option pairs with invalid tokens are dropped).
 pub fn model_sel_from_value(v: &Value) -> Option<ModelSel> {
     let (provider, model) = (s(&v["provider"]).trim().to_string(), s(&v["model"]).trim().to_string());
-    if !crate::runners::valid_model_token(&provider) || !crate::runners::valid_model_token(&model) { return None; }
-    Some(ModelSel { provider, model, options: crate::proposals::parse_model_options_value(&v["options"]) })
+    if !valid_model_token(&provider) || !valid_model_token(&model) { return None; }
+    Some(ModelSel { provider, model, options: parse_model_options_value(&v["options"]) })
 }
 
 pub fn models_from_value(v: &Value) -> ModelsConfig {

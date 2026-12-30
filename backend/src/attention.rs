@@ -161,12 +161,12 @@ mod tests {
 
     #[test]
     fn rows_name_things_by_id_only() {
-        use crate::{bot, proposals::{ActionProposal, SessionProposalPayload}};
+        use crate::{bot, records::card::{ActionProposal, SessionProposalPayload}};
         let root = enabled_root();
         let r = root.path();
         let marker = "MARKER-secret-text";
         let card = ActionProposal {
-            id: "p_card0001".into(), kind: crate::proposals::KIND_TASK_SESSION.into(), domain: "personal".into(), status: "executed".into(),
+            id: "p_card0001".into(), kind: crate::records::card::KIND_TASK_SESSION.into(), domain: "personal".into(), status: "executed".into(),
             payload: SessionProposalPayload { title: marker.into(), prompt: marker.into(), ..Default::default() }, ..Default::default()
         };
         crate::proposals::save_proposal(r, &card).unwrap();

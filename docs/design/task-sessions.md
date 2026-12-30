@@ -659,7 +659,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 16.3 实现偏差（2026-12-12）
 
-实现：`backend/src/task_models.rs`（解析、可用性检查、预览、失效检测）；`verify/config.rs`（`coding_loop.models` 解析）；`verify/settings.rs`（`models` 校验与合并）；`proposals.rs`（`create_session_proposal` 写入、`validate_session_params` 重新解析、`payload.model_source`）；`runners/`（`models_api` 附 `task_defaults`）；控制台 `CodingLoopPanel.tsx`（「默认模型」）、`RunnerModelPicker.tsx`（「跟随全局默认」行、共享模型列表缓存）、`SessionApprovalCard.tsx`（来源标注、切换预览）。
+实现：`backend/src/task_models.rs`（解析、可用性检查、预览、失效检测）；`records/coding_loop.rs`（`coding_loop.models` 解析）；`verify/settings.rs`（`models` 校验与合并）；`proposals.rs`（`create_session_proposal` 写入、`validate_session_params` 重新解析、`payload.model_source`）；`runners/`（`models_api` 附 `task_defaults`）；控制台 `CodingLoopPanel.tsx`（「默认模型」）、`RunnerModelPicker.tsx`（「跟随全局默认」行、共享模型列表缓存）、`SessionApprovalCard.tsx`（来源标注、切换预览）。
 
 | # | 设计 | 实现 |
 |---|---|---|

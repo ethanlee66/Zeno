@@ -58,8 +58,8 @@ fn sse_frame(event: &str, id: Option<u64>, data: &Value) -> String {
 }
 
 struct StreamPollTick {
-    snap: zeno::runners::SessionSnapshot,
-    events: Vec<zeno::runners::events::SessionEvent>,
+    snap: zeno::records::runner::SessionSnapshot,
+    events: Vec<zeno::records::runner::SessionEvent>,
     turn_count: u32,
 }
 
@@ -481,7 +481,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
             Err(_) => return error(408, "request body timeout"),
         };
         let root = app.api.root.clone();
-        return match tokio::task::spawn_blocking(move || -> std::result::Result<zeno::task_session::InputRef, String> {
+        return match tokio::task::spawn_blocking(move || -> std::result::Result<zeno::records::task::InputRef, String> {
             let trimmed_dom = domain.trim();
             if trimmed_dom.is_empty() || trimmed_dom == "all" {
                 return Err("domain 必须为单一明确域".into());
@@ -491,7 +491,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
                 return Err(format!("unknown domain: {trimmed_dom}"));
             };
             let meta = zeno::attachments::store_upload(&root, &dom, if todo_id.is_empty() { &session } else { &todo_id }, &name, &bytes)?;
-            let r = zeno::task_session::InputRef::source_attachment(&meta.source_id, &meta.sha256);
+            let r = zeno::records::task::InputRef::source_attachment(&meta.source_id, &meta.sha256);
             let mut resolved = zeno::task_session::resolve_inputs(&root, &dom, &[r])?;
             resolved.pop().ok_or_else(|| "无法解析上传附件".into())
         }).await {
@@ -577,7 +577,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
     if native_post && path == "/api/chat/attach" {
         let body = match read_json_obj(request, 100_000, false).await { Ok(v) => v, Err(r) => return r };
         let sid = body["session_id"].as_str().unwrap_or("").trim().to_string();
-        if !zeno::chat::valid_session_id(&sid) { return error_tr(&app.api.root, 400, "invalid_session_id"); }
+        if !zeno::records::chat::valid_session_id(&sid) { return error_tr(&app.api.root, 400, "invalid_session_id"); }
         let after_seq = body["after_seq"].as_u64().unwrap_or(0);
         let (sub, rx) = sse_channel();
         match zeno::chat::run_log(&sid) {

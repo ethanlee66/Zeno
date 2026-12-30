@@ -29,8 +29,12 @@ use crate::{
     git_tools::valid_git_ref, http::Http,
     brain::providers,
     events::redact,
+    records::runner::{
+        ManagedSessionMeta, RUNNER_STRIP_ENV, SessionMessage, SessionSnapshot, SessionState, valid_model_token, valid_option_token,
+        valid_runner_name, valid_session_id,
+    },
     runtime,
-    util::{self, Result, check_token, first_str, s},
+    util::{self, Result, first_str, s, trim_opt},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,20 +42,6 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-
-/// Host-agent environment variables stripped before launching an unbound task runner child process.
-pub const RUNNER_STRIP_ENV: &[&str] = &[
-    "ELECTRON_RUN_AS_NODE",
-    "CLAUDECODE",
-    "GEMINI_HOME",
-    "CODEX_THREAD_ID",
-    "CLAUDE_CODE_*",
-    "ANTIGRAVITY_*",
-    "AGY_*",
-    "CODEX_SANDBOX*",
-    "ZENO_BIND_*",
-    "ZENO_MCP_ACTOR",
-];
 
 /// Strip list when the session intentionally exports `ZENO_BIND_DOMAIN` and `ZENO_BIND_PERMISSION_MODE` in `extra_env`
 /// (`runtime::run_controlled` runs `strip_env` after `extra_env`, so `"ZENO_BIND_*"` would delete them).
@@ -164,7 +154,7 @@ pub(crate) fn bound_mcp_spec_for_session(
 
 pub(crate) fn bound_mcp_spec_for_meta(
     root: &Path,
-    meta: &managed_cli::ManagedSessionMeta,
+    meta: &ManagedSessionMeta,
 ) -> Option<BoundMcpSpec> {
     if meta.is_chat() && let Some(chat_sid) = meta.resolved_chat_session_id() {
         let command = providers::mcp_binary_path().to_string_lossy().into_owned();
@@ -222,7 +212,7 @@ pub(crate) fn session_env_and_strip_for(
 
 pub(crate) fn session_env_and_strip_for_meta(
     root: &Path,
-    meta: &managed_cli::ManagedSessionMeta,
+    meta: &ManagedSessionMeta,
 ) -> (BTreeMap<String, String>, &'static [&'static str]) {
     if meta.is_chat() && let Some(chat_sid) = meta.resolved_chat_session_id() {
         let mut env = BTreeMap::new();
@@ -263,7 +253,7 @@ pub(crate) struct ScopedRepoMounts {
 
 pub(crate) fn scoped_repo_mounts(
     root: &Path,
-    meta: &managed_cli::ManagedSessionMeta,
+    meta: &ManagedSessionMeta,
 ) -> ScopedRepoMounts {
     let slot_dir = worktree_mgr::session_worktree_slot(root, &meta.session_id);
     let is_chat_all = meta.is_chat()
@@ -281,7 +271,7 @@ pub(crate) fn scoped_repo_mounts(
     if slot_dir.is_dir() {
         out.worktree_slot = Some(slot_dir);
     }
-    let uses_repo_catalog = meta.workspace_kind == crate::task_session::SESSION_DIR
+    let uses_repo_catalog = meta.workspace_kind == crate::records::task::SESSION_DIR
         || !meta.attached_worktrees.is_empty()
         || out.worktree_slot.is_some();
     if !uses_repo_catalog {
@@ -399,7 +389,7 @@ pub struct StartSessionRequest {
     pub inputs_dir: Option<String>,
     /// Structured attachments associated with Turn 1 so the UI timeline renders per-turn attachment chips directly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub turn_inputs: Vec<crate::task_session::InputRef>,
+    pub turn_inputs: Vec<crate::records::task::InputRef>,
     /// Who wrote Turn 1 (`next_input::VIA_*`); bookkeeping of managed sessions, not sent to external runners.
     #[serde(skip)]
     pub via: Option<String>,
@@ -431,112 +421,18 @@ pub struct StartSessionResult {
     pub app_opened: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionState {
-    Running,
-    #[default]
-    Idle,
-    Completed,
-    Failed,
-    Cancelled,
-}
-
-impl SessionState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Idle => "idle",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "running" | "working" | "in_progress" | "executing" | "queued" | "pending" | "waiting" | "preparing" | "starting" => Self::Running,
-            "completed" | "done" | "succeeded" | "success" => Self::Completed,
-            "failed" | "error" => Self::Failed,
-            "cancelled" | "canceled" | "aborted" | "interrupted" | "rolled_back" => Self::Cancelled,
-            _ => Self::Idle,
-        }
-    }
-
-    pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
-    }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct SessionMessage {
-    pub role: String,
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn: Option<u32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub inputs: Vec<crate::task_session::InputRef>,
-    /// Who wrote a user message (`next_input::VIA_*`); `None` in sessions older than the field and for external runners.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<String>,
-    /// The predicted next input an assistant message ended with (taken out of `text`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next: Option<crate::next_input::NextInput>,
-    /// Local pictures an assistant message refers to, copied into the session's attachments.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub images: Vec<crate::chat_attachments::reply_images::ReplyImage>,
-    /// The owner may change this message and send it again. Set in views only, never stored.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub editable: bool,
-    /// A user message that went into the turn while it ran, after the one that started it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub steer: bool,
-}
-
 /// How a follow-up enters the session: what the timeline shows, who wrote it and what it authorizes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FollowupMeta<'a> {
     /// Text shown in the timeline when it differs from the message the agent gets.
     pub display: Option<&'a str>,
-    pub inputs: &'a [crate::task_session::InputRef],
+    pub inputs: &'a [crate::records::task::InputRef],
     pub via: Option<&'a str>,
     pub release_ok: bool,
     /// The agent may only write a plan; its closing note says so.
     pub plan_only: bool,
     /// Removes this turn and the later ones first (managed sessions only).
     pub rewind_turn: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SessionSnapshot {
-    pub state: SessionState,
-    /// The running turn needs an answer or an approval, given in the runner's own app (`link`).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub waiting_for_owner: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<String>,
-    #[serde(default)]
-    pub messages: Vec<SessionMessage>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub link: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub worktree_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub progress: Option<events::SessionProgress>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -609,26 +505,6 @@ pub trait TaskRunner: Send + Sync {
 
 /// Most messages one status answer carries.
 pub const MAX_STATUS_MESSAGES: usize = 200;
-
-pub fn trim_opt(raw: Option<&str>) -> Option<&str> {
-    raw.map(str::trim).filter(|v| !v.is_empty())
-}
-
-pub fn valid_session_id(id: &str) -> bool {
-    check_token(id, 4, 128, |b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
-}
-
-pub fn valid_model_token(raw: &str) -> bool {
-    check_token(raw, 1, 128, |b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'[' | b']'))
-}
-
-pub fn valid_option_token(raw: &str) -> bool {
-    check_token(raw, 1, 64, |b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-}
-
-pub fn valid_runner_name(raw: &str) -> bool {
-    check_token(raw, 1, 48, |b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
-}
 
 pub fn parse_json_output(stdout: &str) -> Option<Value> {
     let t = stdout.trim();

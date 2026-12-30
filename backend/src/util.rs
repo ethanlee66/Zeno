@@ -711,6 +711,10 @@ pub(crate) fn trim_or(v: &Value, default: &str) -> String {
     if t.is_empty() { default.into() } else { t.into() }
 }
 
+pub fn trim_opt(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|v| !v.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

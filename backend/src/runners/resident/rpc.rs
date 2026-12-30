@@ -1,6 +1,6 @@
 //! JSON-RPC over stdio with a process that serves many sessions at once.
 use super::{ChildIo, Profile, lock, read_lines};
-use crate::{events, runners::RUNNER_STRIP_ENV, runtime, util};
+use crate::{events, records::runner::RUNNER_STRIP_ENV, runtime, util};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},

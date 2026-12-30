@@ -15,8 +15,8 @@
 //! off is completed by the next one, and a later run finds nothing.
 use crate::{
     dispatch,
-    proposals::{self, ActionProposal},
-    todos::{self, Todos},
+    proposals,
+    records::card::{ActionProposal, CREATED_BY_DISPATCH, KIND_TASK_SESSION}, todos::{self, Todos},
     util::{self, Lock, Result, rx, s},
 };
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ pub struct Plan {
 
 /// A card nobody started. One Zeno is starting itself belongs to its dispatch record (`dispatch::queue::recover`).
 fn waiting(p: &ActionProposal) -> bool {
-    p.kind == proposals::KIND_TASK_SESSION && p.status == "pending_approval" && p.created_by != proposals::CREATED_BY_DISPATCH
+    p.kind == KIND_TASK_SESSION && p.status == "pending_approval" && p.created_by != CREATED_BY_DISPATCH
 }
 fn unfinished(group: &Value) -> bool { matches!(s(&group["status"]).as_str(), "pending" | "running" | "partial" | "summarizing") }
 

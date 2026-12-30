@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    proposals::{self, ActionProposal, CreateSessionProposalInput},
-    task_session::WORKTREE,
+    proposals::{self, CreateSessionProposalInput},
+    records::{card::ActionProposal, coding_loop, task::{EXPLICIT, RUNNER_DEFAULT, WORKTREE}},
     testkit::{fake_runner_models, root_with_domains, set_runner_models, set_task_models},
     util,
 };
@@ -59,19 +59,19 @@ fn resolution_order_is_explicit_type_global_then_runner() {
     };
     assert_eq!(run(&all, WORKTREE, Some(sel("codex", "gpt-5")), &mut ok, &mut stale), (Some("gpt-5".into()), EXPLICIT));
     assert_eq!(run(&all, WORKTREE, None, &mut ok, &mut stale), (Some(OPUS.into()), TYPE_DEFAULT));
-    assert_eq!(run(&all, crate::task_session::REPO, None, &mut ok, &mut stale), (Some(OPUS.into()), TYPE_DEFAULT), "repo is a code task too");
+    assert_eq!(run(&all, crate::records::task::REPO, None, &mut ok, &mut stale), (Some(OPUS.into()), TYPE_DEFAULT), "repo is a code task too");
     assert_eq!(run(&all, SESSION_DIR, None, &mut ok, &mut stale), (Some(NEON.into()), GLOBAL_DEFAULT), "unset type ⇒ global");
-    let pinned = ModelsConfig { general: TypeModel::RunnerDefault(config::RUNNER_DEFAULT_TOKEN), ..all.clone() };
+    let pinned = ModelsConfig { general: TypeModel::RunnerDefault(coding_loop::RUNNER_DEFAULT_TOKEN), ..all.clone() };
     assert_eq!(run(&pinned, SESSION_DIR, None, &mut ok, &mut stale), (None, RUNNER_DEFAULT), "runner_default skips the global default");
     assert_eq!(run(&ModelsConfig::default(), WORKTREE, None, &mut ok, &mut stale), (None, RUNNER_DEFAULT));
     assert_eq!(task_type(SESSION_DIR), GENERAL);
     assert_eq!(task_type(WORKTREE), CODE);
     // Parsing: tokens are validated, `"runner_default"` only means something on type rows.
-    let parsed = config::models_from_value(&json!({"default": "runner_default", "code": "runner_default", "general": {"provider": "claudeAgent", "model": OPUS, "options": {"effort": "high", "bad key": "x"}}}));
+    let parsed = coding_loop::models_from_value(&json!({"default": "runner_default", "code": "runner_default", "general": {"provider": "claudeAgent", "model": OPUS, "options": {"effort": "high", "bad key": "x"}}}));
     assert_eq!(parsed.default, None);
-    assert_eq!(parsed.code, TypeModel::RunnerDefault(config::RUNNER_DEFAULT_TOKEN));
+    assert_eq!(parsed.code, TypeModel::RunnerDefault(coding_loop::RUNNER_DEFAULT_TOKEN));
     assert_eq!(parsed.general, TypeModel::Model(ModelSel { options: [("effort".to_string(), "high".to_string())].into(), ..sel("claudeAgent", OPUS) }));
-    assert_eq!(config::models_from_value(&json!({"code": {"provider": "-x y", "model": "m"}})).code, TypeModel::Inherit);
+    assert_eq!(coding_loop::models_from_value(&json!({"code": {"provider": "-x y", "model": "m"}})).code, TypeModel::Inherit);
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn stale_selections_fall_through_and_are_logged() {
     assert_eq!(resolve(&r, SESSION_DIR, None), (None, RUNNER_DEFAULT), "everything stale ⇒ runner default, no error");
     let card = proposals::create_session_proposal(&r, ask(Some(SESSION_DIR), "调研")).unwrap();
     assert_eq!(model_of(&card), (None, None, RUNNER_DEFAULT));
-    assert_eq!(stale_keys(&r, &config::load(&r)), vec!["default", GENERAL]);
+    assert_eq!(stale_keys(&r, &coding_loop::load(&r)), vec!["default", GENERAL]);
 }
 
 #[test]
@@ -185,7 +185,7 @@ const MOCK: &str = "external:mock";
 
 #[test]
 fn models_by_runner_parses_entries_and_serialises_in_the_stored_shape() {
-    let cfg = config::from_value(&json!({"models": {"default": {"provider": "antigravity", "model": NEON}}, "models_by_runner": {
+    let cfg = coding_loop::from_value(&json!({"models": {"default": {"provider": "antigravity", "model": NEON}}, "models_by_runner": {
         "agy": {"code": {"provider": "agy", "model": NEON}, "general": "runner_default", "updated_at": "2026-12-15T10:00:00+08:00"},
         "external:t3": {}, "": {"code": {"provider": "agy", "model": NEON}}, "codex": "runner_default",
     }}));
@@ -194,10 +194,10 @@ fn models_by_runner_parses_entries_and_serialises_in_the_stored_shape() {
     assert_eq!((agy.models.default.as_ref(), &agy.models.code, agy.updated_at.as_deref()), (None, &TypeModel::Model(sel("agy", NEON)), Some("2026-12-15T10:00:00+08:00")));
     assert_eq!(serde_json::to_value(agy).unwrap(), json!({"default": null, "code": {"provider": "agy", "model": NEON, "options": {}}, "general": "runner_default", "updated_at": "2026-12-15T10:00:00+08:00"}));
     assert_eq!(serde_json::to_value(&cfg.models_by_runner["external:t3"]).unwrap(), json!({"default": null, "code": null, "general": null, "updated_at": null}));
-    assert_eq!(config::models_for(&cfg, "external:t3"), ModelsConfig::default(), "an empty entry is authoritative: no legacy fall-through");
-    assert_eq!(config::models_for(&cfg, "codex"), cfg.models, "no entry ⇒ legacy block");
-    assert_eq!(config::models_for(&cfg, ""), cfg.models, "empty runner id ⇒ legacy block");
-    assert_eq!((config::models_path(&cfg, "agy"), config::models_path(&cfg, "codex")), ("coding_loop.models_by_runner.agy".to_string(), "coding_loop.models".to_string()));
+    assert_eq!(coding_loop::models_for(&cfg, "external:t3"), ModelsConfig::default(), "an empty entry is authoritative: no legacy fall-through");
+    assert_eq!(coding_loop::models_for(&cfg, "codex"), cfg.models, "no entry ⇒ legacy block");
+    assert_eq!(coding_loop::models_for(&cfg, ""), cfg.models, "empty runner id ⇒ legacy block");
+    assert_eq!((coding_loop::models_path(&cfg, "agy"), coding_loop::models_path(&cfg, "codex")), ("coding_loop.models_by_runner.agy".to_string(), "coding_loop.models".to_string()));
 }
 
 #[test]
@@ -245,9 +245,9 @@ fn preview_is_keyed_on_the_listed_runner_id() {
 fn stale_keys_and_skip_log_use_the_active_entry() {
     let (_tmp, r) = env();
     standard_models(&r);
-    assert_eq!(stale_keys(&r, &config::load(&r)), Vec::<&str>::new());
+    assert_eq!(stale_keys(&r, &coding_loop::load(&r)), Vec::<&str>::new());
     set_runner_models(&r, MOCK, json!({"default": {"provider": "antigravity", "model": "gemini-retired"}, "code": {"provider": "claudeAgent", "model": OPUS}}));
-    assert_eq!(stale_keys(&r, &config::load(&r)), vec!["default"], "the legacy block is clean; the active entry is not");
+    assert_eq!(stale_keys(&r, &coding_loop::load(&r)), vec!["default"], "the legacy block is clean; the active entry is not");
     assert_eq!(resolve(&r, SESSION_DIR, None), (None, RUNNER_DEFAULT));
     assert!(util::read_text(&r.join("state/events.log")).unwrap().contains("coding_loop.models_by_runner.external:mock.default = antigravity/gemini-retired"));
 }

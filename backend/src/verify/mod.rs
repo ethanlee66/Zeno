@@ -1,5 +1,4 @@
 //! Task-session configuration, repository self-check policy, git status helpers, and design-first plan endpoints.
-pub mod config;
 pub mod design;
 pub mod evidence;
 pub mod git_snap;
@@ -7,7 +6,7 @@ pub mod policy;
 pub mod settings;
 
 use crate::{
-    http::Http, proposals, todos::Todos,
+    http::Http, records::card::valid_proposal_id, todos::Todos,
     util::{self, Result, iso_now},
 };
 use serde_json::{Value, json};
@@ -43,7 +42,7 @@ pub fn route(root: &Path, method: &str, path: &str, body: &Value) -> Option<Resu
         _ => return None,
     };
     Some((|| {
-        if !proposals::valid_proposal_id(pid) {
+        if !valid_proposal_id(pid) {
             return Ok(err(400, "invalid", "proposal id 格式无效"));
         }
         let Some(domain) = (!matches!(raw_dom.trim(), "" | "all"))

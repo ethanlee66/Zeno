@@ -3,12 +3,12 @@
 use super::{
     cli::{CliDeltaGate, session_title},
     engine_pref::external_effort_options,
-    records::NativeHandle,
     turn::{TurnCtx, TurnError, TurnState, upsert_tool_event},
 };
 use crate::{
-    brain::{BrainConfig, ChatPermissionMode}, events::redact, prompts,
-    runners::{self, ModelCatalog, SessionMessage, SessionState, TaskRunner}, util,
+    brain::BrainConfig, events::redact, prompts,
+    records::{chat::{ChatPermissionMode, NativeHandle}, runner::{SessionMessage, SessionState}},
+    runners::{self, ModelCatalog, TaskRunner}, util,
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::{Duration, Instant}};
@@ -161,7 +161,7 @@ impl ExternalTurn<'_> {
             workspace_path: workspace.to_string_lossy().into_owned(),
             title: session_title(ctx),
             prompt: full_prompt.to_string(),
-            workspace_kind: crate::task_session::SESSION_DIR.into(),
+            workspace_kind: crate::records::task::SESSION_DIR.into(),
             design_only: self.is_review(),
             use_worktree: false,
             domain: Some(ctx.domain.clone()),

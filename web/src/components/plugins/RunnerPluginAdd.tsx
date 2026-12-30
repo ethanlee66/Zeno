@@ -5,7 +5,7 @@ import type { ExternalRunnerConfig } from "../../types";
 import { FieldError, LabeledField } from "../FormBits";
 import { Button, Collapsible, Input } from "../ui";
 
-// Mirrors backend `runners::valid_runner_name`: 1–48 chars of a–z, 0–9, -, _, not starting with "-".
+// Mirrors backend `records::runner::valid_runner_name`: 1–48 chars of a–z, 0–9, -, _, not starting with "-".
 const NAME_RE = /^[a-z0-9_][a-z0-9_-]{0,47}$/;
 const EMPTY = { name: "", label: "", command: "", args: "" };
 

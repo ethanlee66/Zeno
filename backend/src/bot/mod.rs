@@ -2,7 +2,7 @@
 pub mod cards;
 pub mod feishu;
 
-use crate::{attention::{self, Event}, http::Http, events::{self, redact}, proposals::ActionProposal, todos::Todos, util::{self, Result}};
+use crate::{attention::{self, Event}, http::Http, events::{self, redact}, records::card::ActionProposal, todos::Todos, util::{self, Result}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Mutex};
@@ -245,8 +245,8 @@ pub(crate) mod tests {
 
     pub(crate) fn sample_session(domain: &str, id: &str) -> ActionProposal {
         ActionProposal {
-            id: id.into(), kind: crate::proposals::KIND_TASK_SESSION.into(), domain: domain.into(), status: "executed".into(), content_hash: "h".into(), created_by: "test".into(),
-            payload: crate::proposals::SessionProposalPayload { repo_name: "demo".into(), repo_path: "/tmp/demo".into(), title: format!("{domain} task"), prompt: "p".into(), ..Default::default() },
+            id: id.into(), kind: crate::records::card::KIND_TASK_SESSION.into(), domain: domain.into(), status: "executed".into(), content_hash: "h".into(), created_by: "test".into(),
+            payload: crate::records::card::SessionProposalPayload { repo_name: "demo".into(), repo_path: "/tmp/demo".into(), title: format!("{domain} task"), prompt: "p".into(), ..Default::default() },
             ..Default::default()
         }
     }

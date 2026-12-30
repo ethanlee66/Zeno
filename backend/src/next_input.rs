@@ -5,10 +5,10 @@
 //! * Merging, pushing and publishing need the owner to name them ([`authorizes_release`]); otherwise the session's
 //!   `git push` is locked ([`push_lock_env`]).
 //! * [`stats`] compares the predictions with what the owner really sent, per domain.
-use crate::i18n::Locale;
+use crate::{i18n::Locale, records::runner::NextInput};
 use crate::{prompts, util::{self, Result}};
 use fancy_regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,13 +32,6 @@ pub const VIA_DISPATCH: &str = "zeno_chat";
 /// The owner clicked an action of a to-do's card (`crate::todo_card`). Zeno worded it, so the same holds as for
 /// [`VIA_DISPATCH`].
 pub const VIA_CARD: &str = "card";
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct NextInput {
-    pub kind: String,
-    pub text: String,
-}
 
 fn one_line(raw: &str) -> String {
     util::redact_secrets(&raw.split_whitespace().collect::<Vec<_>>().join(" "))

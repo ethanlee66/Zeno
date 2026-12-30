@@ -1,6 +1,6 @@
 //! Stored replies that still lack their pictures (`chat_attachments::reply_images::backfill`).
 use super::{read, sql_err, to_text, write};
-use crate::{chat_attachments::reply_images::ReplyImage, util::Result};
+use crate::{records::chat::ReplyImage, util::Result};
 use rusqlite::params;
 use std::path::Path;
 

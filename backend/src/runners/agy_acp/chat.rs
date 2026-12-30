@@ -4,14 +4,15 @@ use super::{
     resident::{self, Profile},
 };
 use crate::{
-    brain::{BrainConfig, ChatPermissionMode, providers},
+    brain::{BrainConfig, providers},
     chat_turns,
     events,
     i18n::Locale,
-    mcp_binding, runners::{questions::{Question, choice_text}, trim_opt, valid_session_id, worktree_mgr},
+    mcp_binding, records::{chat::ChatPermissionMode, runner::valid_session_id},
+    runners::{questions::{Question, choice_text}, worktree_mgr},
     runtime,
     usage::TokenUsage,
-    util,
+    util::{self, trim_opt},
 };
 use std::{
     fs,

@@ -667,7 +667,7 @@ fn fast_runner_retries_before_tools_but_not_after_tool_side_effects() {
 fn progress_accumulator_tracks_retry_event_status() {
     let mut acc = crate::runners::events::ProgressAccumulator::default();
     acc.ingest(&[
-        crate::runners::events::SessionEvent {
+        crate::records::runner::SessionEvent {
             seq: 1,
             turn: 1,
             kind: "tool_start".into(),
@@ -675,7 +675,7 @@ fn progress_accumulator_tracks_retry_event_status() {
             name: Some("Bash".into()),
             ..Default::default()
         },
-        crate::runners::events::SessionEvent {
+        crate::records::runner::SessionEvent {
             seq: 2,
             turn: 1,
             kind: "retry".into(),
@@ -741,7 +741,7 @@ exit 0
         "Ask Zeno retry",
         "",
         "",
-        crate::brain::ChatPermissionMode::FullAccess,
+        crate::records::chat::ChatPermissionMode::FullAccess,
         None,
         None,
         None,

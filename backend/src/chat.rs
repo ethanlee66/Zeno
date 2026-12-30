@@ -1,7 +1,12 @@
 //! "Ask Zeno": the conversational assistant with SSE streaming and restricted tool calling.
 use crate::{
     chat_log::record_chat_action, chat_permissions, chat_queue, chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
-    chat_turns, events::{self, redact}, http::Http, i18n::Locale, prompts, util::{self, Result, first_str, s},
+    chat_turns, events::{self, redact}, http::Http, i18n::Locale, prompts,
+    records::chat::{
+        ChatRecord, ChatSession, ChatThoughtRecord, ChatToolRecord, EnginePref, FOLLOWUP_CHANNEL, FollowupTurn, MAIN_SESSION_ID,
+        ROLE_SUBAGENT_REPORT, SpawnItem, valid_session_id,
+    },
+    util::{self, Result, first_str, s},
 };
 use serde_json::{Value, json};
 use std::{cell::RefCell, path::Path, sync::{Arc, LazyLock, OnceLock, atomic::{AtomicU64, Ordering}}};
@@ -16,7 +21,6 @@ mod history;
 mod old_cards;
 mod pi;
 mod receipts;
-mod records;
 mod retrieval;
 mod rewind;
 mod row_sections;
@@ -29,10 +33,6 @@ mod turn;
 mod tests;
 
 pub use engine_pref::engines;
-pub use records::{
-    ChatRecord, ChatSession, ChatThoughtRecord, ChatToolRecord, EnginePref, FOLLOWUP_CHANNEL, FollowupTurn,
-    NativeResumeContext, ROLE_SUBAGENT_REPORT, SpawnItem, valid_session_id,
-};
 pub use runs::{ChatTicket, cancel_run, cancel_session_run_with, run_log, session_running, steer_run};
 pub use sessions::{
     append_session_event, delete_session, ensure_main_session, get_main_session, get_session,
@@ -46,7 +46,6 @@ use runs::{RunFlags, active_run_logs, with_coord};
 use turn::{TurnCtx, TurnError, TurnState, close_steers, finalize_turn, prepare_turn, turn_metas};
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
-pub const MAIN_SESSION_ID: &str = "main";
 pub const CANCELLED_MARKER: &str = "（已中止生成）";
 pub const MAIN_HISTORY_DEFAULT: i64 = 30;
 const MAX_TOOL_TURNS: usize = 4;

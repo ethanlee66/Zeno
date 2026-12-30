@@ -1,6 +1,6 @@
 //! Where the Codex CLI executable is.
 use super::resolve_binary;
-use crate::{runners::trim_opt, runtime, util::{self, Result, expand, s}};
+use crate::{runtime, util::{self, Result, expand, s, trim_opt}};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 

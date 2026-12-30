@@ -2,8 +2,9 @@
 use super::EnginePref;
 use crate::{
     brain::{self, fast, providers::{self, agy}}, events::redact, http::Http,
-    runners::{self, ModelCatalog, external::external_entries, registry}, task_models, task_session::SESSION_DIR,
-    util::{self, Result, s}, verify::config::{ModelSel, model_sel_from_value},
+    records::{coding_loop::{ModelSel, model_sel_from_value}, task::SESSION_DIR},
+    runners::{self, ModelCatalog, external::external_entries, registry}, task_models,
+    util::{self, Result, s},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};

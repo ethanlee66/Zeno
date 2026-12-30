@@ -3,15 +3,14 @@
 //! progress summaries and a structured session detail inspector.
 use super::{
     SessionMessage, SessionSnapshot, SessionState,
-    managed_cli::{self, ManagedSessionMeta},
+    managed_cli,
     trim_opt,
 };
 use crate::{
-    session_store::runner as store,
+    records::runner::{ManagedSessionMeta, SessionEvent, SessionProgress}, session_store::runner as store,
     tool_args,
     util::{self, Result, first_str, first_text, iso_now, s},
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -31,49 +30,6 @@ const TEXT_FLUSH_BYTES: usize = 240;
 const PROGRESS_EVENTS: usize = 1000;
 const TAIL_PAGE: usize = 1000;
 const TAIL_MESSAGES: usize = 200;
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct SessionEvent {
-    pub seq: u64,
-    pub turn: u32,
-    pub ts: String,
-    /// `turn_start` | `tool_start` | `tool_done` | `text` | `thinking` | `error` | `retry` | `turn_end` | `rewind`
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub step_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub arguments: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ok: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duration_ms: Option<u64>,
-    /// `rewind`: the turns from this one on were removed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub from_turn: Option<u32>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct SessionProgress {
-    pub step_count: usize,
-    pub active_steps: usize,
-    pub completed_steps: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub current_label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub current_detail: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub elapsed_seconds: Option<u64>,
-}
 
 impl SessionEvent {
     /// Fills in how the turn ended (the `turn_end` event of [`SessionEventRecorder::close_turn`]).

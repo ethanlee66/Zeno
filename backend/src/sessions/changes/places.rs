@@ -2,8 +2,8 @@
 use super::super::Scope;
 use crate::{
     git_tools::{is_hex_oid, resolve_worktree_path},
-    proposals::{self, ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt},
-    task_session, util, worktrees::canonical,
+    proposals,
+    records::{card::{ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt}, task}, util, worktrees::canonical,
 };
 use std::{collections::HashSet, path::{Path, PathBuf}};
 
@@ -48,10 +48,10 @@ fn of_receipt(root: &Path, p: &ActionProposal, r: &SessionExecutionReceipt, out:
         let (repo, branch, kind) = (dir_of(&r.repo_path), clean(r.branch.as_deref()), p.payload.kind());
         let oid = |v: &Option<String>| clean(v.as_deref()).filter(|v| is_hex_oid(v));
         let recorded = clean(r.worktree_path.as_deref()).map(|w| dir_of(&w));
-        if kind == task_session::WORKTREE || recorded.as_ref().is_some_and(|w| *w != repo) {
+        if kind == task::WORKTREE || recorded.as_ref().is_some_and(|w| *w != repo) {
             let dir = recorded.or_else(|| resolve_worktree_path(root, &repo, branch.as_deref()?).ok().filter(|w| *w != repo));
             out.push(Place::worktree(repo, dir, Origin { branch, base_ref: clean(r.worktree.as_deref()), base_sha: oid(&r.base_sha) }, oid(&r.head_sha)));
-        } else if kind == task_session::REPO && repo.join(".git").exists() {
+        } else if kind == task::REPO && repo.join(".git").exists() {
             out.push(Place { id: id_of(&repo), repo, work: Work::InPlace { base_sha: oid(&r.base_sha), ended_at: clean(r.harvested_at.as_deref()) } });
         }
     }

@@ -1,5 +1,5 @@
 //! The records of a chat: messages, spawned items, follow-up turns, and the handle of a native CLI session.
-use crate::{brain, chat_attachments::{ChatAttachment, reply_images::ReplyImage}, usage::TokenUsage, util};
+use crate::{usage::TokenUsage, util};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -27,11 +27,11 @@ pub struct EnginePref {
 }
 
 impl EnginePref {
-    pub(super) fn native_context(&self, permission_mode: brain::ChatPermissionMode) -> NativeResumeContext {
+    pub(crate) fn native_context(&self, permission_mode: ChatPermissionMode) -> NativeResumeContext {
         let t = |v: &str| v.trim().to_string();
         NativeResumeContext { permission_mode, model: t(&self.model), effort: t(&self.effort), instance: t(&self.instance), rules: RULES_REV }
     }
-    pub(super) fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         format!("{} · {}", self.provider, if self.model.is_empty() { "默认" } else { &self.model })
     }
 }
@@ -154,7 +154,7 @@ pub struct SpawnItem {
 
 impl SpawnItem {
     /// From a `spawn` frame; the frame's state (`waiting`) is only true at that moment, so it is not kept.
-    pub(super) fn from_frame(f: &Value) -> Self { Self { state: String::new(), ..serde_json::from_value(f.clone()).unwrap_or_default() } }
+    pub(crate) fn from_frame(f: &Value) -> Self { Self { state: String::new(), ..serde_json::from_value(f.clone()).unwrap_or_default() } }
 }
 
 /// A report turn built by `crate::chat_followup`: `message` is the server-built template the engine
@@ -171,7 +171,7 @@ pub struct FollowupTurn {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeResumeContext {
-    pub permission_mode: brain::ChatPermissionMode,
+    pub permission_mode: ChatPermissionMode,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -185,18 +185,18 @@ pub struct NativeResumeContext {
 
 /// Raised when the chat rules change what Zeno may do: a resumed native session only knows the rules it was started
 /// with, so older ones start afresh (with the conversation's history).
-pub(super) const RULES_REV: u32 = 2;
+pub(crate) const RULES_REV: u32 = 2;
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct NativeHandle {
-    pub(super) provider: String,
-    pub(super) session_id: String,
-    pub(super) context: Option<NativeResumeContext>,
+pub(crate) struct NativeHandle {
+    pub(crate) provider: String,
+    pub(crate) session_id: String,
+    pub(crate) context: Option<NativeResumeContext>,
 }
 
 impl NativeHandle {
     /// An empty id clears the session's native conversation.
-    pub(super) fn store_in(&self, sess: &mut ChatSession) {
+    pub(crate) fn store_in(&self, sess: &mut ChatSession) {
         let on = !self.session_id.trim().is_empty();
         sess.native_session_id = on.then(|| self.session_id.clone());
         sess.native_provider = on.then(|| self.provider.clone());
@@ -232,3 +232,39 @@ pub struct ChatSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_resume_ctx: Option<NativeResumeContext>,
 }
+
+/// What Ask Zeno may do. Background triage has no choice: it reads files and uses the Zeno MCP tools, nothing else.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatPermissionMode { #[default] Review, Sandbox, FullAccess }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentKind { #[default] Image, File }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChatAttachment {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    /// Missing on records written before documents existed: those are images.
+    #[serde(default)]
+    pub kind: AttachmentKind,
+}
+
+impl ChatAttachment { pub fn is_file(&self) -> bool { self.kind == AttachmentKind::File } }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplyImage {
+    /// The link target as written, without `<>`.
+    pub src: String,
+    /// The attachment; null when the original was already gone.
+    pub id: Option<String>,
+}
+
+pub const MAIN_SESSION_ID: &str = "main";
+
+/// Batch / `run_id` prefix of a session that an older task card started.
+pub const CARD_RUN_PREFIX: &str = "card:";

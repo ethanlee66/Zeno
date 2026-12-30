@@ -5,7 +5,7 @@ use super::{
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     agy_acp::{AcpError, AcpEventSink, AcpMcpServer, AcpToolEvent, AcpTurnRequest},
     events::SessionEventRecorder,
-    managed_cli::{self, ManagedSessionMeta, TurnOutput},
+    managed_cli::{self, TurnOutput},
     model_cache::saved_default_models,
     resident::{self, Profile},
     trim_opt, valid_model_token, worktree_mgr,
@@ -13,7 +13,7 @@ use super::{
 use crate::{
     brain::providers::{self, agy::{MODELS, efforts_of, extract_denied_actions, find_binary, launch_effort, normalize_selection, probe_cli_models, runner_cfg}, model_list::CliModel},
     events::redact,
-    runtime,
+    records::runner::ManagedSessionMeta, runtime,
     util::{self, Result, first_str, s},
 };
 use serde_json::{Value, json};

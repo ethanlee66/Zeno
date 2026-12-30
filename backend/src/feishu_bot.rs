@@ -3,9 +3,10 @@
 use crate::{i18n::{Locale, tr}, runtime::locale};
 use crate::{
     bot::{self, BotConfig, BotTransport, cards, domain_allowed, feishu::{FeishuTransport, pick}, restricted_domain},
-    chat::{self, ChatTicket, MAIN_SESSION_ID},
+    chat::{self, ChatTicket},
     chat_log::text, events::{self, redact},
-    runtime::{self, ChildGroup}, sync::feishu::profile_args, todos::Todos, tz, util::{self, Lock, Result, s},
+    records::chat::MAIN_SESSION_ID, runtime::{self, ChildGroup}, sync::feishu::profile_args, todos::Todos, tz,
+    util::{self, Lock, Result, s},
 };
 use chrono::{Duration as ChronoDuration, Local};
 use serde::{Deserialize, Serialize};

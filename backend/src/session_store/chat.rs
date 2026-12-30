@@ -5,7 +5,7 @@
 //! and a compaction only moves that start. `ChatSession::archived_count` is `window_start - 1`, so message `i` of a
 //! loaded session always has `seq = archived_count + i + 1`. Other sessions have no history: all of them is live.
 use super::{chat_ids, from_text, read, sql_err, to_text};
-use crate::{chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, util::Result};
+use crate::{records::chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, util::Result};
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde_json::Value;
 use std::{collections::HashSet, path::Path};

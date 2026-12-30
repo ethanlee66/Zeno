@@ -4,8 +4,8 @@
 //! and the stop / timeout bookkeeping of a turn.
 pub mod rpc;
 
-use super::{SessionState, managed_cli::{self, ManagedSessionMeta}};
-use crate::{events, platform, runtime::ChildGroup};
+use super::{SessionState, managed_cli};
+use crate::{events, platform, records::runner::ManagedSessionMeta, runtime::ChildGroup};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},

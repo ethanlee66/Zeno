@@ -19,18 +19,20 @@ mod todo_ade;
 #[cfg(test)]
 mod tests;
 
+use crate::records::card::{
+        APPROVED_BY_CHAT_AGENT, APPROVED_BY_OWNER, ActionProposal, CREATED_BY_TODO_ADE, KIND_TASK_SESSION, SessionExecutionReceipt,
+        SessionProposalPayload, parse_model_options_value, valid_proposal_id,
+    };
+
 pub use create::{create_session_proposal, suggest_branch_name};
 pub use followup::{
     attach_proposal_worktree, open_session, stop_session_api, todo_attachments_api, todo_remove_upload_api,
 };
 pub use harvest::{harvest_finished_sessions, harvest_stream_completion, notify_session_finished};
-pub use model::{
-    APPROVED_BY_CHAT_AGENT, APPROVED_BY_OWNER, ActionProposal, ChatFollowupRef, CreateSessionProposalInput,
-    SessionExecutionReceipt, SessionProposalPayload, SpawnRef, WaitingInputs,
-};
+pub use model::CreateSessionProposalInput;
 pub use prompt::{read_design_plan, read_session_summary, reference_block};
 pub use records::{
-    annotate_session_live, compute_content_hash, list, read_proposal, todo_session_summaries, valid_proposal_id,
+    annotate_session_live, compute_content_hash, list, read_proposal, todo_session_summaries,
 };
 pub use rewind::mark_editable;
 pub use settle::harvest_one_with_hooks;
@@ -48,7 +50,7 @@ pub(crate) use message_model::model_changed;
 pub(crate) use harvest::{harvest_probed, harvest_target, probe_session};
 pub(crate) use prompt::design_plan_path;
 pub(crate) use records::{
-    is_recent, parse_model_options_value, proposal_lock, read_domain_proposals, save_proposal, update_proposal,
+    is_recent, proposal_lock, read_domain_proposals, save_proposal, update_proposal,
 };
 pub(crate) use speaker::{Relay, Speaker};
 pub(crate) use start::{discard_proposal, start_record};
@@ -60,12 +62,6 @@ pub(crate) use prompt::build_session_prompt;
 #[cfg(test)]
 pub(crate) use start::start_as_owner;
 
-pub const KIND_TASK_SESSION: &str = "task_session";
-pub const CREATED_BY_AUTO_TRIAGE: &str = "auto_triage";
-/// Sub-topics Ask Zeno opened for a new piece of work (`crate::dispatch`).
-pub const CREATED_BY_DISPATCH: &str = "zeno_dispatch";
-/// Inline Todo ADE workbench session started directly from a todo's composer (`/api/proposals/session/todo-send`).
-pub const CREATED_BY_TODO_ADE: &str = "todo_ade";
 /// Executed, unharvested sessions older than this are no longer harvested (nor counted as running).
 pub(crate) const SESSION_LIVE_WINDOW_DAYS: i64 = 7;
 #[cfg(test)]

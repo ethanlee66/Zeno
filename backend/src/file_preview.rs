@@ -135,7 +135,7 @@ fn resolve_target_meta(root: &Path, params: &[(String, String)]) -> std::result:
         "chat_attachment" => {
             let session = param(params, "session");
             let id = param(params, "id");
-            if !crate::chat::valid_session_id(session) || !chat_attachments::valid_id(id) {
+            if !crate::records::chat::valid_session_id(session) || !chat_attachments::valid_id(id) {
                 return Err((400, "invalid chat_attachment parameters"));
             }
             let stored = chat_attachments::lookup(root, session, id)

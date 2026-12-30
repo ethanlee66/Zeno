@@ -1,6 +1,6 @@
 //! What an agent CLI may read and write: secret and protected paths, the claude and agy permission rules, and agy's workspace MCP config.
 use super::mcp_binary_path;
-use crate::{brain::{BrainConfig, ChatPermissionMode, scope_paths::ScopePaths}, runtime, util::{self, Result, expand, s}};
+use crate::{brain::{BrainConfig, scope_paths::ScopePaths}, records::chat::ChatPermissionMode, runtime, util::{self, Result, expand, s}};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 

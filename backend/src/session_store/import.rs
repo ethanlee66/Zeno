@@ -8,9 +8,8 @@
 //! Errors name files and line numbers, never their content.
 use super::{Kind, RawChat, RawRunner, connect, db_path, get_chat, get_runner, put_chat, put_runner, sql_err};
 use crate::{
-    chat::{ChatRecord, ChatSession, MAIN_SESSION_ID},
     events, platform,
-    runners::managed_cli::ManagedSessionMeta,
+    records::{chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, runner::ManagedSessionMeta},
     util::{self, Result, s},
 };
 use rusqlite::{Connection, params};

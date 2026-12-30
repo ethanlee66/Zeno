@@ -7,11 +7,12 @@
 //! the previous reply finished, never as consent to it.
 use crate::{
     http::Http,
-    chat::{self, ChatRecord},
-    chat_attachments::{self, ChatAttachment},
+    chat,
+    chat_attachments,
     chat_runlog::{Outcome, RunLog},
     events,
-    session_store::chat as store_chat, todos::Todos,
+    records::chat::{ChatAttachment, ChatRecord, FOLLOWUP_CHANNEL, valid_session_id}, session_store::chat as store_chat,
+    todos::Todos,
     util::{self, Result, iso_now, s},
 };
 use serde::{Deserialize, Serialize};
@@ -72,7 +73,7 @@ fn new_item_id() -> String {
 fn lock() -> std::sync::MutexGuard<'static, ()> { QUEUE_LOCK.lock().unwrap_or_else(|e| e.into_inner()) }
 
 pub fn load(root: &Path, sid: &str) -> Queue {
-    if !chat::valid_session_id(sid) { return Queue::default(); }
+    if !valid_session_id(sid) { return Queue::default(); }
     util::read_typed(&path(root, sid)).ok().flatten().unwrap_or_default()
 }
 
@@ -105,13 +106,13 @@ pub fn queued_attachment_ids(root: &Path, sid: &str) -> HashSet<String> {
 }
 
 pub fn delete(root: &Path, sid: &str) {
-    if chat::valid_session_id(sid) {
+    if valid_session_id(sid) {
         let _g = lock();
         let _ = fs::remove_file(path(root, sid));
     }
 }
 
-fn session_arg(raw: &Value) -> Option<String> { Some(s(raw).trim().to_string()).filter(|sid| chat::valid_session_id(sid)) }
+fn session_arg(raw: &Value) -> Option<String> { Some(s(raw).trim().to_string()).filter(|sid| valid_session_id(sid)) }
 
 /// `GET /api/chat/queue?session_id=`
 pub fn get_api(root: &Path, sid: &str) -> Result<Http> {
@@ -265,7 +266,7 @@ pub fn pause_all_on_startup(root: &Path) -> usize {
     let mut n = 0;
     for entry in fs::read_dir(dir(root)).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(sid) = name.strip_suffix(".json").filter(|sid| chat::valid_session_id(sid)) else { continue };
+        let Some(sid) = name.strip_suffix(".json").filter(|sid| valid_session_id(sid)) else { continue };
         let paused = with_queue(root, sid, |q| {
             let hold = !q.items.is_empty() && !q.paused;
             if hold { (q.paused, q.pause_reason) = (true, Some(PAUSE_RESTART.into())); }
@@ -301,7 +302,7 @@ pub(crate) fn after_run(root: &Path, log: &RunLog) {
     let (sid, outcome, reason) = (&log.session_id, log.outcome(), log.cancel_reason());
     // A sub-agent follow-up turn is not the owner's: however it ended (failed, cancelled), the queue
     // goes on as before it ran.
-    if log.origin == chat::FOLLOWUP_CHANNEL { return apply(root, sid, AfterRun::Dispatch); }
+    if log.origin == FOLLOWUP_CHANNEL { return apply(root, sid, AfterRun::Dispatch); }
     apply(root, sid, decide(&outcome, reason.as_deref(), || session_pending(root, sid)));
 }
 

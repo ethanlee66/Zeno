@@ -5,7 +5,7 @@ use super::{base_args, run_t3, show_thread, thread_id, userdata_dir};
 use crate::{
     events::redact,
     platform,
-    runners::{parse_json_output, valid_session_id},
+    records::runner::valid_session_id, runners::parse_json_output,
     util::{self, Result, s},
     websocket::{Frame, WsClient},
 };

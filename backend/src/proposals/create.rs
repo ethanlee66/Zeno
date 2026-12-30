@@ -2,11 +2,12 @@
 use super::{
     ActionProposal, CreateSessionProposalInput, KIND_TASK_SESSION, SessionProposalPayload, compute_content_hash,
     model::SessionParams, parse_model_options_value, prompt::repo_requires_design, proposal_lock,
-    records::{non_empty_str, non_empty_value, sanitize_model_options}, save_proposal,
+    records::{non_empty_str, non_empty_value}, save_proposal,
 };
 use crate::{
-    artifacts, git_tools, projects::{self, ProjectRepo}, runners, task_models,
-    task_session::{self, AttachmentNote, InputRef, SESSION_DIR}, todos::Todos, util::{self, Result, iso_now, s},
+    artifacts, git_tools, projects::{self, ProjectRepo},
+    records::{card::sanitize_model_options, runner, task::{self, AttachmentNote, InputRef, SESSION_DIR}}, task_models,
+    task_session, todos::Todos, util::{self, Result, iso_now, s},
 };
 use serde_json::Value;
 use std::{path::Path, sync::atomic::{AtomicU64, Ordering}};
@@ -43,13 +44,13 @@ enum Target { Repo(ProjectRepo), SessionDir }
 /// The directory a card names; none named ⇒ its own session directory. Never guessed from the words of the task: that
 /// bound errands to whatever repository shared a syllable with them.
 fn resolve_target(root: &Path, dom_id: &str, repo_hint: &str, kind: Option<&str>) -> Result<Target> {
-    if repo_hint.trim().is_empty() || kind.and_then(task_session::normalize_kind) == Some(SESSION_DIR) || projects::is_legacy_scratch(root, dom_id, repo_hint) { return Ok(Target::SessionDir); }
+    if repo_hint.trim().is_empty() || kind.and_then(task::normalize_kind) == Some(SESSION_DIR) || projects::is_legacy_scratch(root, dom_id, repo_hint) { return Ok(Target::SessionDir); }
     Ok(Target::Repo(projects::resolve_any_repo(root, dom_id, repo_hint)?))
 }
 
 fn session_label(root: &Path) -> String { crate::i18n::t(root, "session.dir_label", &[]) }
 pub(super) fn kind_of(repo: &ProjectRepo, use_worktree: bool) -> &'static str {
-    if !repo.is_git { SESSION_DIR } else if use_worktree { task_session::WORKTREE } else { task_session::REPO }
+    if !repo.is_git { SESSION_DIR } else if use_worktree { task::WORKTREE } else { task::REPO }
 }
 
 /// Default worktree base ref for `repo`: prefers `repo.default_branch` (typically `origin/main`),
@@ -74,10 +75,10 @@ pub(crate) fn default_worktree_base_ref(root: &Path, repo: &ProjectRepo) -> Stri
 }
 
 pub(super) fn validate_session_params(root: &Path, domain: &str, id: &str, payload: &mut SessionProposalPayload, p: SessionParams) -> Result<ProjectRepo> {
-    let v1 = payload.task_session_version >= task_session::VERSION;
+    let v1 = payload.task_session_version >= task::VERSION;
     let explicit = non_empty_str(p.repo_path.as_deref()).or_else(|| non_empty_str(p.repo_name.as_deref()));
     let hint = explicit.unwrap_or(&payload.repo_path).to_string();
-    let kind_req = p.workspace_kind.as_deref().and_then(task_session::normalize_kind);
+    let kind_req = p.workspace_kind.as_deref().and_then(task::normalize_kind);
     let card_dir = projects::session_workspace_dir(root, domain, id);
     let to_session = v1 && (kind_req == Some(SESSION_DIR) || (explicit.is_none() && payload.kind() == SESSION_DIR && Path::new(&payload.repo_path) == card_dir)
         || Path::new(hint.trim()) == card_dir || projects::is_legacy_scratch(root, domain, &hint));
@@ -89,7 +90,7 @@ pub(super) fn validate_session_params(root: &Path, domain: &str, id: &str, paylo
 
     // Switching a session-directory card to a repository defaults to a worktree, like a fresh draft.
     let default_wt = if payload.kind() == SESSION_DIR { true } else { payload.use_worktree };
-    let use_worktree = p.use_worktree.or(kind_req.map(|k| k == task_session::WORKTREE)).unwrap_or(default_wt) && repo.is_git;
+    let use_worktree = p.use_worktree.or(kind_req.map(|k| k == task::WORKTREE)).unwrap_or(default_wt) && repo.is_git;
     let base_ref = use_worktree.then(|| {
         let c = non_empty_str(p.base_ref.as_deref()).map(str::to_string)
             .or_else(|| payload.base_ref.clone().filter(|_| repo.path == payload.repo_path))
@@ -106,7 +107,7 @@ pub(super) fn validate_session_params(root: &Path, domain: &str, id: &str, paylo
     let mut provider = p.provider.as_ref().map(non_empty_value).unwrap_or_else(|| payload.provider.clone());
     let mut model = p.model.as_ref().map(non_empty_value).unwrap_or_else(|| payload.model.clone());
     for (kind, val) in [("provider", &provider), ("model", &model)] {
-        if let Some(v) = val.as_deref().filter(|v| !runners::valid_model_token(v)) { return Err(format!("执行器 {kind} 格式无效：{v}")); }
+        if let Some(v) = val.as_deref().filter(|v| !runner::valid_model_token(v)) { return Err(format!("执行器 {kind} 格式无效：{v}")); }
     }
     if provider.is_some() && model.is_none() { return Err("指定执行器 provider 时必须同时选择模型".into()); }
     let mut model_options = p.model_options.as_ref().map(parse_model_options_value).unwrap_or_else(|| sanitize_model_options(&payload.model_options));
@@ -115,8 +116,8 @@ pub(super) fn validate_session_params(root: &Path, domain: &str, id: &str, paylo
     let new_kind = kind_of(&repo, use_worktree);
     let mut model_source = payload.model_source.clone();
     if (&provider, &model, &model_options) != (&payload.provider, &payload.model, &payload.model_options) {
-        model_source = task_models::EXPLICIT.into();
-    } else if !model_source.is_empty() && model_source != task_models::EXPLICIT && task_models::task_type(new_kind) != task_models::task_type(payload.kind()) {
+        model_source = task::EXPLICIT.into();
+    } else if !model_source.is_empty() && model_source != task::EXPLICIT && task_models::task_type(new_kind) != task_models::task_type(payload.kind()) {
         let (sel, source) = task_models::resolve(root, new_kind, None);
         (provider, model, model_options) = task_models::parts(sel);
         model_source = source.into();
@@ -200,8 +201,8 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
         Target::Repo(r) => r,
         Target::SessionDir => projects::session_repo(root, &domain, &id, &session_label(root)),
     };
-    let kind_req = input.workspace_kind.as_deref().and_then(task_session::normalize_kind);
-    let use_worktree = repo.is_git && input.use_worktree.or(kind_req.map(|k| k == task_session::WORKTREE)).unwrap_or(true);
+    let kind_req = input.workspace_kind.as_deref().and_then(task::normalize_kind);
+    let use_worktree = repo.is_git && input.use_worktree.or(kind_req.map(|k| k == task::WORKTREE)).unwrap_or(true);
     let base_ref = use_worktree.then(|| {
         sanitize_optional_branch(input.base_ref.as_deref()).unwrap_or_else(|| default_worktree_base_ref(root, &repo))
     });
@@ -220,7 +221,7 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
     // Design §16: a model named by the owner / brain wins; else the task type's default, then the global one.
     let (provider, model) = (non_empty_str(input.provider.as_deref()).map(str::to_string), non_empty_str(input.model.as_deref()).map(str::to_string));
     let (provider, model, model_options, model_source) = if provider.is_some() || model.is_some() || input.model_source.is_some() {
-        (provider, model, sanitize_model_options(&input.model_options), input.model_source.unwrap_or(task_models::EXPLICIT))
+        (provider, model, sanitize_model_options(&input.model_options), input.model_source.unwrap_or(task::EXPLICIT))
     } else {
         let (sel, source) = task_models::resolve(root, kind, None);
         let (p, m, o) = task_models::parts(sel);
@@ -233,7 +234,7 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
         open_app: input.open_app.unwrap_or(true), move_todo_to_active: input.move_todo_to_active.unwrap_or(true), reason,
         design_first,
         workspace_kind: kind.into(), acceptance: task_session::clean_acceptance_list(&input.acceptance), inputs,
-        task_session_version: task_session::VERSION, source_attachments, removed_inputs: vec![],
+        task_session_version: task::VERSION, source_attachments, removed_inputs: vec![],
     };
     let content_hash = compute_content_hash(&domain, &payload);
     let doc = ActionProposal {

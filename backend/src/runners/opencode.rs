@@ -4,13 +4,13 @@ use super::{
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry, RUNNER_STRIP_ENV,
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     events::SessionEventRecorder,
-    managed_cli::{self, ManagedSessionMeta, TurnOutput},
+    managed_cli::{self, TurnOutput},
     trim_opt, valid_model_token, worktree_mgr,
 };
 use crate::{
     brain::providers::{self, opencode::{find_binary, runner_cfg}},
     events::redact,
-    runtime,
+    records::runner::ManagedSessionMeta, runtime,
     util::{Result, first_str, s},
 };
 use serde_json::{Value, json};

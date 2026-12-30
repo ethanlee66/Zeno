@@ -5,7 +5,7 @@ use super::{
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     codex_app::{CodexAppError, CodexEventSink, CodexMcpConfig, CodexToolEvent, CodexTurnRequest},
     events::SessionEventRecorder,
-    managed_cli::{self, ManagedSessionMeta, TurnOutput},
+    managed_cli::{self, TurnOutput},
     model_cache::saved_default_models,
     questions::{Question, choice_text},
     resident::{self, Profile},
@@ -15,7 +15,7 @@ use crate::{
     brain::providers::{self, codex::{find_binary, runner_cfg}, model_list::{CliModel, ModelList, locked}},
     events::redact,
     i18n::Locale,
-    runtime,
+    records::runner::ManagedSessionMeta, runtime,
     sessions::steer::TurnSteers,
     util::{self, Result, expand, first_str, s},
 };
@@ -211,7 +211,7 @@ pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path
         } else {
             args.push("--dangerously-bypass-approvals-and-sandbox".into());
         }
-        if meta.workspace_kind == crate::task_session::SESSION_DIR {
+        if meta.workspace_kind == crate::records::task::SESSION_DIR {
             args.push("--skip-git-repo-check".into());
         }
         append_bound_mcp_args(root, meta, &mut args);
@@ -227,7 +227,7 @@ pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path
     } else {
         args.push("--dangerously-bypass-approvals-and-sandbox".into());
     }
-    if meta.workspace_kind == crate::task_session::SESSION_DIR {
+    if meta.workspace_kind == crate::records::task::SESSION_DIR {
         args.push("--skip-git-repo-check".into());
     }
     append_bound_mcp_args(root, meta, &mut args);

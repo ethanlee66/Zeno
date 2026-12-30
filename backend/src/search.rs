@@ -5,10 +5,9 @@
 //! code-decided `direction` (`out` = the owner's own message, `in` = anyone else, empty = not a message) for evidence lookups.
 use crate::{
     http::Http,
-    chat::{ChatRecord, ChatSession, MAIN_SESSION_ID},
     chat_rows,
     events::{message_domain, redact},
-    session_store::{self, chat as store_chat},
+    records::chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, session_store::{self, chat as store_chat},
     todos::Todos,
     util::{self, Lock, Result, s},
 };

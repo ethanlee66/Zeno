@@ -2,13 +2,13 @@
 use super::{
     ChatRecord, ChatSession, EnginePref, MAIN_SESSION_ID, chat_max_concurrent,
     old_cards,
-    records::NativeHandle, rewind, runs::{active_run, active_run_logs, with_coord}, session_running, valid_session_id,
+    rewind, runs::{active_run, active_run_logs, with_coord}, session_running, valid_session_id,
 };
 use crate::{
     chat_attachments,
     chat_log::{MainEventInput, append_main_event, log_repeated_event, main_event_record, new_main_session, repeats_event, text::one_line, window::{MAIN_MAX_RECORDS, MAIN_WINDOW_TRIGGER, compact_main_window, dialogue_count, main_split}},
     chat_permissions, chat_queue, chat_runlog::RunLog, events::redact,
-    http::Http, session_store::{self, chat as store_chat}, todos::Todos,
+    http::Http, records::chat::NativeHandle, session_store::{self, chat as store_chat}, todos::Todos,
     util::{self, Lock, Result, iso_now, s},
 };
 use serde_json::{Value, json};

@@ -8,9 +8,9 @@
 use crate::{
     git_tools::{self, git_env, git_out, is_hex_oid, parse_status_z}, http::Http,
     merge_watch,
-    proposals::{self, KIND_TASK_SESSION},
+    proposals,
     reclaim,
-    runtime,
+    records::card::KIND_TASK_SESSION, runtime,
     todos::Todos,
     util::{self, Result, iso_now},
     };
@@ -203,7 +203,7 @@ pub(crate) fn receipts(root: &Path, domains: &[String]) -> Result<Vec<Receipt>> 
     }
     let mut domain_repo_lookup: Option<Vec<(String, Vec<PathBuf>)>> = None;
     for meta in crate::session_store::runner::metas(root)? {
-        if !crate::runners::valid_session_id(&meta.session_id) || !meta.is_chat() || meta.proposal_id.is_some() { continue; }
+        if !crate::records::runner::valid_session_id(&meta.session_id) || !meta.is_chat() || meta.proposal_id.is_some() { continue; }
         let attached = meta.all_attached_worktrees();
         if attached.is_empty() { continue; }
         let chat_sid = meta.resolved_chat_session_id().unwrap_or(&meta.session_id);

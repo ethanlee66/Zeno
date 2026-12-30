@@ -5,8 +5,8 @@
 use crate::{
     events::{self, redact},
     git_tools::{GIT_TIMEOUT_SECS, git, git_out, is_hex_oid, parse_ts, rev_parse, safe_rev}, projects::{self, ProjectRepo},
-    proposals::{self, ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt},
-    todos::{Todo, Todos},
+    proposals,
+    records::card::{ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt}, todos::{Todo, Todos},
     util::{self, Lock, Result, iso_now},
 };
 use chrono::{DateTime, Duration, Utc};

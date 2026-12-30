@@ -269,7 +269,7 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
             // MCP server inherits); the session's recent user turns are attached as evidence by code, never by the model.
             let session = api.mcp_actor.session.trim().to_string();
             let workbench = is_workbench_run(api);
-            let by = if workbench { crate::proposals::CREATED_BY_TODO_ADE } else if api.mcp_actor.is_chat() || !session.is_empty() { "chat" } else { actor };
+            let by = if workbench { crate::records::card::CREATED_BY_TODO_ADE } else if api.mcp_actor.is_chat() || !session.is_empty() { "chat" } else { actor };
             Ok(propose_reply(crate::evolution::propose_memory(&api.root, crate::evolution::ProposeMemoryInput {
                 scope: s(&args["scope"]), target: s_or(args, "target", "memory"), section: s(&args["section"]), title: s(&args["title"]),
                 content: s(&args["content"]), reason: s(&args["reason"]), created_by: by.into(),
@@ -372,7 +372,7 @@ fn save_todo_draft(api: &Api, args: &Value) -> Result<Value> {
 
 /// Ask Zeno topic a `zeno_prepare_worktree` call belongs to: its chat session id plus the topic's current focus (the
 /// stored session's domain, else the in-flight turn's; `all` for the overview).
-fn chat_topic(api: &Api, session_id: &str) -> Option<(String, Option<crate::chat::ChatSession>, String)> {
+fn chat_topic(api: &Api, session_id: &str) -> Option<(String, Option<crate::records::chat::ChatSession>, String)> {
     let sid = if api.mcp_actor.is_chat() && !api.mcp_actor.session.trim().is_empty() {
         api.mcp_actor.session.trim().to_string()
     } else {
@@ -398,7 +398,7 @@ fn prepare_worktree(api: &Api, args: &Value) -> Result<Value> {
     let Some(session_id) = api.mcp_binding.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(error("zeno_prepare_worktree 仅限已绑定会话（ZENO_BIND_SESSION_ID）的工作台或任务会话内调用。"));
     };
-    if !crate::runners::valid_session_id(session_id) {
+    if !crate::records::runner::valid_session_id(session_id) {
         return Ok(error("绑定的 session_id 格式无效。"));
     }
     let repo_hint = s(&args["repo"]);

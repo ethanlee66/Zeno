@@ -1,6 +1,6 @@
 //! Task cards and task groups of replies written before Zeno dispatched work itself: read only, for display.
 use super::ChatRecord;
-use crate::{proposals::{self, ActionProposal}, todos::Todos, util};
+use crate::{proposals, records::card::ActionProposal, todos::Todos, util};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 

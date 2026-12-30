@@ -26,15 +26,20 @@
 //! `GET /api/chat/spawns?session_id=&run_id=` ([`spawns_api`]) lists a batch for the console.
 use crate::{
     chat_log, http::Http,
-    chat::{self, FollowupDispatch, FollowupTurn},
-    dispatch::{self, Dispatch, State, store, views},
+    chat::{self, FollowupDispatch},
+    dispatch::{self, store, views},
     events, i18n, prompts,
-    proposals::{self, ActionProposal},
+    proposals,
+    records::{
+        card::ActionProposal,
+        chat::{CARD_RUN_PREFIX, ChatRecord, FollowupTurn, MAIN_SESSION_ID, ROLE_SUBAGENT_REPORT, SpawnItem, valid_session_id},
+        dispatch::{Dispatch, State}, runner, task::Verification,
+    },
     runners,
     session_store::{chat as store_chat, dispatch::Records},
     untrusted,
     util::{self, Result, clip},
-    verify::evidence::{self, Verification},
+    verify::evidence,
 };
 use chrono::{DateTime, Utc};
 use serde_json::json;
@@ -58,8 +63,6 @@ pub const HOLD_MAX_MINUTES: i64 = 10;
 /// `system_event` kind of the main-session fallback notice (`ref_id` = run id + the first reported dispatch, plus
 /// `:restart` for a report lost to a restart).
 pub const FALLBACK_KIND: &str = "subagents_done";
-/// Batch / `run_id` prefix of a session that an older task card started.
-pub const CARD_RUN_PREFIX: &str = "card:";
 const DIGEST_MAX_CHARS: usize = 1_500;
 const REQUEST_MAX_CHARS: usize = 2_000;
 const LATEST_TEXT_CHARS: usize = 400;
@@ -132,7 +135,7 @@ fn recover_lost_report(root: &Path, sid: &str, run_id: &str, records: Vec<Dispat
         Err(e) => return events::log_error(root, &format!("Ask Zeno dispatch: interrupted follow-up not checked (session={sid}, run={run_id}): {e}")),
     };
     let landed: BTreeSet<String> = sess.map(|s| s.messages).unwrap_or_default().into_iter()
-        .filter(|m| m.role == chat::ROLE_SUBAGENT_REPORT && m.run_id.as_deref() == Some(run_id))
+        .filter(|m| m.role == ROLE_SUBAGENT_REPORT && m.run_id.as_deref() == Some(run_id))
         .flat_map(|m| m.spawns.into_iter().filter_map(|x| x.dispatch_id)).collect();
     let (covered, missing): (Vec<Dispatch>, Vec<Dispatch>) = records.into_iter().partition(|d| landed.contains(&d.id));
     settle(root, &covered);
@@ -262,7 +265,7 @@ pub(crate) fn tick_at(root: &Path, now: DateTime<Utc>) {
         .filter(|d| d.state == State::Running && d.proposal_id.as_ref().is_some_and(|p| probe_due(d.sent_at.as_deref(), last.get(p).copied(), now)))
         .filter_map(|d| views::session(root, &d)).filter(|p| proposals::harvest_target(p).is_some()).collect();
     with_index(root, |i| for p in &running { i.probed.insert(p.id.clone(), now); });
-    let probed: Vec<(ActionProposal, runners::SessionSnapshot)> = std::thread::scope(|scope| {
+    let probed: Vec<(ActionProposal, runner::SessionSnapshot)> = std::thread::scope(|scope| {
         let handles: Vec<_> = running.into_iter().map(|p| scope.spawn(move || proposals::probe_session(root, &p).map(|s| (p, s)))).collect();
         handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
     });
@@ -329,10 +332,10 @@ fn run_followups(root: &Path, sid: &str, now: Option<DateTime<Utc>>) {
     let (start, mut delay) = (Instant::now(), Duration::from_millis(250));
     loop {
         let Some(ready) = ready_batches(root, Some(sid), now.unwrap_or_else(Utc::now)).into_iter().next() else { return };
-        if sid != chat::MAIN_SESSION_ID && !chat::session_exists(root, sid) {
+        if sid != MAIN_SESSION_ID && !chat::session_exists(root, sid) {
             // Deleted while the work ran: everything it was owed goes to the main session.
             dispatch::on_topic_deleted(root, sid);
-            return kick(root, chat::MAIN_SESSION_ID, now);
+            return kick(root, MAIN_SESSION_ID, now);
         }
         let turn = build_turn(root, sid, &ready);
         let (r, marked) = (root.to_path_buf(), ready.items.clone());
@@ -402,12 +405,12 @@ fn state_label(loc: i18n::Locale, d: &Dispatch) -> String {
 
 /// The owner's message of the originating turn (`run_id` on its record; for a manual card batch `card:<id>`, the
 /// user message right before the assistant message that proposed `<id>`).
-fn originating_user_record<'a>(msgs: &'a [chat::ChatRecord], run_id: &str) -> Option<&'a chat::ChatRecord> {
+fn originating_user_record<'a>(msgs: &'a [ChatRecord], run_id: &str) -> Option<&'a ChatRecord> {
     if let Some(card_id) = run_id.strip_prefix(CARD_RUN_PREFIX) {
         let at = msgs.iter().position(|m| m.role == "assistant" && m.proposal_ids.iter().any(|p| p == card_id))?;
         return msgs[..at].iter().rev().find(|m| m.role == "user" && !m.steer);
     }
-    let mine = |m: &chat::ChatRecord| m.run_id.as_deref() == Some(run_id);
+    let mine = |m: &ChatRecord| m.run_id.as_deref() == Some(run_id);
     msgs.iter().find(|m| m.role == "user" && !m.steer && mine(m)).or_else(|| {
         let at = msgs.iter().position(|m| m.role == "assistant" && mine(m))?;
         msgs[..at].iter().rev().find(|m| m.role == "user" && !m.steer)
@@ -424,7 +427,7 @@ fn original_request(root: &Path, sid: &str, run_id: &str) -> Option<String> {
 /// turn's focused domain, else `all`.
 fn turn_domain(root: &Path, sid: &str, run_id: &str) -> String {
     let sess = store_chat::load(root, sid).ok().flatten();
-    if sid != chat::MAIN_SESSION_ID { return sess.map(|s| s.domain).filter(|d| !d.is_empty()).unwrap_or_else(|| "all".into()); }
+    if sid != MAIN_SESSION_ID { return sess.map(|s| s.domain).filter(|d| !d.is_empty()).unwrap_or_else(|| "all".into()); }
     sess.and_then(|s| originating_user_record(&s.messages, run_id).and_then(|m| m.event_domain.clone())).unwrap_or_else(|| "all".into())
 }
 
@@ -550,7 +553,7 @@ fn build_turn(root: &Path, sid: &str, ready: &Ready) -> FollowupTurn {
 /// dedup key, see [`FALLBACK_KIND`].
 fn fallback(root: &Path, ready: &Ready, suffix: &str, why: &str) {
     let title = i18n::t(root, "subagents.done.title", &[("n", &ready.items.len().to_string())]);
-    let topics: Vec<chat::SpawnItem> = ready.items.iter().map(|d| views::spawn_item(root, d)).collect();
+    let topics: Vec<SpawnItem> = ready.items.iter().map(|d| views::spawn_item(root, d)).collect();
     let domains: BTreeSet<&str> = topics.iter().map(|t| t.domain.as_str()).collect();
     let domain = domains.iter().next().map(|d| d.to_string()).filter(|_| domains.len() == 1);
     let body = format!("{}\n{why}", digest(root, &ready.items));
@@ -572,7 +575,7 @@ pub fn valid_run_id(id: &str) -> bool { util::is_match(r"^r_[0-9a-f]{16}$", id) 
 /// `GET /api/chat/spawns?session_id=&run_id=` → `{ok, session_id, run_id, children: [SpawnRow]}` in dispatch order.
 pub fn spawns_api(root: &Path, session_id: &str, run_id: &str) -> Result<Http> {
     let (sid, rid) = (session_id.trim(), run_id.trim());
-    if !chat::valid_session_id(sid) { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])); }
+    if !valid_session_id(sid) { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])); }
     if !valid_run_id(rid) { return Ok(crate::http::error_code(400, "invalid_run_id", "run_id 格式无效")); }
     let latest = with_index(root, |i| i.latest.clone());
     Ok((200, json!({"ok": true, "session_id": sid, "run_id": rid, "children": views::spawn_rows(root, sid, rid, |pid| latest.get(pid).cloned())})))

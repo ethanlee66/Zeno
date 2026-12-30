@@ -9,7 +9,7 @@
 //! with an opaque origin and no network (`web/src/components/html-view/htmlViewDocument.ts`).
 use crate::{
     http::Http,
-    runners, tool_args,
+    records::runner, tool_args,
     util::{self, Result, s, sniff_mime},
 };
 use base64::Engine as _;
@@ -45,7 +45,7 @@ struct HtmlView {
 fn session_dir(root: &Path, session: &str) -> Option<PathBuf> {
     let session = session.trim();
     // `:` is valid in a runner session id but not in a Windows directory name.
-    runners::valid_session_id(session).then(|| root.join(DIR).join(session.replace(':', "_")))
+    runner::valid_session_id(session).then(|| root.join(DIR).join(session.replace(':', "_")))
 }
 
 /// Titles as a recorded tool call shows them (`tool_args`), so a title with something like `Key: …` in it still matches.

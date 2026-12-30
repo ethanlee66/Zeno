@@ -1,5 +1,8 @@
 use super::*;
-use crate::{git_tools::valid_git_ref, session_store::{runner as store, seed_runner}, testkit::write_exec_script, util};
+use crate::{
+    git_tools::valid_git_ref, records::runner::{ManagedSessionMeta, SessionEvent},
+    session_store::{runner as store, seed_runner}, testkit::write_exec_script, util,
+};
 use serde_json::json;
 use std::fs;
 
@@ -303,9 +306,9 @@ fn a_session_in_an_owner_folder_can_reach_its_own_directory() {
     let r = tmp.path();
     let (folder, own) = (r.join("owner"), r.join("session-workspaces/work/p_1"));
     for d in [folder.join("inputs"), own.join("inputs")] { fs::create_dir_all(d).unwrap(); }
-    let mut meta = managed_cli::ManagedSessionMeta {
+    let mut meta = ManagedSessionMeta {
         workspace_path: folder.to_string_lossy().into(),
-        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        workspace_kind: crate::records::task::SESSION_DIR.into(),
         inputs_dir: Some(own.join("inputs").to_string_lossy().into()),
         ..Default::default()
     };
@@ -320,9 +323,9 @@ fn a_session_in_an_owner_folder_can_reach_its_own_directory() {
     meta.workspace_path = own_s.clone();
     assert!(meta.own_session_dir().is_none());
     meta.workspace_path = folder.to_string_lossy().into();
-    meta.workspace_kind = crate::task_session::WORKTREE.into();
+    meta.workspace_kind = crate::records::task::WORKTREE.into();
     assert!(meta.own_session_dir().is_none());
-    meta.workspace_kind = crate::task_session::SESSION_DIR.into();
+    meta.workspace_kind = crate::records::task::SESSION_DIR.into();
     meta.session_id = "chat-s_1".into();
     assert!(meta.own_session_dir().is_none());
 }
@@ -332,9 +335,9 @@ fn codex_resume_keeps_sandbox_approval_and_git_check_overrides() {
     let tmp = util::test_root();
     let r = tmp.path();
     let bin = Path::new("/bin/codex");
-    let mut meta = managed_cli::ManagedSessionMeta {
+    let mut meta = ManagedSessionMeta {
         workspace_path: r.to_string_lossy().into(),
-        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        workspace_kind: crate::records::task::SESSION_DIR.into(),
         native_session_id: Some("thr-1".into()),
         model: Some("gpt-5.4".into()),
         ..Default::default()
@@ -348,7 +351,7 @@ fn codex_resume_keeps_sandbox_approval_and_git_check_overrides() {
 
     // Design-only resume stays read-only without bypass; git workspaces keep the trust check.
     meta.design_only = true;
-    meta.workspace_kind = crate::task_session::WORKTREE.into();
+    meta.workspace_kind = crate::records::task::WORKTREE.into();
     let args = codex::build_turn_args(r, &meta, bin);
     assert!(args.windows(2).any(|w| w == ["-c", "sandbox_mode=\"read-only\""]));
     assert!(!args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
@@ -360,7 +363,7 @@ fn codex_resume_keeps_sandbox_approval_and_git_check_overrides() {
 fn opencode_prompt_file_puts_message_before_file_flag() {
     let tmp = util::test_root();
     let r = tmp.path();
-    let meta = managed_cli::ManagedSessionMeta { workspace_path: r.to_string_lossy().into(), ..Default::default() };
+    let meta = ManagedSessionMeta { workspace_path: r.to_string_lossy().into(), ..Default::default() };
     let pf = r.join("turn-1.input.md");
     let args = opencode::build_turn_args(r, &meta, Path::new("/bin/opencode"), "ignored", Some(&pf));
     let n = args.len();
@@ -430,7 +433,7 @@ fn managed_followup_rejected_while_worker_spawn_pending() {
         ..Default::default()
     }).unwrap();
     let sid = &started.session_id;
-    let rewrite = |f: &dyn Fn(&mut managed_cli::ManagedSessionMeta)| {
+    let rewrite = |f: &dyn Fn(&mut ManagedSessionMeta)| {
         store::update_meta(r, sid, |m| { f(m); Ok(()) }).unwrap().unwrap();
     };
     let prompts = || fs::read_dir(managed_cli::session_dir(r, sid).join("turns")).unwrap().flatten()
@@ -603,7 +606,7 @@ fn runners_get_the_worktree_git_common_dir() {
     let git_common = fs::canonicalize(repo.join(".git")).unwrap();
     let git_common_s = git_common.to_string_lossy().into_owned();
 
-    let mut meta = managed_cli::ManagedSessionMeta {
+    let mut meta = ManagedSessionMeta {
         workspace_path: wt.to_string_lossy().into(),
         use_worktree: true,
         ..Default::default()
@@ -726,7 +729,7 @@ fn two_recorders_of_one_session_number_their_events_uniquely() {
             s.spawn(move || {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let tx = std::sync::Mutex::new(tx);
-                let listener: events::EventListener = std::sync::Arc::new(move |e: &events::SessionEvent| { let _ = tx.lock().unwrap().send(e.seq); });
+                let listener: events::EventListener = std::sync::Arc::new(move |e: &SessionEvent| { let _ = tx.lock().unwrap().send(e.seq); });
                 let rec = events::SessionEventRecorder::with_listener(r, sid, 1, "agy", &r.join(format!("out-{w}.log")), Some(listener));
                 for i in 0..20 { rec.emit_tool_start(&format!("{w}-{i}"), "read_file", json!({})); }
                 let mine: Vec<u64> = rx.try_iter().collect();
@@ -747,7 +750,7 @@ fn an_event_that_cannot_be_stored_still_reaches_the_listener() {
     let r = tmp.path();
     let (tx, rx) = std::sync::mpsc::channel();
     let tx = std::sync::Mutex::new(tx);
-    let listener: events::EventListener = std::sync::Arc::new(move |e: &events::SessionEvent| { let _ = tx.lock().unwrap().send((e.seq, e.kind.clone())); });
+    let listener: events::EventListener = std::sync::Arc::new(move |e: &SessionEvent| { let _ = tx.lock().unwrap().send((e.seq, e.kind.clone())); });
     let rec = events::SessionEventRecorder::with_listener(r, "chat-s_gone", 1, "agy", &r.join("out.log"), Some(listener));
     rec.emit_turn_start("hi");
     rec.finish_turn(true, None);
@@ -894,7 +897,7 @@ exit 0
         workspace_kind: "session_dir".into(),
         ..Default::default()
     };
-    let oc_args = opencode::build_turn_args(r, &managed_cli::ManagedSessionMeta {
+    let oc_args = opencode::build_turn_args(r, &ManagedSessionMeta {
         workspace_path: ws.to_string_lossy().into(),
         title: "OpenCode error".into(),
         ..Default::default()
@@ -1021,7 +1024,7 @@ esac
     fs::create_dir_all(&ws).unwrap();
     let started = start_session(r, Some("claude"), &StartSessionRequest {
         workspace_path: ws.to_string_lossy().into_owned(),
-        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        workspace_kind: crate::records::task::SESSION_DIR.into(),
         title: "Stop & steer test".into(),
         prompt: "Long task".into(),
         ..Default::default()
@@ -1099,8 +1102,8 @@ fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_
 
     let ws = r.join("ws-unresumed");
     fs::create_dir_all(&ws).unwrap();
-    let inp1 = crate::task_session::InputRef {
-        kind: crate::task_session::INPUT_SOURCE.into(),
+    let inp1 = crate::records::task::InputRef {
+        kind: crate::records::task::INPUT_SOURCE.into(),
         name: "first-shot.png".into(),
         size: 128,
         source_id: "upload:t1".into(),
@@ -1110,7 +1113,7 @@ fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_
     };
     let started = start_session(r, Some("claude"), &StartSessionRequest {
         workspace_path: ws.to_string_lossy().into_owned(),
-        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        workspace_kind: crate::records::task::SESSION_DIR.into(),
         title: "Unresumed context recovery".into(),
         prompt: "UNIQUE_TODO_BG_MARKER: original WeChat context + zeno_save_todo_draft rules".into(),
         display_prompt: Some("先帮我分析异常".into()),
@@ -1126,8 +1129,8 @@ fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_
     assert!(managed_cli::read_meta(r, &sid).unwrap().unwrap().native_session_id.is_none());
 
     // Turn 2 adds a new attachment and a short follow-up instruction with hidden system input metadata.
-    let inp2 = crate::task_session::InputRef {
-        kind: crate::task_session::INPUT_SOURCE.into(),
+    let inp2 = crate::records::task::InputRef {
+        kind: crate::records::task::INPUT_SOURCE.into(),
         name: "second-log.txt".into(),
         size: 256,
         source_id: "upload:t1".into(),
@@ -1170,7 +1173,7 @@ fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_
     fs::create_dir_all(&ws_cx).unwrap();
     let cx = start_session(r, Some("codex"), &StartSessionRequest {
         workspace_path: ws_cx.to_string_lossy().into_owned(),
-        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        workspace_kind: crate::records::task::SESSION_DIR.into(),
         title: "Codex bound env".into(),
         prompt: "Check env".into(),
         domain: Some("work".into()),

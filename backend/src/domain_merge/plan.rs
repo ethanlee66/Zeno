@@ -3,7 +3,7 @@ use super::{
     Ctx, Journal, MResult, MergeArgs, MergeError, MergePlan, PROBE_TARGET, Rekey, Run, STATE_DIRS, STEPS, TagChoice,
     backups_root, count_reference_scan, ext, files_under, find_journal, json_files, norm, rel_of, sessions, tr,
 };
-use crate::{config::Domains, i18n::Locale, memory, rules, sessions::Scope, sources::{self, Connection}, todos, util::{self, Lock, s}};
+use crate::{config::Domains, i18n::Locale, memory, records::scope::Scope, rules, sources::{self, Connection}, todos, util::{self, Lock, s}};
 use serde_json::{Value, json};
 use std::{collections::{BTreeSet, HashSet}, fs, path::{Path, PathBuf}};
 
@@ -112,7 +112,7 @@ fn build_ctx(root: &Path, args: &MergeArgs, locale: Locale, probe: bool) -> MRes
         card_dirs: vec![], legacy_scratch: vec![],
         valid_cards: json_files(&root.join("state/proposals").join(&from)).into_iter().filter_map(|p| {
             let doc = util::read_json(&p);
-            let payload = serde_json::from_value::<crate::proposals::SessionProposalPayload>(doc["payload"].clone()).ok()?;
+            let payload = serde_json::from_value::<crate::records::card::SessionProposalPayload>(doc["payload"].clone()).ok()?;
             (crate::proposals::compute_content_hash(&s(&doc["domain"]), &payload) == s(&doc["content_hash"])).then(|| s(&doc["id"]))
         }).collect(),
     };
@@ -224,7 +224,7 @@ pub(super) fn card_dirs(root: &Path, ctx: &Ctx) -> util::Result<(Vec<String>, Ve
     for p in json_files(&root.join("state/proposals").join(&ctx.from)) {
         let v = util::read_json(&p);
         let id = s(&v["id"]);
-        if crate::proposals::valid_proposal_id(&id) { dirs.insert(id.clone()); }
+        if crate::records::card::valid_proposal_id(&id) { dirs.insert(id.clone()); }
         docs.push((v, Some(id)));
     }
     for d in ["state/verifications", "state/task_lessons"] { for p in json_files(&root.join(d).join(&ctx.from)) { docs.push((util::read_json(&p), None)); } }

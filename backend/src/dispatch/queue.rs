@@ -4,15 +4,16 @@
 //! sent is never sent again: the same instruction must not be carried out twice.
 use super::{
     hooks,
-    store::{self, Dispatch, NewTopic, State},
+    store,
     validate,
 };
 use crate::{
     http::Http,
     events, next_input, prompts,
-    proposals::{self, ActionProposal, Relay, Speaker},
+    proposals::{self, Relay, Speaker},
+    records::{card::{APPROVED_BY_CHAT_AGENT, ActionProposal, CREATED_BY_DISPATCH, KIND_TASK_SESSION}, dispatch::{Child, Dispatch, NewTopic, State}, scope::Scope, task},
     session_store::dispatch::Records,
-    sessions::{self, Origin, Scope, queue as session_queue},
+    sessions::{self, Origin, queue as session_queue},
     task_session,
     todos::Todos,
     util::{self, Lock, Result, s},
@@ -51,7 +52,7 @@ fn recent(at: &str) -> bool {
 
 /// A task session whose turn is running (or about to start).
 pub fn is_running(p: &ActionProposal) -> bool {
-    if p.kind != proposals::KIND_TASK_SESSION { return false; }
+    if p.kind != KIND_TASK_SESSION { return false; }
     p.status == "executing" || p.status == "executed" && p.receipt.as_ref().is_some_and(|r| r.harvested_at.is_none() && recent(&r.executed_at))
 }
 
@@ -184,9 +185,9 @@ fn create(root: &Path, d: &Dispatch) -> Result<Http> {
     let card = proposals::create_session_proposal(root, proposals::CreateSessionProposalInput {
         domain: child.target.domain.clone(), title: child.title.clone(), prompt, acceptance: new.acceptance.clone(),
         background: d.context.iter().filter_map(|c| task_session::context_chunk(loc, c)).collect(), inputs: d.inputs.clone(),
-        created_by: proposals::CREATED_BY_DISPATCH.into(), design_first: Some(d.plan_only), open_app: Some(false),
+        created_by: CREATED_BY_DISPATCH.into(), design_first: Some(d.plan_only), open_app: Some(false),
         // A repository always gets a worktree, registered or not; anything else runs in the session's own directory.
-        workspace_kind: new.repo.is_none().then(|| task_session::SESSION_DIR.to_string()),
+        workspace_kind: new.repo.is_none().then(|| task::SESSION_DIR.to_string()),
         use_worktree: new.repo.is_some().then_some(true), repo_hint: new.repo.unwrap_or_default(),
         reason: crate::i18n::t(root, "dispatch.card_reason", &[]),
         ..Default::default()
@@ -194,7 +195,7 @@ fn create(root: &Path, d: &Dispatch) -> Result<Http> {
     hooks::expect_turn(root, &d.id, &card.id, 0);
     let body = json!({"domain": card.domain, "id": card.id, "expected_hash": card.content_hash, "payload": {},
         "display_prompt": d.message, "owner_text": d.message, "via": next_input::VIA_DISPATCH});
-    let (code, out) = proposals::start_record(root, &body, proposals::APPROVED_BY_CHAT_AGENT)?;
+    let (code, out) = proposals::start_record(root, &body, APPROVED_BY_CHAT_AGENT)?;
     if code != 200 || out["ok"] != true {
         proposals::discard_proposal(root, &card.domain, &card.id);
         return Ok((code, json!({"ok": false, "error": out["error"]})));
@@ -246,7 +247,7 @@ fn recover_sending(root: &Path, id: &str) {
         }
         doc => {
             // Its session was never started: a card left half way would keep a slot for good.
-            if let Some(p) = doc.filter(|p| p.created_by == proposals::CREATED_BY_DISPATCH && p.receipt.is_none()) { proposals::discard_proposal(root, domain, &p.id); }
+            if let Some(p) = doc.filter(|p| p.created_by == CREATED_BY_DISPATCH && p.receipt.is_none()) { proposals::discard_proposal(root, domain, &p.id); }
             hooks::not_started(root, id, &crate::i18n::t(root, "dispatch.lost.interrupted", &[]));
         }
     }
@@ -290,7 +291,7 @@ fn recover_running(root: &Path, d: &Dispatch) {
 }
 
 /// The open to-do or session title a record's topic shows now.
-pub(super) fn live_title(root: &Path, child: &store::Child) -> String {
+pub(super) fn live_title(root: &Path, child: &Child) -> String {
     child.target.todo_id.as_deref()
         .and_then(|t| Todos::new(root).get(&child.target.domain, t).ok().flatten())
         .map(|t| validate::todo_title(&t)).filter(|t| !t.is_empty()).unwrap_or_else(|| child.title.clone())

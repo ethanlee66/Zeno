@@ -65,7 +65,7 @@ struct LightTarget {
 
 /// Collects changed paths and a lightweight content-free fingerprint across all git directories recorded on `p`.
 /// Zero git subprocesses are spawned when the session has no git repository / worktree.
-pub fn proposal_changes(root: &Path, p: &crate::proposals::ActionProposal) -> ProposalChanges {
+pub fn proposal_changes(root: &Path, p: &crate::records::card::ActionProposal) -> ProposalChanges {
     let Some(r) = p.receipt.as_ref() else { return ProposalChanges::default() };
     fn clean(v: Option<&str>) -> Option<&str> { v.map(str::trim).filter(|s| !s.is_empty()) }
     let canon = |raw: &str| {
@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn proposal_changes_tracks_worktree_commits_and_large_untracked_metadata_without_reading_content() {
-        use crate::proposals::{ActionProposal, SessionExecutionReceipt, SessionProposalPayload};
+        use crate::records::card::{ActionProposal, SessionExecutionReceipt, SessionProposalPayload};
         let tmp = util::test_root();
         let r = tmp.path();
         let (repo, wt, base) = repo_with_worktree(r, "zeno/light-fp");

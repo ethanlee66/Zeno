@@ -1,7 +1,7 @@
 //! Taking back the last turns of a managed session: their messages, events and files go, their numbers are never used
 //! again, and the agent starts a new conversation from what is left.
-use super::{events::SessionEvent, managed_cli::session_dir};
-use crate::{session_store::runner::{self as store, SessionTx}, util::{Result, iso_now}};
+use super::{managed_cli::session_dir};
+use crate::{records::runner::SessionEvent, session_store::runner::{self as store, SessionTx}, util::{Result, iso_now}};
 use std::{fs, path::Path};
 
 /// Removes the turns from `from` on, inside the transaction that starts the next one. The `rewind` event tells readers

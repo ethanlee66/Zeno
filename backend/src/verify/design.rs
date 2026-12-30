@@ -6,7 +6,7 @@
 use super::{err, runner_opt};
 use crate::{
     git_tools::{self, branch_fork_point, rev_parse}, http::Http, events, i18n::Locale, next_input, prompts, proposals,
-    runners,
+    records::{card::{ActionProposal, SessionExecutionReceipt}, runner}, runners,
     util::{self, Result, iso_now, redact_secrets, s},
 };
 use serde_json::{Value, json};
@@ -16,18 +16,18 @@ pub const DESIGN_PHASES_BLOCKING_VERIFY: &[&str] = &["design", "design_ready", "
 const NOTE_MAX: usize = 800;
 const STALE_DISPATCH_MINUTES: i64 = 2;
 
-pub fn blocks_verification(p: &proposals::ActionProposal) -> bool {
+pub fn blocks_verification(p: &ActionProposal) -> bool {
     p.receipt.as_ref().and_then(|r| r.design_phase.as_deref()).is_some_and(|ph| DESIGN_PHASES_BLOCKING_VERIFY.contains(&ph))
 }
 
 /// Whether this message to the session is the owner's go for the plan ([`follow_up`]).
-pub(crate) fn is_approval(m: &runners::SessionMessage) -> bool {
+pub(crate) fn is_approval(m: &runner::SessionMessage) -> bool {
     m.via.as_deref() == Some(next_input::VIA_ZENO) && [Locale::ZhCn, Locale::En].into_iter()
         .any(|loc| prompts::text(loc, "design.approved").split("{nonce}").next().is_some_and(|head| m.text.starts_with(head)))
 }
 
 /// Names what the owner reads before agreeing: the plan and the warning above it.
-pub fn plan_hash(root: &Path, p: &proposals::ActionProposal) -> String {
+pub fn plan_hash(root: &Path, p: &ActionProposal) -> String {
     let warning = p.receipt.as_ref().and_then(|r| r.design_warning.clone());
     util::sha256(json!([proposals::read_design_plan(root, &p.domain, &p.id), warning]).to_string(), 32)
 }
@@ -43,7 +43,7 @@ pub fn api_get(root: &Path, domain: &str, pid: &str) -> Result<Http> {
 }
 
 /// The session's workspace first, then every other worktree it has checked out; only those with changes.
-fn changed(root: &Path, p: &proposals::ActionProposal) -> Vec<git_tools::Snapshot> {
+fn changed(root: &Path, p: &ActionProposal) -> Vec<git_tools::Snapshot> {
     let Some(r) = p.receipt.as_ref() else { return vec![] };
     let main = git_tools::SnapInput {
         repo_path: Path::new(&r.repo_path), branch: r.branch.as_deref(), use_worktree: p.payload.use_worktree,
@@ -71,26 +71,26 @@ fn mark(changed: &[git_tools::Snapshot]) -> Option<String> {
 /// What the session's code looks like before a plan-only turn, so that earlier turns' changes are not blamed on it.
 /// Another plan-only turn keeps the first one's mark: a change made while planning is reported until the owner approves.
 /// `None` without a git workspace, or while nothing has changed.
-pub(crate) fn plan_base(root: &Path, p: &proposals::ActionProposal) -> Option<String> {
+pub(crate) fn plan_base(root: &Path, p: &ActionProposal) -> Option<String> {
     if blocks_verification(p) { return p.receipt.as_ref()?.design_base.clone(); }
     mark(&changed(root, p))
 }
 
 /// [`plan_base`] of a session about to start: its worktree or checkout may already hold changes.
-pub(crate) fn start_mark(root: &Path, p: &proposals::ActionProposal, repo_path: &str, branch: Option<&str>) -> Option<String> {
+pub(crate) fn start_mark(root: &Path, p: &ActionProposal, repo_path: &str, branch: Option<&str>) -> Option<String> {
     if !p.payload.design_first { return None; }
     let base_ref = p.payload.base_ref.clone();
     let base_sha = rev_parse(root, Path::new(repo_path), base_ref.as_deref().unwrap_or("HEAD"));
-    let receipt = proposals::SessionExecutionReceipt {
+    let receipt = SessionExecutionReceipt {
         repo_path: repo_path.into(), branch: branch.map(str::to_string), worktree: base_ref, base_sha, ..Default::default()
     };
-    mark(&changed(root, &proposals::ActionProposal { receipt: Some(receipt), ..p.clone() }))
+    mark(&changed(root, &ActionProposal { receipt: Some(receipt), ..p.clone() }))
 }
 
 /// After a design-phase harvest: flag code changes made during the "plan only" phase (cheap git check).
 pub fn on_design_ready(root: &Path, domain: &str, pid: &str) {
     let Ok(Some(p)) = proposals::read_proposal(root, domain, pid) else { return };
-    if !p.receipt.as_ref().is_some_and(proposals::SessionExecutionReceipt::is_design_ready) { return; }
+    if !p.receipt.as_ref().is_some_and(SessionExecutionReceipt::is_design_ready) { return; }
     let changed = changed(root, &p);
     if changed.is_empty() || p.receipt.as_ref().and_then(|r| r.design_base.clone()) == mark(&changed) { return; }
     let files: usize = changed.iter().map(|s| s.files.len()).sum();
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn a_change_made_while_planning_is_flagged_until_approval_in_every_worktree() {
-        use crate::runners::managed_cli::AttachedWorktree;
+        use crate::records::runner::AttachedWorktree;
         use git_tools::tests::{g, repo_with_worktree};
         let tmp = util::test_root();
         let r = tmp.path();
@@ -232,11 +232,11 @@ mod tests {
         let design_base = start_mark(r, &doc, &text(&repo), Some("zeno/plan-a"));
         assert!(design_base.is_some());
         let attached = |repo: &Path, wt: &Path, branch: &str| AttachedWorktree { repo_path: text(repo), worktree_path: text(wt), branch: Some(branch.into()), base_ref: Some("main".into()) };
-        doc.receipt = Some(proposals::SessionExecutionReceipt {
+        doc.receipt = Some(SessionExecutionReceipt {
             repo_path: text(&repo), worktree_path: Some(text(&wt)), branch: Some("zeno/plan-a".into()), worktree: Some("main".into()),
             base_sha: Some(base), design_phase: Some("design_ready".into()), design_base: design_base.clone(), ..Default::default()
         });
-        let check = |doc: &mut proposals::ActionProposal| {
+        let check = |doc: &mut ActionProposal| {
             doc.receipt.as_mut().unwrap().design_warning = None;
             proposals::save_proposal(r, doc).unwrap();
             on_design_ready(r, &doc.domain, &doc.id);

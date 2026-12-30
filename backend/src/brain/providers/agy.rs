@@ -1,9 +1,9 @@
 //! The Antigravity CLI: its executable, model list, effort levels and denied actions.
 use super::{EFFORTS, model_list::{CliModel, ModelList}, resolve_binary};
 use crate::{
-    runners::{RUNNER_STRIP_ENV, trim_opt, valid_model_token},
+    records::runner::{RUNNER_STRIP_ENV, valid_model_token},
     runtime,
-    util::{Result, expand, first_str, s},
+    util::{Result, expand, first_str, s, trim_opt},
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, path::{Path, PathBuf}};

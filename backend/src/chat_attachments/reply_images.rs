@@ -2,8 +2,7 @@
 //! attachments when the reply is stored: the console and the phone then load them by id, no route takes a path, and a
 //! screenshot that is deleted or overwritten later stays what the reply showed.
 use super::{lookup, meta_path, session_dir, store_image, touch};
-use crate::{events, local_path, platform, session_store::images as stored, util::{self, sniff_mime}};
-use serde::{Deserialize, Serialize};
+use crate::{events, local_path, platform, records::chat::ReplyImage, session_store::images as stored, util::{self, sniff_mime}};
 use std::{collections::HashSet, fs, io::Read as _, path::Path};
 
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
@@ -12,21 +11,12 @@ const EXTS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 /// A markdown link to a local address; which of them are shown as pictures is up to the client.
 const LOCAL_LINK: &str = r"\[[^\]\n]*\]\((<[^>\n]+>|(?:file://|/|~/|[A-Za-z]:[\\/])(?:[^()\n]|\([^()\n]*\))+)\)";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ReplyImage {
-    /// The link target as written, without `<>`.
-    pub src: String,
-    /// The attachment; null when the original was already gone.
-    pub id: Option<String>,
-}
-
 enum Found { Image(&'static str, Vec<u8>), Gone, Other }
 
 /// Copies the local pictures `text` refers to into the session's attachments. What is no picture (by its content) or is
 /// too large is left out, so its link stays a link.
 pub fn capture(root: &Path, session_id: &str, text: &str) -> Vec<ReplyImage> {
-    if !crate::chat::valid_session_id(session_id) { return vec![]; }
+    if !crate::records::chat::valid_session_id(session_id) { return vec![]; }
     let (mut seen, mut out) = (HashSet::new(), vec![]);
     for link in util::rx(LOCAL_LINK).captures_iter(text).flatten() {
         let src = link[1].trim_start_matches('<').trim_end_matches('>').trim();

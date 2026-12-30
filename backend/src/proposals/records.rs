@@ -1,6 +1,6 @@
 //! The record files of a workspace: paths, locks, reading and writing, and the lists built from them.
 use super::{ActionProposal, KIND_TASK_SESSION, SESSION_LIVE_WINDOW_DAYS, SessionProposalPayload, cache};
-use crate::{http::Http, runners, task_session, todos::Todos, util::{self, Lock, Result, iso_now, s}};
+use crate::{http::Http, records::{card::valid_proposal_id, runner, task}, runners, todos::Todos, util::{self, Lock, Result, iso_now, s}};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap}, fs, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::{Duration, Instant},
@@ -43,7 +43,6 @@ pub(super) fn resolve_proposal_target(root: &Path, domain: &str, id: &str) -> Re
     Ok(resolve_single_domain(root, domain, "domain 必须为单一明确域")?.map(|dom| (dom, id.to_string())))
 }
 
-pub fn valid_proposal_id(id: &str) -> bool { let t = id.trim(); t.len() >= 4 && t.len() <= 64 && util::valid_store_id(t) }
 pub fn compute_content_hash(domain: &str, payload: &SessionProposalPayload) -> String {
     let mut material = json!({
         "domain": domain, "repo_path": payload.repo_path, "title": payload.title, "prompt": payload.prompt,
@@ -57,7 +56,7 @@ pub fn compute_content_hash(domain: &str, payload: &SessionProposalPayload) -> S
         if !payload.acceptance.is_empty() { material["acceptance"] = json!(payload.acceptance); }
         if !payload.inputs.is_empty() {
             material["inputs"] = json!(payload.inputs.iter().map(|i| match i.kind.as_str() {
-                task_session::INPUT_SOURCE => json!([&i.kind, &i.source_id, &i.attachment_id, &i.path]),
+                task::INPUT_SOURCE => json!([&i.kind, &i.source_id, &i.attachment_id, &i.path]),
                 _ => json!([&i.kind, &i.session, &i.id, &i.path]),
             }).collect::<Vec<_>>());
         }
@@ -65,14 +64,6 @@ pub fn compute_content_hash(domain: &str, payload: &SessionProposalPayload) -> S
     let material = material.to_string();
     util::sha256(material, 24)
 }
-fn filter_opts<'a>(it: impl Iterator<Item = (&'a str, String)>) -> BTreeMap<String, String> {
-    it.filter_map(|(k, v)| {
-        let (kt, vt) = (k.trim(), v.trim());
-        (runners::valid_option_token(kt) && runners::valid_option_token(vt)).then(|| (kt.into(), vt.into()))
-    }).collect()
-}
-pub(super) fn sanitize_model_options(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> { filter_opts(raw.iter().map(|(k, v)| (k.as_str(), v.clone()))) }
-pub(crate) fn parse_model_options_value(v: &Value) -> BTreeMap<String, String> { filter_opts(v.as_object().into_iter().flatten().map(|(k, val)| (k.as_str(), s(val)))) }
 
 pub fn read_proposal(root: &Path, domain: &str, id: &str) -> Result<Option<ActionProposal>> {
     if !valid_proposal_id(id) { return Ok(None); }
@@ -164,7 +155,7 @@ pub fn annotate_session_live(root: &Path, listing: &mut Value) {
         let receipt = &p["receipt"];
         let sid = s(&receipt["session_id"]).trim().to_string();
         let rid = s(&receipt["runner_id"]).trim().to_string();
-        if p["status"] != "executed" || !runners::valid_session_id(&sid) || !is_recent(&s(&receipt["executed_at"]), &s(&p["updated_at"]), cutoff) {
+        if p["status"] != "executed" || !runner::valid_session_id(&sid) || !is_recent(&s(&receipt["executed_at"]), &s(&p["updated_at"]), cutoff) {
             continue;
         }
         if receipt["harvested_at"].as_str().is_some_and(|v| !v.trim().is_empty()) { harvested_indices.push(i); }

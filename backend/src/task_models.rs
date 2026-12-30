@@ -6,16 +6,13 @@
 //! an error.
 use crate::{
     events,
-    task_session::SESSION_DIR,
-    verify::config::{self, CodingLoopConfig, ModelSel, ModelsConfig, TypeModel},
+    records::{coding_loop::{self, CodingLoopConfig, ModelSel, ModelsConfig, TypeModel}, task::{EXPLICIT, RUNNER_DEFAULT, SESSION_DIR}},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
-pub const EXPLICIT: &str = "explicit";
 pub const TYPE_DEFAULT: &str = "type_default";
 pub const GLOBAL_DEFAULT: &str = "global_default";
-pub const RUNNER_DEFAULT: &str = "runner_default";
 pub const CODE: &str = "code";
 pub const GENERAL: &str = "general";
 
@@ -53,7 +50,7 @@ pub fn resolve_with(cfg: &ModelsConfig, workspace_kind: &str, explicit: Option<M
 /// model list is read only when a default is configured.
 pub fn resolve(root: &Path, workspace_kind: &str, explicit: Option<ModelSel>) -> (Option<ModelSel>, &'static str) {
     if let Some(sel) = explicit { return (Some(sel), EXPLICIT); }
-    let (cfg, path) = effective(root, &config::load(root));
+    let (cfg, path) = effective(root, &coding_loop::load(root));
     let mut list: Option<Vec<(String, String)>> = None;
     resolve_with(&cfg, workspace_kind, None,
         &mut |sel| is_available(list.get_or_insert_with(|| available(&crate::runners::list_models(root))), sel),
@@ -63,7 +60,7 @@ pub fn resolve(root: &Path, workspace_kind: &str, explicit: Option<ModelSel>) ->
 /// [`resolve`] without an explicit model against an already fetched model list (`runners::list_models_for`): the
 /// defaults are those of the runner it describes (`runner_id`; empty ⇒ the legacy block).
 pub fn resolve_listed(root: &Path, workspace_kind: &str, models: &Value) -> (Option<ModelSel>, &'static str) {
-    let cfg = config::models_for(&config::load(root), crate::util::s(&models["runner_id"]).trim());
+    let cfg = coding_loop::models_for(&coding_loop::load(root), crate::util::s(&models["runner_id"]).trim());
     let list = available(models);
     resolve_with(&cfg, workspace_kind, None, &mut |s| is_available(&list, s), &mut |_, _| {})
 }
@@ -71,7 +68,7 @@ pub fn resolve_listed(root: &Path, workspace_kind: &str, models: &Value) -> (Opt
 /// The default `runner_id` was given for itself, whether or not it is the active runner. `None`: it has none, or one it
 /// no longer lists.
 pub fn resolve_own(root: &Path, runner_id: &str, workspace_kind: &str) -> Option<ModelSel> {
-    let models = config::load(root).models_by_runner.remove(runner_id)?.models;
+    let models = coding_loop::load(root).models_by_runner.remove(runner_id)?.models;
     let mut list: Option<Vec<(String, String)>> = None;
     resolve_with(&models, workspace_kind, None,
         &mut |sel| is_available(list.get_or_insert_with(|| available(&crate::runners::list_models_for(root, Some(runner_id)))), sel),
@@ -80,7 +77,7 @@ pub fn resolve_own(root: &Path, runner_id: &str, workspace_kind: &str) -> Option
 
 /// Whether the active runner has a default for this task type: its own row or the global one, stale or not.
 pub fn configured(root: &Path, workspace_kind: &str) -> bool {
-    let (cfg, _) = effective(root, &config::load(root));
+    let (cfg, _) = effective(root, &coding_loop::load(root));
     cfg.default.is_some() || *(if task_type(workspace_kind) == CODE { &cfg.code } else { &cfg.general }) != TypeModel::Inherit
 }
 
@@ -88,7 +85,7 @@ pub fn configured(root: &Path, workspace_kind: &str) -> bool {
 /// The active runner is only looked up when some runner has an entry.
 pub fn effective(root: &Path, cfg: &CodingLoopConfig) -> (ModelsConfig, String) {
     let rid = if cfg.models_by_runner.is_empty() { String::new() } else { crate::runners::active_runner_id(root) };
-    (config::models_for(cfg, &rid), config::models_path(cfg, &rid))
+    (coding_loop::models_for(cfg, &rid), coding_loop::models_path(cfg, &rid))
 }
 
 /// The selection a card stores: `(provider, model, model_options)` of an explicit or resolved model.
@@ -104,7 +101,7 @@ pub fn preview(root: &Path, models: &Value) -> Value {
         let sel = sel.unwrap_or_default();
         json!({"provider": sel.provider, "model": sel.model, "options": sel.options, "source": source})
     };
-    json!({CODE: row(crate::task_session::WORKTREE), GENERAL: row(SESSION_DIR)})
+    json!({CODE: row(crate::records::task::WORKTREE), GENERAL: row(SESSION_DIR)})
 }
 
 /// Keys of the active runner's effective default models ([`effective`]) whose saved selection that runner no longer

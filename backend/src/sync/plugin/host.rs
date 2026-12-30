@@ -1,8 +1,8 @@
 //! Running a collector plugin: one subcommand per process, JSON in and out, every text it returns masked and clipped.
 use super::{enabled, install::{self, Installed}};
 use crate::{
-    i18n, legacy, plugin_package::{self, ID_PREFIXES, ID_RX, MAX_OPTIONS, OPTION_KEY_RX}, runners::RUNNER_STRIP_ENV,
-    runtime, util::{self, arr, s},
+    i18n, legacy, plugin_package::{self, ID_PREFIXES, ID_RX, MAX_OPTIONS, OPTION_KEY_RX},
+    records::runner::RUNNER_STRIP_ENV, runtime, util::{self, arr, s},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::{Path, PathBuf}};

@@ -4,8 +4,8 @@ pub(crate) mod text;
 pub(crate) mod window;
 
 use crate::{
-    chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, chat_attachments::reply_images, events, i18n::Locale,
-    session_store::{self, chat as store_chat},
+    chat_attachments::reply_images, events, i18n::Locale,
+    records::chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, session_store::{self, chat as store_chat},
     util::{self, Result, iso_now},
 };
 use serde_json::json;

@@ -1,6 +1,6 @@
 use super::*;
 use super::{access::{agy_binding_warning_at, claude_scope_rules, home_dir}, chat::{CLAUDE_CHAT_TOOLS, chat_timeout}, invoke::{batch_argv_rejects, push_opencode_prompt}, parse::StreamLineDecoder};
-use crate::{brain::{ChatPermissionMode, scope_paths}, util::{self, redact_secrets}};
+use crate::{brain::scope_paths, records::chat::ChatPermissionMode, util::{self, redact_secrets}};
 use std::time::Duration;
 
 #[test]

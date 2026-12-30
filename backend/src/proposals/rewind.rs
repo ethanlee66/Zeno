@@ -1,6 +1,9 @@
 //! Editing a sent message of a task session: which messages allow it, and what the record forgets with the removed turns.
 use super::{ActionProposal, CREATED_BY_TODO_ADE, prompt::write_session_summary, read_proposal};
-use crate::{next_input::{VIA_CARD, VIA_OWNER, VIA_SUGGESTED}, runners::SessionMessage, session_store::runner as store, sessions::Scope, util::Result, verify};
+use crate::{
+    next_input::{VIA_CARD, VIA_OWNER, VIA_SUGGESTED}, records::{runner::SessionMessage, scope::Scope},
+    session_store::runner as store, util::Result, verify,
+};
 use std::path::Path;
 
 /// The session can go back: Zeno runs its turns itself, its workspace is there, and it is the one the next message

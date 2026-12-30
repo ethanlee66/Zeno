@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     brain::fast::test_support::{canned_server, sse},
-    chat::ROLE_SUBAGENT_REPORT,
     chat_turns::{self, TurnBinding},
+    records::{card::ChatFollowupRef, chat::{CARD_RUN_PREFIX, ChatRecord, FOLLOWUP_CHANNEL, MAIN_SESSION_ID, ROLE_SUBAGENT_REPORT}},
     session_store,
     testkit::root_with_domains,
     util::{iso_now, s},
@@ -55,9 +55,9 @@ impl Env {
         self.chat(sid, &run_id, &ids);
         (run_id, ids)
     }
-    fn messages(&self, sid: &str) -> Vec<chat::ChatRecord> { session_store::chat::load(&self.root, sid).unwrap().map(|s| s.messages).unwrap_or_default() }
-    fn main_events(&self) -> Vec<chat::ChatRecord> {
-        self.messages(chat::MAIN_SESSION_ID).into_iter().filter(|m| m.event_kind.as_deref() == Some(FALLBACK_KIND)).collect()
+    fn messages(&self, sid: &str) -> Vec<ChatRecord> { session_store::chat::load(&self.root, sid).unwrap().map(|s| s.messages).unwrap_or_default() }
+    fn main_events(&self) -> Vec<ChatRecord> {
+        self.messages(MAIN_SESSION_ID).into_iter().filter(|m| m.event_kind.as_deref() == Some(FALLBACK_KIND)).collect()
     }
     fn tick(&self) {
         self.clock.set(self.clock.get() + 1);
@@ -117,7 +117,7 @@ fn a_batch_reports_once_with_failed_and_not_started_items_and_without_finished_n
 
     let msgs = e.messages("s_fu0001");
     let (report, reply) = (&msgs[msgs.len() - 2], &msgs[msgs.len() - 1]);
-    assert!(report.role == ROLE_SUBAGENT_REPORT && report.run_id.as_deref() == Some(run_id.as_str()) && report.channel.as_deref() == Some(chat::FOLLOWUP_CHANNEL), "{report:?}");
+    assert!(report.role == ROLE_SUBAGENT_REPORT && report.run_id.as_deref() == Some(run_id.as_str()) && report.channel.as_deref() == Some(FOLLOWUP_CHANNEL), "{report:?}");
     assert_eq!(report.spawns.iter().map(|x| x.state.as_str()).collect::<Vec<_>>(), vec!["completed", "failed", "not_started"]);
     assert!(report.content.chars().count() <= DIGEST_MAX_CHARS && report.content.contains("调研甲") && !report.content.contains("系统生成"), "digest only: {}", report.content);
     assert!(reply.role == "assistant" && reply.content.contains("核对完毕") && reply.spawns.is_empty());
@@ -125,7 +125,7 @@ fn a_batch_reports_once_with_failed_and_not_started_items_and_without_finished_n
     let (code, view) = chat::get_session(r, "s_fu0001").unwrap();
     let shown = view["session"]["messages"].as_array().unwrap().iter().find(|m| m["role"] == ROLE_SUBAGENT_REPORT).cloned().unwrap();
     assert!(code == 200 && shown["run_id"] == json!(run_id) && shown["spawns"][2]["state"] == "not_started", "{shown}");
-    let old: chat::ChatRecord = serde_json::from_value(json!({"role": "assistant", "content": "x", "at": "2026-01-01T00:00:00Z"})).unwrap();
+    let old: ChatRecord = serde_json::from_value(json!({"role": "assistant", "content": "x", "at": "2026-01-01T00:00:00Z"})).unwrap();
     assert!(old.run_id.is_none() && old.spawns.is_empty());
     // followup_at set exactly once.
     let stamps = || recs.iter().map(|id| store::dispatch(r, id).unwrap()).map(|d| (d.followup_at, d.reported)).collect::<Vec<_>>();
@@ -162,7 +162,7 @@ fn what_ended_is_reported_after_two_minutes_and_the_rest_once_it_ends() {
     assert!(bodies.len() == 2 && bodies[0].contains("部分汇报") && bodies[0].contains("快任务结果") && !bodies[0].contains("慢任务结果"), "{bodies:?}");
     // The second one reports the slow one only, under the number the owner saw.
     assert!(!bodies[1].contains("这是部分汇报") && bodies[1].contains("### 2. 慢任务") && !bodies[1].contains("### 1. 快任务"));
-    let reports: Vec<chat::ChatRecord> = e.messages("s_fu0002").into_iter().filter(|m| m.role == ROLE_SUBAGENT_REPORT).collect();
+    let reports: Vec<ChatRecord> = e.messages("s_fu0002").into_iter().filter(|m| m.role == ROLE_SUBAGENT_REPORT).collect();
     assert_eq!(reports.iter().map(|m| m.spawns.iter().map(|x| x.title.clone()).collect::<Vec<_>>()).collect::<Vec<_>>(), vec![vec!["快任务".to_string()], vec!["慢任务".to_string()]]);
     assert_eq!(e.rec(&ids[0]).followup_at, first, "reported once");
 }
@@ -277,10 +277,10 @@ fn a_deleted_topic_is_reported_in_the_main_session_and_a_failed_report_leaves_a_
     e.tick();
     assert_eq!(server.join().unwrap().len(), 1);
     e.tick();
-    let main = e.messages(chat::MAIN_SESSION_ID);
+    let main = e.messages(MAIN_SESSION_ID);
     assert!(main.iter().filter(|m| m.role == ROLE_SUBAGENT_REPORT).count() == 1 && main.last().unwrap().content == "无处汇报的那件做完了。", "{main:?}");
     let d = e.rec(&ids[0]);
-    assert!(d.reported && d.chat_session == chat::MAIN_SESSION_ID && store::child(r, &d.child_id).unwrap().parent_chat == chat::MAIN_SESSION_ID);
+    assert!(d.reported && d.chat_session == MAIN_SESSION_ID && store::child(r, &d.child_id).unwrap().parent_chat == MAIN_SESSION_ID);
     // The follow-up turn itself fails: same notice, reported once.
     let (_, ids) = e.batch("s_fu0009", &["跟进失败"]);
     e.finish(&ids[0], "completed", "结果");
@@ -441,7 +441,7 @@ fn a_followup_lost_to_a_restart_is_posted_to_the_main_session_once() {
     e.finish(&ids[0], "completed", "结果");
     proposals::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
     stamp(&ids[0]);
-    let report: chat::ChatRecord = serde_json::from_value(json!({"role": ROLE_SUBAGENT_REPORT, "content": "- 已汇报 · 已完成", "at": iso_now(), "run_id": run_id, "spawns": [{"proposal_id": ids[0], "domain": "work", "title": "已汇报", "state": "completed", "dispatch_id": e.rec(&ids[0]).id}]})).unwrap();
+    let report: ChatRecord = serde_json::from_value(json!({"role": ROLE_SUBAGENT_REPORT, "content": "- 已汇报 · 已完成", "at": iso_now(), "run_id": run_id, "spawns": [{"proposal_id": ids[0], "domain": "work", "title": "已汇报", "state": "completed", "dispatch_id": e.rec(&ids[0]).id}]})).unwrap();
     session_store::write(r, |c| session_store::chat::save_on(c, &session_store::chat::header_on(c, "s_fu0018")?.unwrap(), &[report])).unwrap();
     forget(r);
     enable(r);
@@ -493,7 +493,7 @@ fn an_old_card_started_from_a_chat_is_reported_like_a_dispatch_with_its_full_sum
     let (code, started) = proposals::start_as_owner(r, &json!({"domain": "work", "id": card.id})).unwrap();
     assert_eq!(code, 200, "{started}");
     // As an earlier version left it: started from the card, to be followed up in the chat.
-    proposals::update_proposal(r, "work", &card.id, |d| { d.chat_followup = Some(proposals::ChatFollowupRef { chat_session: sid.into(), ..Default::default() }); true }).unwrap();
+    proposals::update_proposal(r, "work", &card.id, |d| { d.chat_followup = Some(ChatFollowupRef { chat_session: sid.into(), ..Default::default() }); true }).unwrap();
     assert!(!crate::dispatch_migration::migrate(r).unwrap().is_empty() && crate::dispatch_migration::migrate(r).unwrap().is_empty(), "followed once");
 
     let (base, server) = canned_server(vec![(200, answer("已按验收清单核对完毕：方案 A 实现完整。"))]);
@@ -595,7 +595,7 @@ fn verification_evidence_and_unverified_warnings_flow_from_harvest_to_followup_a
     let bind_worktree = |pid: &str, repo: &Path, wt: &Path, branch: &str, base: &str| {
         proposals::update_proposal(r, "work", pid, |doc| {
             doc.payload.repo_path = repo.to_string_lossy().into_owned();
-            doc.payload.workspace_kind = crate::task_session::WORKTREE.into();
+            doc.payload.workspace_kind = crate::records::task::WORKTREE.into();
             doc.payload.use_worktree = true;
             let rc = doc.receipt.as_mut().unwrap();
             rc.repo_path = repo.to_string_lossy().into_owned();

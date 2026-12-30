@@ -1,7 +1,7 @@
 //! Check commands of a repository, named in the closing self-check of code task sessions: the owner's list
 //! (`config/repos.json` → `verify.gates`) first, else fixed safe presets found in the checkout. Zeno only names them;
 //! the session runs them.
-use crate::git_tools;
+use crate::{git_tools, records::coding_loop};
 use serde_json::Value;
 use std::{fs, path::Path};
 
@@ -54,7 +54,7 @@ fn auto_detect_commands(wt: &Path, windows: bool) -> Vec<String> {
 /// found in the checkout when auto-detect is allowed. None when the registry is unreadable (its policy may forbid auto-detect).
 pub fn check_commands(root: &Path, repo_path: &str) -> Vec<String> {
     let Ok(repo) = crate::projects::verify_config_for(root, repo_path) else { return vec![] };
-    let cfg = super::config::load(root);
+    let cfg = coding_loop::load(root);
     let configured: Vec<String> = repo.as_ref().map(|r| r.gates.iter().filter(|g| g.cmd.first().is_some_and(|c| !c.trim().is_empty()))
         .map(|g| g.cmd.join(" ")).collect()).unwrap_or_default();
     if !configured.is_empty() { return configured; }

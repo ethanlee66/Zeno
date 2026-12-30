@@ -12,7 +12,7 @@ pub mod webhook;
 
 use crate::{
     domain_map, events::{self, object, parse_time, redact}, health,
-    todos::Todos, usage::TokenUsage, util::{self, Lock, Result},
+    records::chat::ChatPermissionMode, todos::Todos, usage::TokenUsage, util::{self, Lock, Result},
 };
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -53,11 +53,6 @@ impl Default for FastBrainConfig {
         }
     }
 }
-
-/// What Ask Zeno may do. Background triage has no choice: it reads files and uses the Zeno MCP tools, nothing else.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ChatPermissionMode { #[default] Review, Sandbox, FullAccess }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]

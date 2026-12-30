@@ -10,7 +10,7 @@ use crate::{
     config::Domains,
     events::log,
     git_tools::git_out, projects::{self, RepoEntry},
-    prompts, proposals, runners, task_session,
+    prompts, proposals, records::task, runners,
     todos::Todos,
     untrusted,
     util::{self, Lock, Result, redact_secrets, s},
@@ -60,7 +60,7 @@ fn uses(root: &Path, reg: &Domains) -> Vec<Use> {
     cards.retain(|p| p.todo_id.as_ref().is_none_or(|t| todos.insert((p.domain.clone(), t.clone()))));
     let mut out = vec![];
     for p in cards {
-        let main = (p.payload.kind() != task_session::SESSION_DIR).then(|| p.payload.repo_path.clone());
+        let main = (p.payload.kind() != task::SESSION_DIR).then(|| p.payload.repo_path.clone());
         let attached = p.receipt.iter().flat_map(|r| &r.attached_worktrees).map(|w| w.repo_path.clone());
         let paths: BTreeSet<PathBuf> = main.into_iter().chain(attached).filter(|x| !x.trim().is_empty()).map(|x| projects::canonical_path(&x)).collect();
         out.extend(paths.into_iter().map(|path| Use { domain: p.domain.clone(), path, title: p.payload.title.clone(), at: p.created_at.clone() }));

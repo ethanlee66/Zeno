@@ -9,7 +9,9 @@ use super::{
     save_proposal, valid_proposal_id,
 };
 use crate::{
-    artifacts, events::redact, http::Http, i18n::Locale, projects, prompts, runners, task_session::{self, InputRef},
+    artifacts, events::redact, http::Http, i18n::Locale, projects, prompts,
+    records::{runner::{self, AttachedWorktree}, task::{self, InputRef}},
+    runners, task_session,
     todos::Todos, util::{self, Result, iso_now, s},
 };
 use serde_json::{Value, json};
@@ -243,12 +245,12 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
     // Only Zeno's own CLI sessions can change model between turns; a card never claims a model its session does not run.
     let managed = runners::managed_cli::read_meta(root, &session_id)?.is_some();
     let changed = model_changed(&doc, body);
-    let next_provider = body.get("provider").filter(|_| managed).map(|v| non_empty_value(v).filter(|p| runners::valid_model_token(p)));
+    let next_provider = body.get("provider").filter(|_| managed).map(|v| non_empty_value(v).filter(|p| runner::valid_model_token(p)));
     let next_model = body.get("model").filter(|_| managed).and_then(|v| {
         if v.is_null() { return Some(None); }
         v.as_str().map(|raw| {
             let clean = raw.trim();
-            (!clean.is_empty() && runners::valid_model_token(clean)).then(|| clean.to_string())
+            (!clean.is_empty() && runner::valid_model_token(clean)).then(|| clean.to_string())
         })
     });
     let next_opts = body.get("model_options").filter(|v| managed && v.is_object()).map(parse_model_options_value);
@@ -363,7 +365,7 @@ pub fn stop_session_api(root: &Path, body: &Value) -> Result<Http> {
     drop(_lock);
     crate::dispatch::on_stopped(root, &doc);
     if let Some(md) = &delivery_md { attach_delivery(root, &mut doc, md.as_deref(), None, false); }
-    crate::sessions::queue::pause_if_non_empty(root, &crate::sessions::Scope::of(&doc), "cancelled");
+    crate::sessions::queue::pause_if_non_empty(root, &crate::records::scope::Scope::of(&doc), "cancelled");
     if let Ok(mut cache) = SESSION_LIVE_CACHE.lock() {
         cache.insert((root.to_path_buf(), runner_id, session_id), (Instant::now(), false));
     }
@@ -397,7 +399,7 @@ pub fn attach_proposal_worktree(
     if let Some(wt) = non_empty_str(worktree_path) {
         doc.payload.repo_name = repo.name.clone();
         doc.payload.repo_path = repo.path.clone();
-        doc.payload.workspace_kind = task_session::WORKTREE.into();
+        doc.payload.workspace_kind = task::WORKTREE.into();
         doc.payload.use_worktree = true;
         doc.payload.branch = non_empty_str(branch).map(str::to_string);
         doc.payload.base_ref = non_empty_str(base_ref).map(str::to_string);
@@ -412,7 +414,7 @@ pub fn attach_proposal_worktree(
                     c == prev_canon
                 });
                 if !already {
-                    r.attached_worktrees.push(runners::managed_cli::AttachedWorktree {
+                    r.attached_worktrees.push(AttachedWorktree {
                         repo_path: r.repo_path.clone(),
                         worktree_path: prev_wt,
                         branch: r.branch.clone(),
@@ -432,7 +434,7 @@ pub fn attach_proposal_worktree(
                 if clean_br.is_some() { slot.branch = clean_br.clone(); }
                 if clean_base.is_some() { slot.base_ref = clean_base.clone(); }
             } else {
-                r.attached_worktrees.push(runners::managed_cli::AttachedWorktree {
+                r.attached_worktrees.push(AttachedWorktree {
                     repo_path: repo.path.clone(),
                     worktree_path: wt.to_string(),
                     branch: clean_br.clone(),
@@ -462,7 +464,7 @@ pub fn attach_proposal_worktree(
         // Only record a `direct` directory as the primary workspace when no git worktree is already attached!
         doc.payload.repo_name = repo.name.clone();
         doc.payload.repo_path = repo.path.clone();
-        doc.payload.workspace_kind = task_session::REPO.into();
+        doc.payload.workspace_kind = task::REPO.into();
         doc.payload.use_worktree = false;
         if let Some(r) = doc.receipt.as_mut() {
             // Preparing the same repository again keeps the commit the session started from.

@@ -1,13 +1,14 @@
 //! Starting the session of a record, or dropping the record.
 use super::{
-    APPROVED_BY_OWNER, CREATED_BY_AUTO_TRIAGE, KIND_TASK_SESSION, SessionExecutionReceipt, compute_content_hash,
+    APPROVED_BY_OWNER, KIND_TASK_SESSION, SessionExecutionReceipt, compute_content_hash,
     create::validate_session_params, harvest::attach_session_artifact, model::SessionParams,
     prompt::{dispatch_prompt_for_doc, session_check_commands}, proposal_lock, read_proposal,
     records::{conflict, non_empty_value, not_found, proposal_path, resolve_proposal_target}, reference_block,
     save_proposal, valid_proposal_id,
 };
 use crate::{
-    events::redact, http::Http, next_input, projects, runners::{self, StartSessionRequest}, task_session,
+    events::redact, http::Http, next_input, projects, records::{card::CREATED_BY_AUTO_TRIAGE, task},
+    runners::{self, StartSessionRequest}, task_session,
     todos::Todos, util::{Result, clip, iso_now, s},
 };
 use serde_json::{Value, json};
@@ -67,7 +68,7 @@ pub(crate) fn start_record(root: &Path, body: &Value, by: &str) -> Result<Http> 
             }
             Err(e) => return Ok(crate::http::error(400, e)),
         }
-    } else if doc.payload.task_session_version >= task_session::VERSION && !doc.payload.inputs.is_empty() {
+    } else if doc.payload.task_session_version >= task::VERSION && !doc.payload.inputs.is_empty() {
         let sidecar = own_dir.join(task_session::INPUTS_DIR);
         match task_session::prepare_inputs_dir(root, &domain, &sidecar, &doc.payload.inputs, true) {
             Ok(inputs) => {

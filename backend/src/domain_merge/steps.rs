@@ -1,6 +1,6 @@
 //! The merge steps (`STEPS`), one idempotent function per store, and their helpers.
 use super::{Rekey, Run, STATE_DIRS, ext, files_under, json_files, move_merge, norm, rel_of, rows, sessions};
-use crate::{config::Domains, memory, rules, sessions::Scope, todos, util::{self, s}};
+use crate::{config::Domains, memory, records::scope::Scope, rules, todos, util::{self, s}};
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}};
 
@@ -565,7 +565,7 @@ fn rehash_proposals(run: &Run) -> util::Result<()> {
     for p in json_files(&run.path(&format!("state/proposals/{}", run.ctx.into))) {
         let Ok(Some(mut doc)) = util::read_json_opt(&p) else { continue };
         if !run.ctx.valid_cards.contains(&s(&doc["id"])) || s(&doc["domain"]) != run.ctx.into { continue; }
-        let Ok(payload) = serde_json::from_value::<crate::proposals::SessionProposalPayload>(doc["payload"].clone()) else { continue };
+        let Ok(payload) = serde_json::from_value::<crate::records::card::SessionProposalPayload>(doc["payload"].clone()) else { continue };
         let hash = crate::proposals::compute_content_hash(&run.ctx.into, &payload);
         if s(&doc["content_hash"]) == hash { continue; }
         doc["content_hash"] = json!(hash);
