@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction 
 import {
   cancelAskZeno, decideChatPermission, deleteChatSession, fetchChatEngines,
   fetchChatSession, fetchChatSessions, fetchMainChatHistory, fetchMainChatSession, handoffChatToSession,
-  renameChatSession, updateChatPermissionMode,
+  pinChatSession, renameChatSession, updateChatPermissionMode,
 } from "../../api";
 import { brainConfigChanged } from "../../configBus";
 import { tr } from "../../i18n";
@@ -22,7 +22,7 @@ import {
   type UseAskZenoOptions,
 } from "./askModelHelpers";
 import {
-  NEW_DRAFT_KEY, isNewer, markSeen, pruneDraftTexts, pruneSeen, readDraftTexts, readSeen, writeDraftText, writeSeen,
+  NEW_DRAFT_KEY, isNewer, markSeen, markUnseen, pruneDraftTexts, pruneSeen, readDraftTexts, readSeen, writeDraftText, writeSeen,
 } from "./askLocalState";
 import { isReadyAttachment, joinDraftText, type ReadyAttachment } from "./chatAttachments";
 import { migrateModelStorage, resolveEnginePref } from "./enginePref";
@@ -576,6 +576,25 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     }
   }, [onToast, refreshSessions]);
 
+  const pinSession = useCallback(async (id: string, pinned: boolean) => {
+    const show = (next: boolean) => setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, pinned: next } : s)));
+    // A list asked for before the click must not undo it on the screen.
+    sessionsReqRef.current++;
+    show(pinned);
+    try {
+      await pinChatSession(id, pinned);
+      void refreshSessions();
+    } catch (err) {
+      show(!pinned);
+      onToast(errMsg(err, askCtlText().pinFailed), { tone: "error" });
+    }
+  }, [onToast, refreshSessions]);
+
+  const setSessionUnread = useCallback((s: ChatSessionSummary, unread: boolean) => {
+    if (unread) markUnseen(s.id); else markSeen(s.id, s.updated_at);
+    updateUnread(sessions);
+  }, [sessions, updateUnread]);
+
   /** Called by every mounted Ask Zeno view (page or open drawer); returns the leave function. */
   const enterView = useCallback(() => {
     viewersRef.current++;
@@ -682,7 +701,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
 
   return {
     sessions, unreadIds, isNewDraft, canUnbindTodo,
-    selectSession, createNewSession, deleteSession, renameSession, refreshSessions, enterView,
+    selectSession, createNewSession, deleteSession, renameSession, pinSession, setSessionUnread, refreshSessions, enterView,
     activeDomain, sessionId, todoId, todoTitle, messages, hasOlder: currentSessionId === MAIN_SESSION_ID && archivedCount > 0 && historyCursor !== null, loadingOlder, loadOlder, updateDraft,
     ensureDefaultSession, input, setInput, attachments, addFiles, removeAttachment, takeAttachments, streaming, sendMessage, stopStreaming, stopBackgroundRun,
     queue, queueSupported, queueAction, queueMessage, removeQueued, moveQueued, sendQueuedNow, resumeQueue, steerMessage,

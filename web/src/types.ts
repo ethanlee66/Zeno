@@ -50,6 +50,8 @@ export interface BrainConfig extends BrainCore {
 export interface BrainProviderInfo {
   id: BrainProviderId; label: string; description: string; default_binary: string; installed: boolean;
   binary_path: string; version: string; models: string[]; efforts: string[]; supports_mcp_auto: boolean; note: string;
+  model_labels?: Record<string, string>;
+  model_efforts?: Record<string, string[]>;
 }
 export interface BrainRunRecord {
   at: string; event_id?: string; mode: string; provider: string; model?: string; effort?: string;
@@ -593,7 +595,7 @@ export interface ChatSession {
 export interface ChatSessionSummary {
   id: string; domain: DomainScope; todo_id?: string | null; title: string; created_at: string; updated_at: string;
   message_count: number; is_main: boolean; archived_count?: number; has_summary?: boolean; last_compacted_at?: string | null;
-  running?: boolean; pending_permission?: boolean; queue_count?: number;
+  running?: boolean; pending_permission?: boolean; queue_count?: number; pinned?: boolean;
   /** Child topics in dispatch order. */
   children?: ChildView[];
 }

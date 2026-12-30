@@ -1,0 +1,35 @@
+import { formatStamp } from "../../utils/common";
+
+type DayGroup = "today" | "yesterday" | "week" | "earlier";
+export type TopicGroup = "pinned" | DayGroup;
+const ORDER: readonly TopicGroup[] = ["pinned", "today", "yesterday", "week", "earlier"];
+
+/** Calendar days between `ts` and `now`; 0 for the future (clock differences), Infinity when unparsable. */
+function daysAgo(ts: string, now: Date): number {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return Infinity;
+  const day = (x: Date) => Date.UTC(x.getFullYear(), x.getMonth(), x.getDate());
+  return Math.max(0, (day(now) - day(d)) / 86_400_000);
+}
+
+function dayGroup(ts: string, now: Date): DayGroup {
+  const days = daysAgo(ts, now);
+  if (days === 0) return "today";
+  if (days === 1) return "yesterday";
+  return days < 7 ? "week" : "earlier";
+}
+
+/** Pinned topics, then the others by the day they last changed; order kept inside a group, empty groups left out. */
+export function groupTopics<T extends { updated_at: string; pinned?: boolean }>(topics: T[], now: Date): { group: TopicGroup; items: T[] }[] {
+  const groups: Record<TopicGroup, T[]> = { pinned: [], today: [], yesterday: [], week: [], earlier: [] };
+  for (const topic of topics) groups[topic.pinned ? "pinned" : dayGroup(topic.updated_at, now)].push(topic);
+  return ORDER.filter((group) => groups[group].length > 0).map((group) => ({ group, items: groups[group] }));
+}
+
+/** Today's topics show the time, older ones the date. Under "Yesterday" the group names the day, so the time says more. */
+export function rowTime(ts: string, now: Date, group?: TopicGroup): string {
+  const days = daysAgo(ts, now), stamp = formatStamp(ts, now);
+  if (days === 0) return stamp;
+  const [date, time] = stamp.split(" ");
+  return (group === "yesterday" ? time : date) ?? "";
+}

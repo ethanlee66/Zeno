@@ -37,7 +37,7 @@ pub use harvest::{harvest_finished_sessions, harvest_stream_completion, notify_s
 pub use model::CreateSessionProposalInput;
 pub use prompt::{read_design_plan, read_session_summary, reference_block};
 pub use records::{
-    annotate_session_live, compute_content_hash, list, todo_session_summaries,
+    annotate_session_live, compute_content_hash, list, slim_for_phone, todo_session_summaries,
 };
 pub use rewind::mark_editable;
 pub use settle::harvest_one_with_hooks;

@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **A calmer thread list in Ask Zeno**: threads take one line each, grouped by day, with the time at the right, so titles get the room. Child threads take one line too. A thread whose child threads are all finished no longer has a **done** row below it: the arrow on the thread opens them.
+- **Thread actions are in the right-click menu**: pin, mark as unread, rename and delete a thread, and rename or remove a child thread. Pinned threads stay in a group of their own at the top. **Shift+F10** opens the menu from the keyboard.
+- **The phone home tab leads with what needs you**: **Needs you** now also lists the to-dos under **Your turn**, with the result and the due date of each, and tasks without a to-do that failed in the last seven days, until you open them; the number on the tab counts them too. Below come what Zeno works on and the three tasks that finished last, one line each, with **All** for the rest. When nothing waits, the tab says so even while tasks run. An unfolded phone opens the first of them beside the list.
+- **Clearer words and filters on the phone**: the first filter of the **To-dos** tab is now **Open** instead of **Active**, which also stood for what Zeno works on. A green check no longer has the word **Finished** next to it. In **Task history**, **Standalone only** moved to the title bar, away from the filters of which only one applies.
+
+### Fixed
+
+- **Finished tasks show their result on the phone**: the lists on the phone home tab and in **Task history** have a line for what came out of a task, but the computer never sent it. It now sends the first line of the result. It needs the new app and the new Zeno on the computer.
+- **The open to-do follows the workspace filter**: on an unfolded phone, choosing another workspace left a to-do of the previous one open beside the list, so **Done** could finish a to-do that the list no longer showed.
+- **Counts in the phone's task history follow the filters**: with a workspace chosen, the numbers still counted all workspaces.
+- **Room above finished to-dos on the phone**: the list touched the filters above it.
+
 ## [0.11.2] - 2026-12-29
 
 ### Added
@@ -13,7 +27,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- **Cleaner to-do list on the phone**: the **To-dos** tab now switches between active and finished items at the top and keeps task detail folded by default until you open it.
+- **Cleaner to-do list on the phone**: the **To-dos** tab now switches between active and finished items at the top, and on an unfolded phone the first item opens beside the list by itself.
 
 ### Fixed
 

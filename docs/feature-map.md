@@ -111,6 +111,7 @@
   - `GET /api/html_view?session=<id>&title=<标题>&at=<时间>`：返回 `200` 与 `page`；没有对应页面时 `page` 为 `null`。
   - `GET /api/chat/main/history?before=<YYYY-MM:行号>&limit=<n>`：返回 `200`，只读返回主会话窗口之前的归档消息（默认 30、最多 100 条，旧的在前）与 `next_before`（没有更早消息时为 `null`）；游标格式错误返回 `400`。
   - `POST /api/chat/session/rename`：`{id, title}` 重命名话题（1–60 字，不改变更新时间）；主会话或空标题返回 `400`，回复进行中返回 `409`（`code: busy`）。
+  - `POST /api/chat/session/pin`：`{id, pinned}` 置顶或取消置顶话题，回复进行中也可以，不改变更新时间；主会话或 `pinned` 不是布尔值返回 `400`，话题不存在返回 `404`。会话列表的每一项带 `pinned`。
   - `GET /api/voice/status`：返回 `200`，报告转写 `stt` 的 `available`、`provider` 及不可用原因（不暴露密钥；`--demo` 下 `available: false`，并带 `demo: true`）。已配对的手机可读。
   - `POST /api/voice/transcribe`：接收 ≤ 12MB 音频（`webm`/`ogg`/`wav`/`m4a`）转写为文本，返回实际使用的 `provider`（`apple` / `gemini-api`），本机优先却由云端转写时带 `cloud_fallback: true`；临时文件即用即删。已配对且有操作权限的手机可用。
 - **DOM / 行为锚点**：

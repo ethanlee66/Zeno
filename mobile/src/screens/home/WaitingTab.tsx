@@ -1,31 +1,30 @@
-import { useState, type ComponentProps, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { useMemo, useState, type ComponentProps, type ReactNode } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
-import native from "../../../modules/zeno-link/src/ZenoLink";
 import { Bones } from "../../Bones";
 import { useNow, useSettled, type Inbox } from "../../hooks";
 import { t, toolTitle } from "../../i18n";
 import { Icon, Spinner, TimeRing } from "../../Icons";
 import { MAIN } from "../../logic/chat.ts";
+import { handoffTarget, homeKey, homeView, targetOf, type Handoff, type HomeData } from "../../logic/home.ts";
 import {
-  RECENT_FINISHED_LIMIT,
   cardOutcome,
-  finishedCards,
   finishedTime,
-  runningCards,
-  runningTopics,
-  waitingItems,
+  type CardOutcome,
   type Card as TaskCard,
   type Item,
   type Snapshot,
 } from "../../logic/model.ts";
 import { clock, secondsLeft } from "../../logic/time.ts";
+import type { TodoStore } from "../../logic/todoStore.ts";
+import { plain } from "../../logic/todoText.ts";
 import { Mark } from "../../Mark";
-import type { Route } from "../../nav";
+import { routeKey, type Route } from "../../nav";
 import { Screen } from "../../Screen";
 import { useTheme } from "../../theme";
 import { Card, Dot, ItemCard, Label, Link, Note, Press, Txt, styles } from "../../ui";
-import { Chip } from "../todos/WhenPicker";
+import { useTodoState } from "../../useTodos";
+import { DueText } from "../todos/parts";
 import { DOCK } from "./Dock";
 import { WorkspaceTag, colorOf } from "./WorkspaceTag";
 
@@ -124,108 +123,54 @@ function Line({ item, data, now, selected, onOpen }: {
   );
 }
 
-function OutcomeBadge({ card }: { card: TaskCard }) {
+function OutcomeBadge({ outcome }: { outcome: CardOutcome }) {
   const c = useTheme();
-  const outcome = cardOutcome(card);
-  if (outcome === "failed") {
-    return (
-      <View style={[local.badge, { backgroundColor: c.dangerTint }]}>
-        <Icon name="warn" size={14} color={c.danger} />
-      </View>
-    );
-  }
-  if (outcome === "cancelled") {
-    return (
-      <View style={[local.badge, { backgroundColor: c.well }]}>
-        <Dot color={c.inkMuted} size={7} />
-      </View>
-    );
-  }
+  const look = {
+    completed: { back: `${c.done}1c`, face: <Icon name="check" size={14} color={c.done} /> },
+    failed: { back: c.dangerTint, face: <Icon name="warn" size={14} color={c.danger} /> },
+    cancelled: { back: c.well, face: <Dot color={c.inkMuted} size={7} /> },
+  }[outcome];
   return (
-    <View style={[local.badge, { backgroundColor: `${c.done}1c` }]}>
-      <Icon name="check" size={14} color={c.done} />
+    <View accessibilityLabel={t.state.session[outcome]} style={[local.badge, { backgroundColor: look.back }]}>
+      {look.face}
     </View>
   );
 }
 
-/** One finished / failed / stopped dispatched task row, shared between home and full history. */
-export function FinishedRow({
-  card,
-  data,
-  now,
-  selected,
-  first,
-  hideWorkspace,
-  onOpen,
-}: {
-  card: TaskCard;
-  data: Snapshot;
-  now: number;
-  selected?: boolean;
+/** What came of a task in one line, red when it failed. */
+function Outcome({ card, failed }: { card: TaskCard; failed: boolean }) {
+  const text = (failed && card.lastError) || card.resultSummary;
+  if (!text) return null;
+  return (
+    <Txt size="small" tone={failed ? "danger" : "inkSoft"} lines={1}>
+      {text}
+    </Txt>
+  );
+}
+
+/** One row of a card, with what stands for its state in front. `inline`: its parts are next to each other. */
+function Row({ face, first, inline, selected, onOpen, children }: {
+  face: ReactNode;
   first?: boolean;
-  hideWorkspace?: boolean;
+  inline?: boolean;
+  selected?: boolean;
   onOpen: () => void;
-}): ReactNode {
+  children: ReactNode;
+}) {
   const c = useTheme();
-  const outcome = cardOutcome(card);
-  const summary = outcome === "failed" ? (card.lastError || card.resultSummary) : card.resultSummary;
-  const endAt = finishedTime(card);
-  const stateLabel =
-    outcome === "failed"
-      ? t.state.session.failed
-      : outcome === "cancelled"
-        ? t.state.session.cancelled
-        : t.state.session.completed;
-  const stateTone = outcome === "failed" ? "danger" : outcome === "cancelled" ? "inkMuted" : "live";
   return (
     <Press flat selected={selected} onPress={onOpen}>
       {(pressed) => (
-        <View style={[local.finishedCard, (pressed || selected) && { backgroundColor: c.held }]}>
-          <View style={local.badgeCol}>
-            <OutcomeBadge card={card} />
-          </View>
+        <View style={[local.row, (pressed || selected) && { backgroundColor: c.held }]}>
+          <View style={local.face}>{face}</View>
           <View
             style={[
-              styles.line,
-              local.finishedBodyWrap,
+              local.rowBody,
+              inline && styles.line,
               !first && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line },
             ]}
           >
-            <View style={styles.itemBody}>
-              <Txt medium lines={2}>
-                {card.title || t.common.untitled}
-              </Txt>
-              {Boolean(summary) && (
-                <Txt size="small" tone={outcome === "failed" ? "danger" : "inkSoft"} lines={1}>
-                  {summary}
-                </Txt>
-              )}
-              <View style={styles.wrap}>
-                <Txt size="small" medium={outcome === "failed"} tone={stateTone}>
-                  {stateLabel}
-                </Txt>
-                {!hideWorkspace && <WorkspaceTag data={data} id={card.domain} />}
-                {!card.todoId && (
-                  <Txt size="small" tone="inkMuted">
-                    {t.home.standalone}
-                  </Txt>
-                )}
-                {card.delivery.length > 0 && (
-                  <View style={local.filesTag}>
-                    <Icon name="clip" size={12} color={c.inkMuted} />
-                    <Txt size="small" tone="inkMuted" style={styles.digits}>
-                      {t.home.files(card.delivery.length)}
-                    </Txt>
-                  </View>
-                )}
-                {endAt > 0 && (
-                  <Txt size="small" tone="inkMuted" style={styles.digits}>
-                    {t.age(now - endAt)}
-                  </Txt>
-                )}
-              </View>
-            </View>
-            <Icon name="next" size={16} color={c.strong} />
+            {children}
           </View>
         </View>
       )}
@@ -233,47 +178,134 @@ export function FinishedRow({
   );
 }
 
-/** What waits for a decision, what runs, and what recently finished. */
+/** One ended task in the full history. */
+export function FinishedRow({
+  card,
+  data,
+  now,
+  first,
+  hideWorkspace,
+  onOpen,
+}: {
+  card: TaskCard;
+  data: Snapshot;
+  now: number;
+  first?: boolean;
+  hideWorkspace?: boolean;
+  onOpen: () => void;
+}): ReactNode {
+  const c = useTheme();
+  const outcome = cardOutcome(card);
+  const failed = outcome === "failed";
+  const endAt = finishedTime(card);
+  return (
+    <Row face={<OutcomeBadge outcome={outcome} />} first={first} onOpen={onOpen}>
+      <Txt medium lines={2}>
+        {card.title || t.common.untitled}
+      </Txt>
+      <Outcome card={card} failed={failed} />
+      <View style={styles.wrap}>
+        {outcome !== "completed" && (
+          <Txt size="small" medium={failed} tone={failed ? "danger" : "inkMuted"}>
+            {t.state.session[outcome]}
+          </Txt>
+        )}
+        {!hideWorkspace && <WorkspaceTag data={data} id={card.domain} />}
+        {!card.todoId && (
+          <Txt size="small" tone="inkMuted">
+            {t.home.standalone}
+          </Txt>
+        )}
+        {card.delivery.length > 0 && (
+          <View style={local.files}>
+            <Icon name="clip" size={12} color={c.inkMuted} />
+            <Txt size="small" tone="inkMuted" style={styles.digits}>
+              {t.home.files(card.delivery.length)}
+            </Txt>
+          </View>
+        )}
+        {endAt > 0 && (
+          <Txt size="small" tone="inkMuted" style={styles.digits}>
+            {t.age(now - endAt)}
+          </Txt>
+        )}
+      </View>
+    </Row>
+  );
+}
+
+function HandoffRow({ item, data, now, first, selected, onOpen }: {
+  item: Handoff;
+  data: Snapshot;
+  now: number;
+  first: boolean;
+  selected: boolean;
+  onOpen: () => void;
+}) {
+  const title = item.kind === "todo" ? plain(item.todo.shownText) : item.card.title;
+  return (
+    <Row face={<OutcomeBadge outcome={item.failed ? "failed" : "completed"} />} first={first} selected={selected} onOpen={onOpen}>
+      <Txt medium lines={2}>
+        {title || t.common.untitled}
+      </Txt>
+      {item.card && <Outcome card={item.card} failed={item.failed} />}
+      <View style={styles.wrap}>
+        {item.kind === "todo" && <DueText todo={item.todo} now={now} />}
+        <WorkspaceTag data={data} id={item.kind === "todo" ? item.todo.domain : item.card.domain} />
+      </View>
+    </Row>
+  );
+}
+
+/** What waits for the owner, what runs, and what ended last. */
 export function WaitingTab({
   inbox,
+  todos,
   computer,
   covered,
   selected,
   onOpen,
 }: {
   inbox: Inbox;
+  todos: TodoStore;
   computer: ReactNode;
   covered: boolean;
   selected: string | null;
   onOpen: (r: Route) => void;
 }): ReactNode {
-  const { failed, reload } = inbox;
-  const data = useSettled(inbox.data, covered);
+  const todoState = useTodoState(todos);
+  const latest = useMemo<HomeData | null>(
+    () => inbox.data && { inbox: inbox.data, todos: todoState.data, dismissed: todoState.dismissed },
+    [inbox.data, todoState.data, todoState.dismissed],
+  );
+  const home = useSettled(latest, covered, homeKey);
+  const data = home?.inbox;
+  const failed = inbox.failed || todoState.failed;
   const [refreshing, setRefreshing] = useState(false);
-  const [recentFilter, setRecentFilter] = useState<"all" | "failed">("all");
-  const c = useTheme();
   const now = useNow(data?.permissions.length ? 1000 : 30_000);
+  const view = useMemo(() => home && homeView(home, now), [home, now]);
+  const reload = () => Promise.all([inbox.reload(), todos.reload()]);
   const refresh = () => {
     setRefreshing(true);
     void reload().finally(() => setRefreshing(false));
   };
-  const waiting = data ? waitingItems(data, now) : [];
-  const running = data ? runningCards(data) : [];
-  const activeTopics = data ? runningTopics(data, now) : [];
-  const runningTotal = running.length + activeTopics.length;
-  const finished = data ? finishedCards(data) : [];
-  const failedCount = finished.filter((card) => cardOutcome(card) === "failed").length;
-  const activeFilter = failedCount > 0 ? recentFilter : "all";
-  const filteredFinished = activeFilter === "failed" ? finished.filter((card) => cardOutcome(card) === "failed") : finished;
-  const recentShown = filteredFinished.slice(0, RECENT_FINISHED_LIMIT);
-  const hasMoreHistory = finished.length > RECENT_FINISHED_LIMIT;
-  const isTotallyEmpty =
-    data !== null && waiting.length === 0 && runningTotal === 0 && finished.length === 0 && !failed;
-  const pickFilter = (next: "all" | "failed") => {
-    if (next === activeFilter) return;
-    native.haptic("step");
-    setRecentFilter(next);
-  };
+  const running = view
+    ? [
+        ...view.topics.map((topic) => ({
+          route: { kind: "chat", id: topic.id } as const,
+          title: topic.id === MAIN ? t.chat.title : topic.title || t.chat.newTopic,
+          domain: topic.domain,
+        })),
+        ...view.running.map((card) => ({
+          route: { kind: "card", id: card.id } as const,
+          title: card.title || t.common.untitled,
+          domain: card.domain,
+        })),
+      ]
+    : [];
+  // Only said when it is known: nothing may be missing from what was loaded.
+  const nothingWaits = view?.waiting === 0 && home?.todos !== null && !failed;
+  const nothingElse = running.length === 0 && !view?.hasHistory;
   return (
     <Screen
       left={
@@ -292,168 +324,131 @@ export function WaitingTab({
         </Note>
       )}
       {!data && !failed && <Bones rows={3} />}
-      {data && waiting.length > 0 && (
+      {data && view && view.decisions.length > 0 && (
         <View style={styles.stack}>
-          {waiting.map((item) => {
-            const key = `${item.kind}:${item.id}`;
-            const route: Route = item.kind === "topic" ? { kind: "chat", id: item.id } : { kind: item.kind, id: item.id };
-            const routeId = item.kind === "topic" ? `chat:${item.id}` : key;
+          {view.decisions.map((item) => {
+            const route = targetOf(item);
             return (
-              <Animated.View key={key} entering={FadeIn.duration(220)} exiting={FadeOut.duration(160)} layout={LinearTransition.duration(260)}>
-                <Line
-                  item={item}
-                  data={data}
-                  now={now}
-                  selected={selected === routeId}
-                  onOpen={() => onOpen(route)}
-                />
+              <Animated.View key={routeKey(route)} entering={FadeIn.duration(220)} exiting={FadeOut.duration(160)} layout={MOVE}>
+                <Line item={item} data={data} now={now} selected={selected === routeKey(route)} onOpen={() => onOpen(route)} />
               </Animated.View>
             );
           })}
         </View>
       )}
-      {isTotallyEmpty && (
-        <Animated.View entering={FadeIn.duration(300)} style={local.empty}>
-          <Mark size={104} happy />
+      {nothingWaits && (
+        <Animated.View entering={FadeIn.duration(300)} style={[local.empty, nothingElse && local.emptyAlone]}>
+          <Mark size={nothingElse ? 104 : 72} happy />
           <Txt size="heading" tone="inkSoft" medium>
             {t.home.empty}
           </Txt>
         </Animated.View>
       )}
-      {data && runningTotal > 0 && (
-        <Animated.View layout={LinearTransition.duration(260)} style={local.group}>
-          <Label count={runningTotal}>{t.home.running}</Label>
+      {data && view && view.handoffs.length > 0 && (
+        <Animated.View layout={MOVE} style={local.group}>
+          <Label count={view.handoffs.length}>{t.todos.handoff}</Label>
           <Card>
-            {activeTopics.map((topic, i) => {
-              const isSelected = selected === `chat:${topic.id}`;
-              const showWorkspace = Boolean(topic.domain) && topic.domain !== "all";
+            {view.handoffs.map((item, i) => {
+              const route = handoffTarget(item);
               return (
-                <Press key={`chat:${topic.id}`} flat selected={isSelected} onPress={() => onOpen({ kind: "chat", id: topic.id })}>
-                  {(pressed) => (
-                    <View style={[styles.line, local.runningCard, (pressed || isSelected) && { backgroundColor: c.held }]}>
-                      <Spinner size={20} />
-                      <View style={[styles.line, local.runningText, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line }]}>
-                        <View style={styles.itemBody}>
-                          <Txt lines={2}>
-                            {topic.id === MAIN ? t.chat.title : topic.title || t.chat.newTopic}
-                          </Txt>
-                          <View style={styles.wrap}>
-                            <View style={local.filesTag}>
-                              <Icon name="chat" size={12} color={c.brandInk} />
-                              <Txt size="small" tone="brandInk">
-                                {t.home.chatRunning}
-                              </Txt>
-                            </View>
-                            {showWorkspace && <WorkspaceTag data={data} id={topic.domain} />}
-                          </View>
-                        </View>
-                        <Icon name="next" size={16} color={c.strong} />
-                      </View>
-                    </View>
-                  )}
-                </Press>
-              );
-            })}
-            {running.map((card, i) => {
-              const isSelected = selected === `card:${card.id}`;
-              const needsTopLine = i > 0 || activeTopics.length > 0;
-              return (
-                <Press key={card.id} flat selected={isSelected} onPress={() => onOpen({ kind: "card", id: card.id })}>
-                  {(pressed) => (
-                    <View style={[styles.line, local.runningCard, (pressed || isSelected) && { backgroundColor: c.held }]}>
-                      <Spinner size={20} />
-                      <View style={[styles.line, local.runningText, needsTopLine && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line }]}>
-                        <Txt lines={2} style={styles.shrink}>
-                          {card.title || t.common.untitled}
-                        </Txt>
-                        <WorkspaceTag data={data} id={card.domain} />
-                      </View>
-                    </View>
-                  )}
-                </Press>
+                <HandoffRow
+                  key={item.key}
+                  item={item}
+                  data={data}
+                  now={now}
+                  first={i === 0}
+                  selected={selected === routeKey(route)}
+                  onOpen={() => onOpen(route)}
+                />
               );
             })}
           </Card>
         </Animated.View>
       )}
-      {data && finished.length > 0 && (
-        <Animated.View layout={LinearTransition.duration(260)} style={local.group}>
-          <Label
-            count={filteredFinished.length}
-            action={
-              failedCount > 0 ? (
-                <View style={local.filterRow}>
-                  <Chip
-                    label={t.home.filterAll}
-                    selected={activeFilter === "all"}
-                    onPress={() => pickFilter("all")}
-                  />
-                  <Chip
-                    label={t.home.filterFailed}
-                    count={failedCount}
-                    selected={activeFilter === "failed"}
-                    onPress={() => pickFilter("failed")}
-                  />
-                </View>
-              ) : undefined
-            }
-          >
-            {t.home.recent}
-          </Label>
+      {data && running.length > 0 && (
+        <Animated.View layout={MOVE} style={local.group}>
+          <Label count={running.length}>{t.todos.running}</Label>
           <Card>
-            {recentShown.map((card, i) => (
-              <FinishedRow
-                key={card.id}
-                card={card}
-                data={data}
-                now={now}
+            {running.map(({ route, title, domain }, i) => (
+              <Row
+                key={routeKey(route)}
+                face={<Spinner size={20} />}
                 first={i === 0}
-                selected={selected === `card:${card.id}`}
-                onOpen={() => onOpen({ kind: "card", id: card.id })}
-              />
-            ))}
-            {hasMoreHistory && (
-              <Press
-                flat
-                selected={selected === "taskHistory"}
-                onPress={() => onOpen({ kind: "taskHistory" })}
+                inline
+                selected={selected === routeKey(route)}
+                onOpen={() => onOpen(route)}
               >
-                {(pressed) => (
-                  <View
-                    style={[
-                      styles.line,
-                      local.moreRow,
-                      { borderTopColor: c.line },
-                      (pressed || selected === "taskHistory") && { backgroundColor: c.held },
-                    ]}
-                  >
-                    <Txt size="small" tone="brandInk" medium style={styles.shrink}>
-                      {t.home.allHistory(finished.length)}
-                    </Txt>
-                    <Icon name="next" size={14} color={c.brandInk} />
-                  </View>
-                )}
-              </Press>
-            )}
+                <Txt lines={2} style={styles.shrink}>
+                  {title}
+                </Txt>
+                {Boolean(domain) && domain !== "all" && <WorkspaceTag data={data} id={domain} />}
+              </Row>
+            ))}
           </Card>
+        </Animated.View>
+      )}
+      {view?.hasHistory && (
+        <Animated.View layout={MOVE} style={local.group}>
+          <Label action={<More label={t.home.allHistory} onPress={() => onOpen({ kind: "taskHistory" })} />}>{t.home.recent}</Label>
+          {view.recent.length > 0 && (
+            <Card>
+              {view.recent.map((card, i) => (
+                <Row
+                  key={card.id}
+                  face={<OutcomeBadge outcome={cardOutcome(card)} />}
+                  first={i === 0}
+                  inline
+                  selected={selected === `card:${card.id}`}
+                  onOpen={() => onOpen({ kind: "card", id: card.id })}
+                >
+                  <Txt lines={1} style={styles.shrink}>
+                    {card.title || t.common.untitled}
+                  </Txt>
+                  <Txt size="small" tone="inkMuted" style={styles.digits}>
+                    {t.age(now - finishedTime(card))}
+                  </Txt>
+                </Row>
+              ))}
+            </Card>
+          )}
         </Animated.View>
       )}
     </Screen>
   );
 }
 
+/** Opens the rest of what a label stands above. */
+function More({ label, onPress }: { label: string; onPress: () => void }) {
+  const c = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t.home.historyTitle}
+      onPress={onPress}
+      hitSlop={{ top: 14, bottom: 10, left: 24, right: 16 }}
+      style={local.more}
+    >
+      <Txt size="small" medium tone="brandInk">
+        {label}
+      </Txt>
+      <Icon name="next" size={13} color={c.brandInk} />
+    </Pressable>
+  );
+}
+
+const MOVE = LinearTransition.duration(260);
+
 const local = StyleSheet.create({
   tile: { width: 36, height: 36, borderRadius: 10, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
   inRing: { alignItems: "center", justifyContent: "center" },
-  empty: { alignItems: "center", gap: 20, paddingTop: 120, paddingBottom: 64 },
+  empty: { alignItems: "center", gap: 14, paddingTop: 34, paddingBottom: 30 },
+  emptyAlone: { gap: 20, paddingTop: 120, paddingBottom: 64 },
   group: { marginTop: 4, gap: 6 },
-  runningCard: { gap: 12, paddingLeft: 14 },
-  runningText: { flex: 1, minHeight: 46, paddingVertical: 8, paddingRight: 14, gap: 10 },
-  filterRow: { flexDirection: "row", alignItems: "center", gap: 6, marginLeft: "auto" },
-  finishedCard: { flexDirection: "row", paddingLeft: 14 },
-  badgeCol: { paddingTop: 13, paddingRight: 11 },
+  row: { flexDirection: "row", paddingLeft: 14, gap: 11 },
+  // As high as the first line of the text next to it.
+  face: { height: 42, justifyContent: "center" },
+  rowBody: { flex: 1, minHeight: 42, justifyContent: "center", gap: 1, paddingVertical: 9, paddingRight: 14 },
   badge: { width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center" },
-  finishedBodyWrap: { flex: 1, paddingVertical: 10, paddingRight: 14, gap: 10 },
-  filesTag: { flexDirection: "row", alignItems: "center", gap: 3 },
-  moreRow: { borderTopWidth: StyleSheet.hairlineWidth, minHeight: 44, paddingHorizontal: 14 },
+  files: { flexDirection: "row", alignItems: "center", gap: 3 },
+  more: { flexDirection: "row", alignItems: "center", gap: 2 },
 });

@@ -1596,6 +1596,29 @@ fn renaming_a_topic_keeps_its_time_and_never_races_a_run() {
     assert_eq!(rename("s_rename1", "新名").0, 200);
 }
 
+#[test]
+fn a_pin_survives_the_save_of_a_turn_that_started_before_it() {
+    let root = two_domain_root();
+    let r = root.path();
+    for id in ["s_pin1", "s_pin2"] { write_test_session(r, id, "work"); }
+    let pin = |id: &str, pinned: Value| pin_session(r, &json!({"id": id, "pinned": pinned})).unwrap();
+    let pinned = || {
+        let list = list_sessions(r, None).unwrap();
+        list["sessions"].as_array().unwrap().iter().filter(|x| x["pinned"] == true).map(|x| s(&x["id"])).collect::<Vec<_>>()
+    };
+    let before = store_chat::load(r, "s_pin1").unwrap().unwrap();
+    let run = RunCancel::try_claim("s_pin1").unwrap();
+    assert_eq!(pin("s_pin1", json!(true)), (200, json!({"ok": true, "pinned": true})));
+    crate::session_store::write(r, |c| store_chat::save_on(c, &before, &[])).unwrap();
+    drop(run);
+    assert_eq!(pinned(), ["s_pin1"]);
+    assert_eq!(store_chat::load(r, "s_pin1").unwrap().unwrap().updated_at, before.updated_at);
+    assert_eq!((pin("s_pin1", json!(false)).0, pinned().len()), (200, 0));
+    for (id, value, want) in [(MAIN_SESSION_ID, json!(true), 400), ("../x", json!(true), 400), ("s_pin2", json!("yes"), 400), ("s_none001", json!(true), 404)] {
+        assert_eq!(pin(id, value).0, want, "{id}");
+    }
+}
+
 // ---- run log, server-side queue and T3 hand-off ----
 
 /// agy stub: logs each prompt line, prints `before`, then waits for `<gate>` (consumed: the next run waits again)

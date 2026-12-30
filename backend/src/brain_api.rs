@@ -1,10 +1,12 @@
 //! HTTP API for reading, saving (with optimistic versions & backups), and probing AI Brain settings.
 use crate::{
-    brain::{BrainConfig, FastBrainConfig, fast, load, probe, providers, recent_runs, running_status, validate},
+    brain::{BrainConfig, FastBrainConfig, fast, load, probe, recent_runs, running_status, validate},
     http::Http, util::{self, Lock, Result, s},
 };
 use serde_json::{Value, json};
 use std::path::Path;
+
+mod engines;
 
 fn file_version(path: &Path) -> String {
     if path.is_file() { util::config_version(path) } else { String::new() }
@@ -38,7 +40,7 @@ pub fn get(root: &Path) -> Result<Http> {
     })).collect();
     Ok((200, json!({
         "ok": true, "source": source, "version": file_version(&root.join("config/brain.json")),
-        "config": cfg, "providers": providers::discover(root, &cfg),
+        "config": cfg, "providers": engines::discover(root, &cfg),
         "running": running_status(root), "recent_runs": recent_runs(root, 20),
         "fast_key_configured": fast::has_api_key(root, &cfg.fast_brain),
         "schema": {
@@ -91,7 +93,7 @@ pub fn save(root: &Path, body: &Value) -> Result<Http> {
     let _ = crate::health::on_brain_config_saved(root, engine_changed);
     Ok((200, json!({
         "ok": true, "source": "file", "version": file_version(&path), "config": cfg,
-        "providers": providers::discover(root, &cfg),
+        "providers": engines::discover(root, &cfg),
         "fast_key_configured": fast::has_api_key(root, &cfg.fast_brain),
     })))
 }

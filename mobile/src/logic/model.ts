@@ -2,6 +2,7 @@
 
 import type { Topic } from "./chat.ts";
 import type { Choice } from "./engine.ts";
+import { inline } from "./inline.ts";
 import { parseRich, readingText } from "./rich.ts";
 import { decodeLogo } from "../logo/logoStyle.ts";
 
@@ -144,6 +145,14 @@ function parseTaskChoice(receipt: Json, payload: Json): Choice | null {
   };
 }
 
+/** One line of markdown without its marks. The computer may have cut it, which leaves half of a pair. */
+export const plainLine = (text: string): string =>
+  inline(text.trim().replace(/^(?:[-*+>]|\d+\.)\s+/, ""), false)
+    .map((p) => p.text)
+    .join("")
+    .replace(/\*\*|`/g, "")
+    .trim();
+
 export function parseCard(raw: unknown): Card | null {
   const c = obj(raw);
   const p = obj(c.payload);
@@ -166,7 +175,7 @@ export function parseCard(raw: unknown): Card | null {
     running: c.session_active === true,
     sessionStatus: str(receipt.session_status).trim().toLowerCase(),
     finishedAt: time(receipt.finished_at),
-    resultSummary: str(receipt.result_summary).trim(),
+    resultSummary: plainLine(str(receipt.result_summary)),
     title: str(p.title),
     prompt: str(p.prompt),
     reason: str(p.reason),
@@ -272,7 +281,6 @@ export function runningTopics(s: Snapshot, now: number): Topic[] {
 }
 
 export type CardOutcome = "completed" | "failed" | "cancelled";
-export const RECENT_FINISHED_LIMIT = 8;
 
 /** How a finished task ended. */
 export function cardOutcome(c: Card): CardOutcome {
@@ -293,28 +301,6 @@ export const finishedCards = (s: Snapshot): Card[] =>
   s.cards
     .filter(isFinishedCard)
     .sort((a, b) => finishedTime(b) - finishedTime(a) || b.createdAt - a.createdAt);
-
-export type WaitingTarget =
-  | { kind: "permission"; id: string }
-  | { kind: "card"; id: string }
-  | { kind: "chat"; id: string };
-
-/** Highest-priority item for the wide split-view detail pane on the Waiting tab. */
-export function defaultWaitingTarget(s: Snapshot, now: number): WaitingTarget | null {
-  const firstWaiting = waitingItems(s, now)[0];
-  if (firstWaiting) {
-    return firstWaiting.kind === "topic"
-      ? { kind: "chat", id: firstWaiting.id }
-      : { kind: firstWaiting.kind, id: firstWaiting.id };
-  }
-  const firstRunning = runningCards(s)[0];
-  if (firstRunning) return { kind: "card", id: firstRunning.id };
-  const firstRunningTopic = runningTopics(s, now)[0];
-  if (firstRunningTopic) return { kind: "chat", id: firstRunningTopic.id };
-  const firstFinished = finishedCards(s)[0];
-  if (firstFinished) return { kind: "card", id: firstFinished.id };
-  return null;
-}
 
 /** Adaptive master-list width in split-pane layout (keeps titles legible on foldables without starving the detail pane). */
 export const listPaneWidth = (screenWidth: number): number =>
@@ -344,17 +330,4 @@ export function putCard(s: Snapshot, card: Card): Snapshot {
   const swap = (c: Card) => (c.id === card.id ? { ...card, running: card.running || c.running } : c);
   const cards = s.cards.some((c) => c.id === card.id) ? s.cards.map(swap) : [card, ...s.cards];
   return { ...s, cards };
-}
-
-/** What the list shows, to tell a changed list from a refreshed one. */
-export function listKey(s: Snapshot, now: number): string {
-  const waiting = waitingItems(s, now).map((i) => `${i.kind}:${i.id}`);
-  const running = [
-    ...runningCards(s).map((c) => c.id),
-    ...runningTopics(s, now).map((t) => `chat:${t.id}`),
-  ];
-  const finished = finishedCards(s)
-    .slice(0, RECENT_FINISHED_LIMIT)
-    .map((c) => `${c.id}:${cardOutcome(c)}`);
-  return [...waiting, "|", ...running, "|", ...finished].join(" ");
 }

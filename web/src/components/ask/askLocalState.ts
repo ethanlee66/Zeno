@@ -67,5 +67,7 @@ export function markSeen(id: string, updatedAt: string | undefined): void {
   writeSeen({ ...seen, [id]: updatedAt });
 }
 
+export const markUnseen = (id: string): void => writeSeen({ ...readSeen(), [id]: "" });
+
 export const isNewer = (at: string | undefined, than: string | undefined): boolean =>
   (Date.parse(at ?? "") || 0) > (Date.parse(than ?? "") || 0);

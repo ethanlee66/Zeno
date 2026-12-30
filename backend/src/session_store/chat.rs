@@ -133,6 +133,22 @@ pub(crate) fn save_on(c: &Connection, sess: &ChatSession, new: &[ChatRecord]) ->
     Ok(())
 }
 
+/// Pins or unpins the session; `false` when there is none. `pinned` is a field of the payload only, not of
+/// [`ChatSession`]: a running turn saves the header it read at its start, and [`next_header`] keeps what it does not know.
+pub(crate) fn set_pinned_on(c: &Connection, id: &str, pinned: bool) -> Result<bool> {
+    let sql = if pinned { "UPDATE chat_sessions SET payload=json_set(payload, '$.pinned', json('true')) WHERE id=?1" }
+        else { "UPDATE chat_sessions SET payload=json_remove(payload, '$.pinned') WHERE id=?1" };
+    c.execute(sql, [id]).map(|n| n > 0).map_err(sql_err)
+}
+
+pub(crate) fn pinned(root: &Path) -> Result<HashSet<String>> {
+    read(root, |c| {
+        let mut st = c.prepare_cached("SELECT id FROM chat_sessions WHERE json_extract(payload, '$.pinned')=1").map_err(sql_err)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(sql_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql_err)
+    })
+}
+
 /// Deletes the session with its messages; `false` when there was none.
 pub(crate) fn delete_on(c: &Connection, id: &str) -> Result<bool> {
     c.execute("DELETE FROM chat_sessions WHERE id=?1", [id]).map(|n| n > 0).map_err(sql_err)

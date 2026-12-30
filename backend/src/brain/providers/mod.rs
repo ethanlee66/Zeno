@@ -1,7 +1,5 @@
 //! Local CLI provider catalog, binary discovery, command assembly, and structured output parsing.
-use super::BrainConfig;
 use crate::{runtime, util::expand};
-use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::{Path, PathBuf}, time::Instant};
 
 mod access;
@@ -55,7 +53,7 @@ pub const CATALOG: &[ProviderSpec] = &[
     ProviderSpec {
         id: "agy", label: "Antigravity CLI", default_binary: "agy", supports_mcp_auto: true,
         description: "使用官方 agy stream-json 无头接口 + 会话级 --settings 权限隔离与工作区 MCP",
-        models: &["", "gemini-4-hydrogen-medium", "gemini-4-neon-medium", "gemini-4-carbon-medium", "gemini-pro-orchestrator-neon", "claude-sonnet-5-5-medium"],
+        models: &["", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-pro-orchestrator-neon", "claude-opus-5-5", "claude-sonnet-5-5"],
         efforts: &["", "low", "medium", "high", "xhigh"],
         note: "需先交互式运行 agy 登录；Zeno 会自动写入工作区 .agents/mcp_config.json 并通过 --settings 限制权限",
     },
@@ -84,7 +82,7 @@ pub const EXTERNAL_CHAT_TIMEOUT_SECONDS: u64 = 900;
 pub const CHAT_MCP_TOOL_TIMEOUT_MS: u64 = 330_000;
 pub const CHAT_PERMISSION_PROMPT_TOOL: &str = "mcp__zeno__permission_prompt";
 
-pub(super) const STRIPPED_ENV: &[&str] = &[
+pub(crate) const STRIPPED_ENV: &[&str] = &[
     "ELECTRON_RUN_AS_NODE", "CLAUDECODE", "CLAUDE_CODE_*", "ANTIGRAVITY_*",
     "AGY_*", "GEMINI_HOME", "CODEX_THREAD_ID", "CODEX_SANDBOX*",
 ];
@@ -105,42 +103,9 @@ pub fn resolve_binary(root: &Path, name_or_path: &str) -> Option<PathBuf> {
 }
 
 /// Agent env: the CLI search path behind the running executable's dir, so agents can run bare `zeno-sync` etc.
-pub(super) fn cli_env(root: &Path) -> BTreeMap<String, String> {
+pub(crate) fn cli_env(root: &Path) -> BTreeMap<String, String> {
     let joined = crate::platform::join_paths(runtime::cli_search_paths(root));
     BTreeMap::from([("PATH".into(), runtime::with_exe_dir(&joined))])
-}
-
-fn probe_version(root: &Path, binary: &Path) -> String {
-    crate::perf_cache::cli_version_cached(binary, || {
-        let extra = cli_env(root);
-        let out = runtime::run_with_env(
-            root, &[binary.to_string_lossy().into_owned(), "--version".into()],
-            2.5, Some(root), None, &extra, STRIPPED_ENV,
-        );
-        let raw = if !out.stdout.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
-        raw.lines().next().map(|l| l.trim().chars().take(80).collect()).unwrap_or_default()
-    })
-}
-
-pub fn discover(root: &Path, cfg: &BrainConfig) -> Vec<Value> {
-    let (custom_bin, override_bin, active_provider) = (cfg.custom.binary.trim(), cfg.binary.trim(), cfg.provider.as_str());
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = CATALOG.iter().map(|p| scope.spawn(move || {
-            let query = if p.id == "custom" { custom_bin }
-                else if p.id == active_provider && !override_bin.is_empty() { override_bin }
-                else { p.default_binary };
-            let found = resolve_binary(root, query);
-            let version = found.as_ref().map(|path| probe_version(root, path)).unwrap_or_default();
-            json!({
-                "id": p.id, "label": p.label, "description": p.description, "default_binary": p.default_binary,
-                "installed": found.is_some(),
-                "binary_path": found.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
-                "version": version, "models": p.models, "efforts": p.efforts,
-                "supports_mcp_auto": p.supports_mcp_auto, "note": p.note,
-            })
-        })).collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
-    })
 }
 
 /// Sibling `zeno-mcp` of the running binary, else a build of it in the code dir, else bare `zeno-mcp` (PATH).

@@ -5,7 +5,7 @@ import { expireMeta, loadCard, loadSnapshot } from "./api";
 import { authenticate, type AuthResult } from "./auth";
 import { t } from "./i18n";
 import { withReply } from "./logic/htmlView.ts";
-import { findCard, listKey, putCard, type Card, type Snapshot } from "./logic/model.ts";
+import { findCard, putCard, type Card, type Snapshot } from "./logic/model.ts";
 import { Reloader } from "./logic/reloader.ts";
 import type { Verdict } from "./logic/results.ts";
 import { mustLock, parseLockAfter } from "./logic/time.ts";
@@ -206,7 +206,7 @@ export function useInbox(online: boolean, poll: boolean): Inbox {
 }
 
 /** The list as it should look now. While something covers it nothing moves; the changes play once it is back in view. */
-export function useSettled(data: Snapshot | null, covered: boolean): Snapshot | null {
+export function useSettled<T>(data: T | null, covered: boolean, keyOf: (data: T, now: number) => string): T | null {
   const [shown, setShown] = useState(data);
   const was = useRef({ covered, data: shown });
   useEffect(() => {
@@ -217,7 +217,7 @@ export function useSettled(data: Snapshot | null, covered: boolean): Snapshot | 
     const show = () => {
       const old = was.current.data;
       const now = Date.now();
-      if (old && data && listKey(old, now) !== listKey(data, now)) animateLayout(320);
+      if (old && data && keyOf(old, now) !== keyOf(data, now)) animateLayout(320);
       was.current = { covered: false, data };
       setShown(data);
     };
@@ -228,7 +228,7 @@ export function useSettled(data: Snapshot | null, covered: boolean): Snapshot | 
     // After the screen above has slid away.
     const timer = setTimeout(show, 260);
     return () => clearTimeout(timer);
-  }, [data, covered]);
+  }, [data, covered, keyOf]);
   return shown;
 }
 

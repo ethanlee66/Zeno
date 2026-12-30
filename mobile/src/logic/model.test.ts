@@ -5,7 +5,6 @@ import { encodeLogo, LOGO_PRESETS } from "../logo/logoStyle.ts";
 import { parseTopics } from "./chat.ts";
 import {
   cardOutcome,
-  defaultWaitingTarget,
   findCard,
   finishedCards,
   finishedTime,
@@ -13,9 +12,9 @@ import {
   isLong,
   isLongRich,
   isPlanReady,
-  listKey,
   listPaneWidth,
   parseCard,
+  plainLine,
   parseLocale,
   parseLogo,
   parsePermissions,
@@ -198,17 +197,6 @@ test("only a logo this app can draw is taken from the computer", () => {
   }
 });
 
-test("the list counts as changed when something enters, leaves or starts, not when it is only refreshed", () => {
-  const a = snap({ cards: [plan("a"), plan("b")] });
-  const key = listKey(a, 0);
-  assert.equal(listKey(snap({ cards: [{ ...plan("a"), title: "neu" }, plan("b")], startedAt: 9 }), 0), key);
-  assert.notEqual(listKey(snap({ cards: [plan("a")] }), 0), key);
-  assert.notEqual(listKey(snap({ cards: [plan("a", { status: "executing" }), plan("b")] }), 0), key);
-  assert.notEqual(
-    listKey(snap({ cards: [plan("a"), plan("b"), card("c", { status: "executed", receipt: { session_status: "completed" } })] }), 0),
-    key,
-  );
-});
 
 test("finished cards parse receipt details, exclude legacy drafts, classify outcome and sort newest finished first", () => {
   const s = snap({
@@ -270,33 +258,11 @@ test("finished cards parse receipt details, exclude legacy drafts, classify outc
     ],
   );
   assert.equal(list.find((c) => c.id === "done_old")?.resultSummary, "Fixed the bug");
+  assert.equal(plainLine("- The **login** test in `auth.ts` passes, see [CI](https://ci.example.com/1)"), "The login test in auth.ts passes, see CI");
+  assert.equal(plainLine("**Cut in the mid"), "Cut in the mid");
   assert.equal(finishedTime(list.find((c) => c.id === "failed_start")!), Date.parse("2026-12-23T12:00:00Z"));
 });
 
-test("default waiting target follows priority: permissions > plans > choice topics > running > finished", () => {
-  const done = card("done", { status: "executed", receipt: { session_id: "s1", finished_at: "2026-12-24T10:00:00Z" } });
-  const run = card("run", { status: "executed", session_active: true });
-  const p = plan("plan");
-  const perm = parsePermissions([{ request_id: "perm", session_id: "s_perm", expires_in_seconds: 60 }], 1000);
-  const [choiceTopic] = parseTopics([{ id: "s_choice", title: "Pick one", updated_at: "2026-12-24T11:00:00Z", pending_question: true }]);
-  const [runningTopic] = parseTopics([{ id: "main", title: "Main", updated_at: "2026-12-24T10:30:00Z", running: true }]);
-  assert.equal(defaultWaitingTarget(snap({}), 1000), null);
-  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done] }), 1000), { kind: "card", id: "done" });
-  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done], topics: [runningTopic!] }), 1000), { kind: "chat", id: "main" });
-  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run], topics: [runningTopic!] }), 1000), { kind: "card", id: "run" });
-  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run], topics: [choiceTopic!, runningTopic!] }), 1000), {
-    kind: "chat",
-    id: "s_choice",
-  });
-  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run, p], topics: [choiceTopic!] }), 1000), {
-    kind: "card",
-    id: "plan",
-  });
-  assert.deepEqual(defaultWaitingTarget(snap({ cards: [done, run, p], permissions: perm, topics: [choiceTopic!] }), 1000), {
-    kind: "permission",
-    id: "perm",
-  });
-});
 
 test("topics with pending choices enter waiting items, while running topics deduplicate against waiting choices and active permissions", () => {
   const topics = parseTopics([
@@ -316,7 +282,6 @@ test("topics with pending choices enter waiting items, while running topics dedu
   assert.deepEqual(runningTopics(s, 1000).map((t) => t.id), ["main"]);
   // Once req1 expires, s_perm returns to runningTopics if still running.
   assert.deepEqual(runningTopics(s, 70_000).map((t) => t.id), ["s_perm", "main"]);
-  assert.notEqual(listKey(snap({ topics }), 1000), listKey(snap({}), 1000));
 });
 
 test("split-pane list width adapts cleanly across narrow and wide foldables", () => {

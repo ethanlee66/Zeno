@@ -268,6 +268,9 @@ test("dismissed handoffs persist through TodoWire hooks and clear on reset", () 
     "detail",
   );
   assert.deepEqual(saved, { "work:a": "p0:50", "work:b": "p2:200" });
+  store.putAside(":p3", "300");
+  assert.deepEqual(saved, { "work:a": "p0:50", "work:b": "p2:200", ":p3": "300" });
+  assert.equal(store.state.notice?.text, "Check");
   store.reset();
   assert.deepEqual(saved, {});
 });

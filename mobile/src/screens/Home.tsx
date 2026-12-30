@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue, withSpring, type SharedValue } from "react-native-reanimated";
 import type { LinkState } from "../../modules/zeno-link/src/ZenoLink";
@@ -6,12 +6,13 @@ import { useNow } from "../hooks";
 import { t } from "../i18n";
 import { Icon } from "../Icons";
 import { MAIN } from "../logic/chat.ts";
-import { waitingItems } from "../logic/model.ts";
+import { homeView } from "../logic/home.ts";
 import type { TodoSegment } from "../logic/todos.ts";
 import { Resting, SETTLE } from "../motion";
 import type { Desk, Route } from "../nav";
 import { useTheme } from "../theme";
 import { Dot, Press, Txt, styles } from "../ui";
+import { useTodoState } from "../useTodos";
 import { Dock, type HomeTab } from "./home/Dock";
 import { WaitingTab } from "./home/WaitingTab";
 import { TodoTab } from "./todos/TodoTab";
@@ -84,7 +85,8 @@ export function Home({
 }): ReactNode {
   const { data } = desk.inbox;
   const now = useNow(30_000);
-  const waiting = data ? waitingItems(data, now).length : 0;
+  const { data: todos, dismissed } = useTodoState(desk.todos);
+  const waiting = useMemo(() => (data ? homeView({ inbox: data, todos, dismissed }, now).waiting : 0), [data, todos, dismissed, now]);
   const index = tab === "todos" ? 1 : 0;
   const at = useSharedValue(index);
   useEffect(() => {
@@ -101,7 +103,7 @@ export function Home({
       >
         <Page index={0} at={at}>
           <Resting value={covered || index !== 0}>
-            <WaitingTab {...common} inbox={desk.inbox} covered={covered || index !== 0} />
+            <WaitingTab {...common} inbox={desk.inbox} todos={desk.todos} covered={covered || index !== 0} />
           </Resting>
         </Page>
       </View>

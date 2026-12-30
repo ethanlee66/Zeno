@@ -39,7 +39,7 @@ pub use engine_pref::engines;
 pub use runs::{ChatTicket, cancel_run, cancel_session_run_with, steer_run};
 pub use sessions::{
     delete_session, ensure_main_session, get_main_session, get_session,
-    list_sessions, main_history, rename_session,
+    list_sessions, main_history, pin_session, rename_session,
 };
 pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_queued};
 pub(crate) use sessions::topic_domain;

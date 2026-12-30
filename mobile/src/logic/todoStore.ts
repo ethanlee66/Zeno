@@ -165,12 +165,18 @@ export class TodoStore {
       this.wire.saveDismissed(next);
       this.set({ dismissed: next, notice: null });
     };
-    const next = { ...this.state.dismissed, [key]: stamp };
-    this.wire.saveDismissed(next);
+    this.putAside(key, stamp);
     this.set({
-      dismissed: next,
       notice: { at, text: todo.shownText, said: "moved", failure: null, undo },
     });
+  }
+
+  /** Remembers that this state of `key` was dealt with, also after a restart. */
+  putAside(key: string, stamp: string): void {
+    if (this.state.dismissed[key] === stamp) return;
+    const next = { ...this.state.dismissed, [key]: stamp };
+    this.wire.saveDismissed(next);
+    this.set({ dismissed: next });
   }
 
   /** `at`: where to say how it went. `said`: nothing to say when it is null and it worked. */

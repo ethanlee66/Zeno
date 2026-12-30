@@ -5,6 +5,7 @@ export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export { ColorPalette, type ColorPaletteProps } from "./ColorPalette";
 export { COLOR_SWATCHES, ColorPicker, type ColorPickerProps } from "./ColorPicker";
 export { ConfirmDialog, useConfirm, type ConfirmDialogProps, type ConfirmOptions } from "./ConfirmDialog";
+export { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 export { CopyIcon, type CopyIconProps } from "./CopyIcon";
 export { Calendar, TimePicker, type CalendarProps, type TimePickerProps } from "./DateTimePicker";
 export { Dialog, DialogContent, DialogDescription, DialogTitle, SheetContent, type DialogContentProps, type SheetContentProps } from "./Dialog";

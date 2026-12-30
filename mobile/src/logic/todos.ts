@@ -229,6 +229,13 @@ export interface Groups {
   snoozed: Todo[];
   done: Todo[];
 }
+/** To-dos on which a turn of Zeno ended, newest first. */
+export function handoffsOf(data: TodoData, now: number, dismissed?: Readonly<Record<string, string>>): Todo[] {
+  const linkOf = (t: Todo) => data.links[todoKey(t)];
+  return allTodos(data)
+    .filter((t) => !t.rejected && phaseOf(t, linkOf(t), dismissed) === "finished" && !isSnoozed(t, now))
+    .sort((a, b) => (linkOf(b)?.finishedAt ?? 0) - (linkOf(a)?.finishedAt ?? 0) || compareOpen(a, b, now));
+}
 /** Every to-do is in exactly one group. */
 export function groupsOf(
   data: TodoData,
@@ -241,13 +248,10 @@ export function groupsOf(
   const snoozed = live.filter((t) => isSnoozed(t, now));
   const open = live.filter((t) => !isSnoozed(t, now));
   const inPhase = (phase: Phase) => open.filter((t) => phaseOf(t, linkOf(t), dismissed) === phase);
-  const finished = inPhase("finished").sort(
-    (a, b) => (linkOf(b)?.finishedAt ?? 0) - (linkOf(a)?.finishedAt ?? 0),
-  );
   const today = dayOf(new Date(now)).slice(5);
   const isToday = (t: Todo) => [t.text, ...t.details].some((l) => l.includes(today));
   return {
-    handoff: finished,
+    handoff: handoffsOf(data, now, dismissed),
     running: inPhase("running"),
     open: inPhase(null),
     snoozed: snoozed.sort((a, b) => (moment(a.snooze) ?? 0) - (moment(b.snooze) ?? 0)),

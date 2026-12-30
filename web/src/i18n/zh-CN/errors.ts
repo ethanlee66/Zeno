@@ -33,6 +33,7 @@ const errors = {
     chatSession: "读取对话",
     deleteChatSession: "删除对话",
     renameChatSession: "重命名对话",
+    pinChatSession: "置顶话题",
     chatHistory: "更早的消息",
     botConfig: "私人 Bot 配置",
     saveBotConfig: "保存私人 Bot 配置",
