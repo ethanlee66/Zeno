@@ -1,7 +1,8 @@
 /** Keeps a started task in step with the computer: reads it again and again, sends to it, stops it. */
 
-import { parseQueue, type Queue } from "./chat.ts";
+import { MAIN, parseQueue, type Queue } from "./chat.ts";
 import { runnerTakesSteer, sessionFields, taskFields, type Picked } from "./engine.ts";
+import type { Attachment } from "./files.ts";
 import { parseCard, str, type Card, type Json } from "./model.ts";
 import { Reloader } from "./reloader.ts";
 import type { Reply } from "./results.ts";
@@ -11,6 +12,7 @@ import {
   lastSeq,
   linesOf,
   mergeEvents,
+  ownerText,
   parseReading,
   type Line,
   type Reading,
@@ -27,10 +29,10 @@ export interface TalkWire {
 /** What the conversation tells its screen. */
 export interface TalkEvents {
   show: (s: TalkState) => void;
-  /** The computer has the text; it can leave the input if it is still there. */
-  taken: (text: string) => void;
-  /** A text goes back into the input. */
-  give: (text: string) => void;
+  /** The computer has the message; it can leave the input if it is still there. */
+  taken: (text: string, files: Attachment[]) => void;
+  /** A message goes back into the input. */
+  give: (text: string, files: Attachment[]) => void;
   /** The card after a message; another one when the to-do goes on in a new session. */
   card: (card: Card) => void;
 }
@@ -44,9 +46,28 @@ export interface TalkTask {
 export const scopeOf = ({ domain, id, todoId }: Pick<TalkTask, "domain" | "id" | "todoId">): Record<string, string> =>
   todoId ? { domain, todo_id: todoId } : { domain, proposal_id: id };
 
-/** The last message without an answer, kept while the app runs: the same text goes out with the same id. */
+/** Files for a task are uploaded to the main chat, which always exists; the task gets its own copies. */
+export const TASK_FILES = MAIN;
+export const inputsOf = (files: Attachment[]): Json =>
+  files.length ? { extra_inputs: files.map((f) => ({ session: f.session ?? TASK_FILES, id: f.id })) } : {};
+
+/** What the owner sends: a text, files, or both. */
+export interface Outgoing {
+  text: string;
+  files: Attachment[];
+}
+const isSame = (a: Outgoing, b: Outgoing): boolean =>
+  a.text === b.text && a.files.length === b.files.length && a.files.every((f, i) => f.id === b.files[i]?.id);
+/** Whether `raw` is that message as the computer keeps it: with files it names them below the text, and has words of
+ *  its own when there was no text. */
+function isIt({ text, files }: Outgoing, raw: string): boolean {
+  if (!files.length) return raw.trim() === text;
+  return files.every((f) => raw.includes(f.name)) && (!text || ownerText(raw, true) === text);
+}
+
+/** The last message without an answer, kept while the app runs: the same one goes out with the same id. */
 export interface Unanswered {
-  last: { text: string; id: string } | null;
+  last: (Outgoing & { id: string }) | null;
 }
 
 /** `unsure`: no answer came, the message may have arrived. */
@@ -73,7 +94,7 @@ export interface TalkState {
   failures: number;
   queue: Queue;
   /** On its way to the computer. */
-  outgoing: string | null;
+  outgoing: Outgoing | null;
   stopping: boolean;
   notice: TalkNotice | null;
   /** The computer's own words for `notice`. */
@@ -170,26 +191,26 @@ export class Talk {
     this.set({ picked });
   }
 
-  /** Sends to the task. The text comes back when the computer does not take it. `now`: the card whose session
+  /** Sends to the task. The message comes back when the computer does not take it. `now`: the card whose session
    *  goes on; `null` when the to-do starts anew. */
-  async send(raw: string, now: Card | null, suggestion = false): Promise<void> {
-    const text = raw.trim();
-    if (!text || this.state.outgoing !== null || this.closed) return;
+  async send(raw: string, now: Card | null, files: Attachment[] = [], suggestion = false): Promise<void> {
+    const message = { text: raw.trim(), files };
+    if ((!message.text && !files.length) || this.state.outgoing !== null || this.closed) return;
     const { last } = this.unanswered;
-    const id = last?.text === text ? last.id : this.wire.newId();
-    this.unanswered.last = { text, id };
+    const id = last && isSame(last, message) ? last.id : this.wire.newId();
+    this.unanswered.last = { ...message, id };
     this.doubtAt = this.askedTurns();
-    this.set({ outgoing: text, notice: null, detail: "" });
+    this.set({ outgoing: message, notice: null, detail: "" });
     const { picked } = this.state;
-    const reply = await this.post(text, id, now, suggestion);
+    const reply = await this.post(message, id, now, suggestion);
     this.set({ outgoing: null });
     const taken = reply?.body.code === "already_sent" || (reply?.status === 200 && reply.body.ok !== false);
     if (taken) {
       if (this.state.picked === picked) this.set({ picked: undefined });
-      this.arrived(text);
+      this.arrived(message);
       const refused = str(reply?.body.steer_refused).trim();
       if (refused) this.set({ notice: steerRefusedNotice(refused), detail: "" });
-    } else this.refused(text, reply);
+    } else this.refused(message, reply);
     if (reply?.body.queue) this.set({ queue: parseQueue(reply.body.queue) });
     const card = taken ? parseCard(reply?.body.proposal) : null;
     if (card) this.tell.card(card);
@@ -208,7 +229,7 @@ export class Talk {
     if (failed) this.set({ notice: "stopFailed", detail: str(reply?.body.error).trim() });
   }
 
-  /** `edit`: the text goes back into the input. */
+  /** `edit`: the message goes back into the input. */
   async removeQueued(itemId: string, edit: boolean): Promise<void> {
     const item = this.state.queue.items.find((i) => i.id === itemId);
     if (item?.steering) return;
@@ -218,7 +239,7 @@ export class Talk {
     const known = reply?.status === 200 || Boolean(reply?.body.queue) || (await this.loadQueue());
     const left = !this.state.queue.items.some((i) => i.id === itemId);
     const removed = known && left && (reply === null || reply.status === 200);
-    if (edit && item && removed) this.tell.give(item.text);
+    if (edit && item && removed) this.tell.give(item.text, item.files);
   }
 
   async resumeQueue(): Promise<void> {
@@ -249,12 +270,13 @@ export class Talk {
     return now?.running === true || now?.status === "executing";
   }
 
-  private async post(message: string, sendId: string, now: Card | null, suggestion: boolean): Promise<Reply> {
+  private async post({ text, files }: Outgoing, sendId: string, now: Card | null, suggestion: boolean): Promise<Reply> {
     const runnerId = now?.engine?.runnerId ?? this.state.reading?.card?.engine?.runnerId;
-    const steer = !suggestion && this.isRunning(now) && (!runnerId || runnerTakesSteer(runnerId));
-    const extra: Json = { ...(suggestion ? { suggestion: true } : {}), ...(steer ? { steer: true } : {}) };
+    // A running turn takes no files; the message then waits for its end.
+    const steer = !suggestion && !files.length && this.isRunning(now) && (!runnerId || runnerTakesSteer(runnerId));
+    const extra: Json = { ...inputsOf(files), ...(suggestion ? { suggestion: true } : {}), ...(steer ? { steer: true } : {}) };
     const send = () => {
-      const body = { ...this.scope(), message, ...extra, ...this.modelFields(now) };
+      const body = { ...this.scope(), message: text, ...extra, ...this.modelFields(now) };
       return this.wire.post("/api/sessions/send", body, true, sendId);
     };
     const reply = await send();
@@ -264,14 +286,14 @@ export class Talk {
     return send();
   }
 
-  private arrived(text: string): void {
+  private arrived({ text, files }: Outgoing): void {
     this.unanswered.last = null;
-    this.tell.taken(text);
+    this.tell.taken(text, files);
     this.set({ notice: null, detail: "", sent: this.state.sent + 1 });
   }
 
-  private refused(text: string, reply: Reply): void {
-    this.tell.give(text);
+  private refused({ text, files }: Outgoing, reply: Reply): void {
+    this.tell.give(text, files);
     if (!reply) {
       this.set({ notice: "unsure", detail: "" });
       return;
@@ -289,13 +311,16 @@ export class Talk {
   }
   /** The message without an answer shows up after all. */
   private settleDoubt(): void {
-    const text = this.unanswered.last?.text;
-    if (this.state.notice !== "unsure" || !text) return;
+    const { last } = this.unanswered;
+    if (this.state.notice !== "unsure" || !last) return;
     const said = this.state.reading?.said ?? [];
     const asked = said.some(
-      (s) => s.role === "user" && (s.turn > this.doubtAt || (s.steer && s.turn >= this.doubtAt)) && s.text.trim() === text,
+      (s) => s.role === "user" && (s.turn > this.doubtAt || (s.steer && s.turn >= this.doubtAt)) && isIt(last, s.text),
     );
-    if (asked || this.state.queue.items.some((i) => i.text.trim() === text)) this.arrived(text);
+    const waits = this.state.queue.items.some((i) =>
+      last.files.length ? last.files.every((f) => i.files.some((q) => q.id === f.id)) : i.text.trim() === last.text,
+    );
+    if (asked || waits) this.arrived(last);
   }
 
   private async loop(): Promise<void> {

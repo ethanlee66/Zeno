@@ -11,9 +11,9 @@ import { Thumb } from "../files/Pictures";
 import { pick, type Source } from "./pick";
 
 const SOURCES = [
-  { source: "album", icon: "photo", label: t.files.album },
-  { source: "camera", icon: "camera", label: t.files.camera },
-  { source: "file", icon: "clip", label: t.files.file },
+  { source: "album", icon: "photo", label: () => t.files.album },
+  { source: "camera", icon: "camera", label: () => t.files.camera },
+  { source: "file", icon: "clip", label: () => t.files.file },
 ] as const;
 
 function Choice({ onPick }: { onPick: (source: Source) => void }) {
@@ -26,7 +26,7 @@ function Choice({ onPick }: { onPick: (source: Source) => void }) {
             <View style={[local.source, { backgroundColor: pressed ? c.strong : c.well }]}>
               <Icon name={icon} size={27} color={c.brandInk} />
               <Txt size="small" medium>
-                {label}
+                {label()}
               </Txt>
             </View>
           )}

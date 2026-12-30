@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Tray, attachmentPath, checkFile, parseAttachments, sizeText, type Picked, type TrayWire } from "./files.ts";
+import { Tray, attachmentPath, parseInputs, checkFile, parseAttachments, sizeText, type Picked, type TrayWire } from "./files.ts";
 import type { Reply } from "./results.ts";
 
 const MB = 1024 * 1024;
@@ -124,4 +124,26 @@ test("a file removed while it goes up stays away", async () => {
   tray.remove(tray.state.items[0]?.key ?? "");
   await tick();
   assert.deepEqual(tray.state.items, []);
+});
+
+test("files of a task: those from a chat can be opened, the others only have a name", () => {
+  const files = parseInputs(
+    [
+      { kind: "chat_attachment", session: "main", id: "1.png", name: "a.png", size: 5 },
+      { kind: "source_attachment", attachment_id: "9", name: "mail.pdf" },
+      { session: "main", id: "2.md" },
+      { path: "/x" },
+    ],
+    [null, null, "b.md"],
+  );
+  assert.deepEqual(files, [
+    { id: "1.png", name: "a.png", size: 5, kind: "image", session: "main" },
+    { id: "", name: "mail.pdf", size: null, kind: "file" },
+    { id: "2.md", name: "b.md", size: null, kind: "file", session: "main" },
+  ]);
+  assert.deepEqual(files.map((f) => attachmentPath("rs-1", f)), [
+    "/api/chat/attachments/main/1.png",
+    null,
+    "/api/chat/attachments/main/2.md",
+  ]);
 });

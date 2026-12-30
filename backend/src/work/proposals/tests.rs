@@ -962,6 +962,8 @@ fn todo_ade_worktree_carries_unlimited_thread_context_readonly_inputs_and_follow
     assert!(crate::channels::attachments::lookup(r, "work", &tmp_up.source_id, &tmp_up.sha256).is_none());
 
     let turn1_up = crate::channels::attachments::store_upload(r, "work", &tid, "pasted-fast.png", b"fast-png").unwrap();
+    // The phone keeps its files with the main chat, here before that chat has a message.
+    let from_phone = |name: &str| json!({"session": "main", "id": crate::data::chat_attachments::upload(r, "main", name, name.as_bytes()).unwrap().meta.id});
 
     // 2. Start Turn 1 in Git worktree mode with a >5000-char owner instruction + `extra_inputs` (must keep BOTH auto + uploaded).
     let long_instruction = format!("请完整排查以下长指令：{}", "定位步骤说明_".repeat(800));
@@ -975,7 +977,7 @@ fn todo_ade_worktree_carries_unlimited_thread_context_readonly_inputs_and_follow
             "kind": "source_attachment",
             "source_id": turn1_up.source_id,
             "attachment_id": turn1_up.sha256,
-        }],
+        }, from_phone("phone-1.md")],
     })).unwrap();
     assert_eq!((code1, out1["ok"].as_bool()), (200, Some(true)), "{out1}");
     let pid = s(&out1["proposal"]["id"]);
@@ -984,7 +986,7 @@ fn todo_ade_worktree_carries_unlimited_thread_context_readonly_inputs_and_follow
     assert!(prompt.contains(&long_instruction), "owner instruction over 4000 chars must not be rejected or clipped");
     assert!(prompt.contains(&long_msg), "cited message over 1000 chars must be preserved in full");
     assert!(prompt.contains("前置现象：早上九点后鉴权延迟飙升") && prompt.contains("后续补充：只影响 v2 token"), "before and after chat context must be included");
-    assert!(s(&start_req["display_prompt"]).contains("[附件：pasted-fast.png]"), "timeline display_prompt must record uploaded file name");
+    assert!(s(&start_req["display_prompt"]).contains("[附件：pasted-fast.png、phone-1.md]"), "timeline display_prompt must record uploaded file name");
 
     // In-use upload of an executed session cannot be deleted behind the session's back.
     let (_, rm_in_use) = todo_remove_upload_api(r, &json!({
@@ -1000,6 +1002,7 @@ fn todo_ade_worktree_carries_unlimited_thread_context_readonly_inputs_and_follow
     let copied_fast = inputs_dir.join("pasted-fast.png");
     assert_eq!(fs::read(&copied_img).unwrap(), b"fake-png-1");
     assert_eq!(fs::read(&copied_fast).unwrap(), b"fast-png");
+    assert_eq!(fs::read(inputs_dir.join("phone-1.md")).unwrap(), b"phone-1.md");
     assert!(prompt.contains(&copied_img.display().to_string()) && prompt.contains(&copied_fast.display().to_string()));
 
     // 3. Upload a new screenshot on Turn 2 follow-up and verify it is appended to `inputs/` and announced in prompt.
@@ -1019,6 +1022,19 @@ fn todo_ade_worktree_carries_unlimited_thread_context_readonly_inputs_and_follow
     assert_eq!(fs::read(&followup_img).unwrap(), b"fake-png-2");
     let sent_msg = s(&util::read_json(&send_cap)["message"]);
     assert!(sent_msg.contains("再看下这张复现截图") && sent_msg.contains(&followup_img.display().to_string()), "{sent_msg}");
+
+    // 4. Files from the phone without a word: the session gets them, and a message in line names them.
+    let only_files = json!({"domain": "work", "todo_id": tid, "message": "", "extra_inputs": [from_phone("phone-2.md")]});
+    let (code3, out3) = todo_ade_send(r, &only_files).unwrap();
+    assert_eq!((code3, out3["mode"].as_str()), (200, Some("followup")), "{out3}");
+    let sent_msg = s(&util::read_json(&send_cap)["message"]);
+    assert!(sent_msg.contains(&inputs_dir.join("phone-2.md").display().to_string()), "{sent_msg}");
+    todo_ade_send(r, &json!({"domain": "work", "todo_id": tid, "message": "对照第一张", "extra_inputs": [from_phone("phone-1.md"), from_phone("phone-1.md")]})).unwrap();
+    let again = s(&util::read_json(&send_cap)["message"]);
+    assert_eq!(again.matches("phone-1.md").count(), 1, "sent once more, it is named again: {again}");
+    let scope = crate::data::records::scope::Scope::Todo { domain: "work".into(), todo_id: tid };
+    let line = crate::work::sessions::queue::enqueue(r, &scope, &only_files, None).unwrap().unwrap();
+    assert_eq!(line.items[0].attachment_names, ["phone-2.md"]);
 }
 
 #[test]

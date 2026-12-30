@@ -177,30 +177,6 @@ export const approvePlan = (at: PlanAt, plan: Plan): Promise<Reply> =>
   post(planPath(at, "/approve"), approvalOf(plan), APPROVE_MS);
 export const revisePlan = (at: PlanAt, note: string): Promise<Reply> =>
   post(planPath(at, "/revise"), { note }, APPROVE_MS);
-/** Starts a session before the computer answers; asking again too early would start it twice. */
-const START = "/api/sessions/send";
-export const todoWire: TodoWire = {
-  load: async () => {
-    const reply = await get("/api/overview");
-    return reply?.status === 200 ? parseTodoData(reply.body) : null;
-  },
-  post: (path, body, sendId) => call("POST", path, body, path === START ? APPROVE_MS : WRITE_MS, sendId),
-  newId,
-  loadDismissed: () => link.getDismissedHandoffs(),
-  saveDismissed: (entries) => link.rememberDismissedHandoffs(entries),
-};
-/** `null` when the computer does not have the message any more. */
-export async function loadSource(domain: string, id: string): Promise<Source | null> {
-  const reply = await get(
-    `/api/message/context?domain=${encodeURIComponent(domain)}&id=${encodeURIComponent(id)}`,
-  );
-  return reply?.status === 200 ? parseSource(reply.body) : null;
-}
-/** `null` when the to-do has none, `undefined` without an answer. */
-export async function loadTodoCard(domain: string, todoId: string): Promise<TodoCard | null | undefined> {
-  const reply = await get(`/api/todos/card?domain=${encodeURIComponent(domain)}&todo_id=${encodeURIComponent(todoId)}`);
-  return reply?.status === 200 ? parseTodoCard(reply.body.card) : undefined;
-}
 /** The console's limit for pictures it makes smaller. */
 const IMAGE_EDGE = 2000;
 const UPLOAD_MS = 300_000;
@@ -216,6 +192,31 @@ export const trayWire: TrayWire = {
   },
   shrink: (uri) => link.shrinkImage(uri, IMAGE_EDGE).catch(() => null),
 };
+/** Starts a session before the computer answers; asking again too early would start it twice. */
+const START = "/api/sessions/send";
+export const todoWire: TodoWire = {
+  load: async () => {
+    const reply = await get("/api/overview");
+    return reply?.status === 200 ? parseTodoData(reply.body) : null;
+  },
+  post: (path, body, sendId) => call("POST", path, body, path === START ? APPROVE_MS : WRITE_MS, sendId),
+  newId,
+  files: trayWire,
+  loadDismissed: () => link.getDismissedHandoffs(),
+  saveDismissed: (entries) => link.rememberDismissedHandoffs(entries),
+};
+/** `null` when the computer does not have the message any more. */
+export async function loadSource(domain: string, id: string): Promise<Source | null> {
+  const reply = await get(
+    `/api/message/context?domain=${encodeURIComponent(domain)}&id=${encodeURIComponent(id)}`,
+  );
+  return reply?.status === 200 ? parseSource(reply.body) : null;
+}
+/** `null` when the to-do has none, `undefined` without an answer. */
+export async function loadTodoCard(domain: string, todoId: string): Promise<TodoCard | null | undefined> {
+  const reply = await get(`/api/todos/card?domain=${encodeURIComponent(domain)}&todo_id=${encodeURIComponent(todoId)}`);
+  return reply?.status === 200 ? parseTodoCard(reply.body.card) : undefined;
+}
 export async function loadTopics(): Promise<Topic[] | null> {
   const reply = await get("/api/chat/sessions");
   return reply?.status === 200 ? parseTopics(reply.body.sessions) : null;

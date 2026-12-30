@@ -35,7 +35,7 @@ const NAME_MAX_CHARS: usize = 200;
 pub const KIND_MAIL: &str = "mail";
 pub const KIND_FEISHU: &str = "feishu";
 pub const KIND_WECHAT: &str = "wechat";
-pub const KIND_UPLOAD: &str = "upload";
+pub use crate::data::records::task::KIND_UPLOAD;
 
 /// Match kinds: `exact` (the message names the file: mail part, Feishu file key), `size_time` (WeChat: exactly
 /// one file of the announced size, closest in time) and `ambiguous` (several candidates: the owner picks on the card).

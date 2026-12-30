@@ -1,7 +1,7 @@
 /** A started task as a conversation: what the owner said, what Zeno did for it, and how each turn ended. */
 
 import { message, type Message, type MessageState, type Step } from "./chat.ts";
-import type { Attachment } from "./files.ts";
+import { parseInputs, type Attachment } from "./files.ts";
 import { list, obj, parseCard, str, type Card, type Json } from "./model.ts";
 import { parseImages, sameList, type StoredImage } from "./replyImages.ts";
 import { common, sessionView, type Reply, type SessionPhase, type Verdict } from "./results.ts";
@@ -98,13 +98,6 @@ function parseEvent(raw: Json): SessionEvent {
   };
 }
 
-/** Named only: the phone can't fetch what a task was given. */
-const parseFiles = (raw: unknown): Attachment[] =>
-  list(raw)
-    .map((i) => str(obj(i).name))
-    .filter(Boolean)
-    .map((name) => ({ id: "", name, size: null, kind: "file" }));
-
 const parseNextInput = (raw: unknown): NextInput | null => {
   const n = obj(raw);
   const text = str(n.text).trim();
@@ -129,7 +122,7 @@ function parseSaid(raw: unknown): Said[] {
       byZeno: m.via === "zeno" || (m.via !== VIA_CHAT && FROM_ZENO.test(text)),
       relayed: m.via === VIA_CHAT,
       steer: m.steer === true,
-      files: parseFiles(m.inputs),
+      files: parseInputs(m.inputs),
       images: parseImages(m.images),
       next: role === "assistant" ? parseNextInput(m.next) : null,
       at: time(m.at),

@@ -1,18 +1,30 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import native from "../modules/zeno-link/src/ZenoLink";
-import { talkWire } from "./api";
+import { talkWire, trayWire } from "./api";
 import { useReachable, useReplyPick } from "./hooks";
 import type { Picked } from "./logic/engine.ts";
+import { Tray, type Attachment, type TrayState } from "./logic/files.ts";
 import type { Card } from "./logic/model.ts";
 import { newerCard } from "./logic/session.ts";
-import { Talk, type SeenTalk, type TalkState, type Unanswered } from "./logic/talk.ts";
+import { Talk, TASK_FILES, type SeenTalk, type TalkState, type Unanswered } from "./logic/talk.ts";
 import type { Desk } from "./nav";
 
 /** What was typed and not sent yet, by task. Kept while the app runs. */
 const drafts = new Map<string, string>();
 /** Tasks as they were when last open. In memory only. */
 const seen = new Map<string, SeenTalk>();
-export const forgetTasks = (): void => seen.clear();
+/** The files of the next message, by task. A picker can take so long that the app locks, which closes the screen. */
+const trays = new Map<string, Tray>();
+function trayOf(id: string): Tray {
+  const tray = trays.get(id) ?? new Tray(TASK_FILES, trayWire);
+  trays.set(id, tray);
+  return tray;
+}
+export function forgetTasks(): void {
+  seen.clear();
+  // They are on the other computer.
+  trays.clear();
+}
 const unanswered = new Map<string, Unanswered>();
 function unansweredOf(id: string): Unanswered {
   const known = unanswered.get(id) ?? { last: null };
@@ -31,8 +43,10 @@ export interface TaskSession {
   setText: (text: string) => void;
   /** An answer picked on a page goes into the input; the owner sends it. */
   pickReply: (reply: string) => void;
-  /** Sends what is in the input. */
-  submit: () => void;
+  tray: Tray;
+  files: TrayState;
+  /** Sends what is in the input. `instead`: this in place of the text, with the same files. */
+  submit: (instead?: string) => void;
   send: (text: string) => void;
   sendSuggested: (text: string) => void;
   pickModel: (picked: Picked) => void;
@@ -61,6 +75,8 @@ export function useTaskSession(
     },
     [id],
   );
+  const tray = trayOf(id);
+  const files = useSyncExternalStore(tray.subscribe, tray.read);
   const latest = useRef({ apply: inbox.apply, onMoved });
   useEffect(() => {
     latest.current = { apply: inbox.apply, onMoved };
@@ -74,12 +90,14 @@ export function useTaskSession(
       talkWire,
       {
         show: setState,
-        taken: (sent) => {
+        taken: (sent, sentFiles) => {
           if ((drafts.get(id) ?? "").trim() === sent) setText("");
+          tray.drop(sentFiles);
         },
-        give: (back) => {
+        give: (back, backFiles) => {
           const typed = drafts.get(id) ?? "";
           if (typed.trim() !== back) setText([back, typed].filter(Boolean).join("\n"));
+          tray.giveBack(backFiles);
         },
         card: (card) => {
           const now = latest.current;
@@ -136,13 +154,13 @@ export function useTaskSession(
   useEffect(() => {
     going.current = goesOn;
   });
-  const send = useCallback((message: string) => {
+  const send = useCallback((message: string, attached: Attachment[] = []) => {
     native.haptic("tick");
-    void talk.current?.send(message, going.current);
+    void talk.current?.send(message, going.current, attached);
   }, []);
   const sendSuggested = useCallback((message: string) => {
     native.haptic("tick");
-    void talk.current?.send(message, going.current, true);
+    void talk.current?.send(message, going.current, [], true);
   }, []);
   return {
     state: now,
@@ -152,13 +170,16 @@ export function useTaskSession(
     text,
     setText,
     pickReply: useReplyPick(useCallback(() => drafts.get(id) ?? "", [id]), setText),
-    submit: useCallback(() => {
-      const typed = drafts.get(id) ?? "";
-      // One message at a time; the text waits in the input.
-      if (!typed.trim() || talk.current?.state.outgoing !== null) return;
+    tray,
+    files,
+    submit: useCallback((instead?: string) => {
+      const message = instead ?? drafts.get(id) ?? "";
+      if (!tray.canSend || (!message.trim() && !tray.state.items.length)) return;
+      // One message at a time; the next one waits in the input.
+      if (talk.current?.state.outgoing !== null) return;
       setText("");
-      send(typed);
-    }, [id, send, setText]),
+      send(message, tray.take());
+    }, [id, send, setText, tray]),
     send,
     sendSuggested,
     pickModel: useCallback((picked) => talk.current?.pickModel(picked), []),

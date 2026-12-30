@@ -14,6 +14,8 @@ pub const INPUT_LOCAL: &str = "local_file";
 pub const INPUT_SOURCE: &str = "source_attachment";
 /// A file of another card of the same task group. Only on the review cards of old groups; never resolved any more.
 pub const INPUT_GROUP: &str = "group_deliverable";
+/// `source_kind` of a file the owner added on the workbench.
+pub const KIND_UPLOAD: &str = "upload";
 
 /// One input material of a card: an Ask Zeno upload (`session` + `id`), a file on the owner's machine (`path`) or
 /// a collected source-message attachment (`source_id` + `attachment_id`).
@@ -64,6 +66,8 @@ pub struct InputRef {
 fn is_zero(n: &usize) -> bool { *n == 0 }
 
 impl InputRef {
+    /// Added to a message by the owner, on the workbench or from a chat; not collected from a source message.
+    pub fn is_owner_file(&self) -> bool { self.kind == INPUT_CHAT || self.source_kind == KIND_UPLOAD }
     pub fn same_source(&self, o: &InputRef) -> bool {
         if self.kind == INPUT_GROUP { return o.kind == INPUT_GROUP && self.group == o.group && self.proposal == o.proposal && self.index == o.index; }
         self.kind == o.kind && self.session == o.session && self.id == o.id && self.path == o.path && self.source_id == o.source_id && self.attachment_id == o.attachment_id

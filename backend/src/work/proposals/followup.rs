@@ -208,16 +208,15 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
     let mut added_names: Vec<String> = Vec::new();
     let mut added_refs: Vec<InputRef> = Vec::new();
     if !extra_inputs.is_empty() {
-        let prev_len = doc.payload.inputs.len();
+        let earlier = doc.payload.inputs.clone();
         let (inputs_dir, in_cwd) = proposal_inputs_dir(root, &domain, &id, &doc);
         let (combined, added_paths) = match task_session::append_inputs_to_dir(
-            root, &domain, &inputs_dir, &doc.payload.inputs, &extra_inputs, !in_cwd,
+            root, &domain, &inputs_dir, &earlier, &extra_inputs, !in_cwd,
         ) {
             Ok(v) => v,
             Err(e) => return Ok(crate::base::http::error(400, e)),
         };
         if !added_paths.is_empty() {
-            added_refs = combined.get(prev_len..).unwrap_or(&[]).to_vec();
             doc.payload.inputs = combined;
             doc.content_hash = compute_content_hash(&domain, &doc.payload);
             if !in_cwd {
@@ -225,14 +224,11 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
                 let _ = runners::managed_cli::update_session_inputs_dir(root, &session_id, &dir_str);
                 new_inputs_dir = Some(dir_str);
             }
-            added_names = added_paths.iter()
-                .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
-                .collect();
         }
-        // The files of the replaced message are still there, so none of them counts as new.
-        if rewind_turn.is_some() {
-            (added_refs, added_names) = task_session::find_inputs(root, &domain, &doc.payload.inputs, &extra_inputs).into_iter().unzip();
-        }
+        // Named although it is there already: a file of the replaced message, and one the owner sends once more.
+        (added_refs, added_names) = task_session::find_inputs(root, &domain, &doc.payload.inputs, &extra_inputs).into_iter()
+            .filter(|(i, _)| rewind_turn.is_some() || i.is_owner_file() || !earlier.iter().any(|x| x.same_source(i)))
+            .unzip();
         if !added_names.is_empty() {
             let listed = task_session::format_input_prompt_lines(
                 &added_names,

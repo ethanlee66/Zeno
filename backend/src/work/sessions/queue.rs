@@ -31,7 +31,7 @@ fn extract_attachment_names(root: &Path, domain: &str, body: &Value) -> Vec<Stri
             && let Ok(resolved) = crate::engines::task_session::resolve_inputs(root, domain, &parsed)
         {
             for inp in resolved {
-                if inp.source_kind == crate::channels::attachments::KIND_UPLOAD && !names.contains(&inp.name) {
+                if inp.is_owner_file() && !names.contains(&inp.name) {
                     names.push(inp.name);
                 }
             }

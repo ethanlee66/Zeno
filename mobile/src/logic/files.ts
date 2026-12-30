@@ -11,6 +11,8 @@ export interface Attachment {
   name: string;
   size: number | null;
   kind: FileKind;
+  /** The chat that keeps it, when that is not the one it is shown in. */
+  session?: string;
 }
 
 /** The limits of `backend/src/data/chat_attachments.rs`. */
@@ -49,9 +51,24 @@ export const parseAttachments = (raw: unknown): Attachment[] =>
     .map((a) => parseAttachment(obj(a)))
     .filter((a) => a !== null);
 
+/** Files a task was given. Only those kept by a chat can be fetched; the others are named. */
+export const parseInputs = (raw: unknown, names: unknown[] = []): Attachment[] =>
+  list(raw)
+    .map(obj)
+    .map((i, n): Attachment => {
+      const session = str(i.session);
+      const id = session && str(i.id);
+      const name = str(i.name) || str(names[n]) || id;
+      if (!id) return { id: "", name, size: null, kind: "file" };
+      return { id, name, size: sizeOf(i.size), kind: IMAGE_ENDS.includes(endOf(id)) ? "image" : "file", session };
+    })
+    .filter((f) => f.name);
+
 /** What `fetchFile` takes, or null when the file can't be fetched. */
-export const attachmentPath = (session: string, { id }: { id: string | null }): string | null =>
-  session && id ? `/api/chat/attachments/${encodeURIComponent(session)}/${encodeURIComponent(id)}` : null;
+export function attachmentPath(shownIn: string, file: { id: string | null; session?: string }): string | null {
+  const session = file.session ?? shownIn;
+  return session && file.id ? `/api/chat/attachments/${encodeURIComponent(session)}/${encodeURIComponent(file.id)}` : null;
+}
 
 /** A file chosen on the phone. */
 export interface Picked {
@@ -181,9 +198,21 @@ export class Tray {
     return this.state.items.every((i) => i.state === "ready");
   }
 
+  /** What goes out with the message. */
+  get files(): Attachment[] {
+    return this.state.items.flatMap((i) => i.stored ?? []);
+  }
+
+  /** These went out after all. */
+  drop(files: Attachment[]): void {
+    const gone = new Set(files.map((f) => f.id));
+    const items = this.state.items.filter((i) => !i.stored || !gone.has(i.stored.id));
+    if (items.length < this.state.items.length) this.set({ ...this.state, items });
+  }
+
   /** Hands over what goes out with the message. */
   take(): Attachment[] {
-    const files = this.state.items.flatMap((i) => i.stored ?? []);
+    const { files } = this;
     this.picked.clear();
     this.set({ items: [], refused: null });
     return files;

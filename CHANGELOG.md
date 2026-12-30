@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Pictures and files for to-dos from the phone**: the input of a to-do and of its task session on the phone has the same add button as Ask Zeno, for the album, the camera and files, with or without a text. While a task runs, a message with files waits for the end of the turn. What was sent shows as pictures in the conversation. The names of files in waiting messages and in the first message of a task need the new Zeno on the computer.
+
 ### Changed
 
 - **A calmer thread list in Ask Zeno**: threads take one line each, grouped by day, with the time at the right, so titles get the room. A thread you take up again moves to **Today** as soon as you send, not when the reply is done. Drag the edge of the list to change its width; a double-click resets it. Child threads take one line too and hang on a branch below their thread. The **done** row is gone: the arrow on the thread opens all of its child threads, and they fold by themselves once all are finished and seen.
@@ -18,6 +22,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - **The open to-do follows the workspace filter**: on an unfolded phone, choosing another workspace left a to-do of the previous one open beside the list, so **Done** could finish a to-do that the list no longer showed.
 - **Counts in the phone's task history follow the filters**: with a workspace chosen, the numbers still counted all workspaces.
 - **Room above finished to-dos on the phone**: the list touched the filters above it.
+- **A file sent to a task once more is named again**: the message arrived without the file when the task already had it from an earlier message, so the task did not know which one was meant.
+- **Language of the add button on the phone**: its three choices kept the language the app started with when Zeno uses another one.
 
 ## [0.11.2] - 2026-12-29
 
