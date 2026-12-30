@@ -33,6 +33,7 @@ const errors = {
     chatSession: "Chat session",
     deleteChatSession: "Delete chat",
     renameChatSession: "Rename chat",
+    pinChatSession: "Pin thread",
     chatHistory: "Earlier messages",
     botConfig: "Private bot settings",
     saveBotConfig: "Save private bot settings",

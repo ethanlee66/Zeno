@@ -286,6 +286,8 @@ export const deleteChatSession = (id: string) =>
   post<{ ok: boolean; id: string }>("/api/chat/session/delete", { id }, "deleteChatSession");
 export const renameChatSession = (id: string, title: string) =>
   post<{ ok: boolean; title: string }>("/api/chat/session/rename", { id, title }, "renameChatSession");
+export const pinChatSession = (id: string, pinned: boolean) =>
+  post<{ ok: boolean; pinned: boolean }>("/api/chat/session/pin", { id, pinned }, "pinChatSession");
 /** Main-chat messages older than its live window, oldest first; without `before`, the newest page. */
 export const fetchMainChatHistory = (before?: string) =>
   get<{ ok: boolean; messages: ChatRecord[]; next_before: string | null }>("/api/chat/main/history", { limit: "30", ...(before ? { before } : {}) }, "chatHistory");

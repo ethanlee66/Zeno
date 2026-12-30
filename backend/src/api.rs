@@ -258,6 +258,7 @@ impl Api {
             "/api/outbox/upsert-todo" => crate::outbox::upsert_todo_api(&self.root, body),
             "/api/todos/attachments/remove" => crate::proposals::todo_remove_upload_api(&self.root, body),
             "/api/chat/session/rename" => crate::chat::rename_session(&self.root, body),
+            "/api/chat/session/pin" => crate::chat::pin_session(&self.root, body),
             "/api/chat/session/delete" => crate::chat::delete_session(&self.root, body),
             "/api/chat/cancel" => crate::chat::cancel_run(body),
             "/api/chat/steer" => crate::chat::steer_run(&self.root, body),

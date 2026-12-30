@@ -221,7 +221,8 @@ pub fn list_sessions(root: &Path, domain: Option<&str>) -> Result<Value> {
     let filter_dom = domain.map(str::trim).filter(|s| !s.is_empty())
         .map(|raw| if raw == "all" { Ok("all".into()) } else { Todos::new(root).lookup(raw)?.ok_or_else(|| format!("unknown domain: {raw}")) })
         .transpose()?;
-    let (mut main_item, mut items, mut seen, asking) = (None, vec![], HashSet::new(), store_chat::open_questions(root)?);
+    let (mut main_item, mut items, mut seen) = (None, vec![], HashSet::new());
+    let (asking, pinned) = (store_chat::open_questions(root)?, store_chat::pinned(root)?);
     for (sess, message_count) in store_chat::headers(root)? {
         let is_main = sess.id == MAIN_SESSION_ID;
         seen.insert(sess.id.clone());
@@ -232,6 +233,7 @@ pub fn list_sessions(root: &Path, domain: Option<&str>) -> Result<Value> {
             "is_main": is_main, "archived_count": sess.archived_count, "has_summary": sess.rolling_summary.as_deref().is_some_and(|t| !t.trim().is_empty()),
             "last_compacted_at": sess.last_compacted_at, "running": session_running(&sess.id),
             "pending_permission": chat_permissions::broker().has_pending(&sess.id), "pending_question": asking.contains(&sess.id), "queue_count": session_queue_count(root, &sess.id),
+            "pinned": pinned.contains(&sess.id),
         });
         if is_main { main_item = Some(row); } else { items.push(row); }
     }
@@ -317,6 +319,16 @@ pub fn rename_session(root: &Path, body: &Value) -> Result<Http> {
     })?;
     if !found { return Ok(crate::http::error_code(404, "not_found", "会话不存在")); }
     Ok((200, json!({"ok": true, "title": title})))
+}
+
+/// `POST /api/chat/session/pin {id, pinned}` → `{ok, pinned}`. Works while a reply runs and leaves `updated_at` alone.
+pub fn pin_session(root: &Path, body: &Value) -> Result<Http> {
+    let id = s(&body["id"]).trim().to_string();
+    if !valid_session_id(&id) { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])); }
+    if id == MAIN_SESSION_ID { return Ok(crate::http::error(400, "长期主会话始终在最上面，不需要置顶")); }
+    let Some(pinned) = body["pinned"].as_bool() else { return Ok(crate::http::error(400, "pinned 必须是 true 或 false")) };
+    if !session_store::write(root, |c| store_chat::set_pinned_on(c, &id, pinned))? { return Ok(crate::http::error_code(404, "not_found", "会话不存在")); }
+    Ok((200, json!({"ok": true, "pinned": pinned})))
 }
 
 pub fn delete_session(root: &Path, body: &Value) -> Result<Http> {

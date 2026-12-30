@@ -595,7 +595,7 @@ export interface ChatSession {
 export interface ChatSessionSummary {
   id: string; domain: DomainScope; todo_id?: string | null; title: string; created_at: string; updated_at: string;
   message_count: number; is_main: boolean; archived_count?: number; has_summary?: boolean; last_compacted_at?: string | null;
-  running?: boolean; pending_permission?: boolean; queue_count?: number;
+  running?: boolean; pending_permission?: boolean; queue_count?: number; pinned?: boolean;
   /** Child topics in dispatch order. */
   children?: ChildView[];
 }

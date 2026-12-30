@@ -37,7 +37,7 @@ pub use records::{
 pub use runs::{ChatTicket, cancel_run, cancel_session_run_with, run_log, session_running, steer_run};
 pub use sessions::{
     append_main_event, append_session_event, delete_session, ensure_main_session, get_main_session, get_session,
-    list_sessions, main_history, rename_session,
+    list_sessions, main_history, pin_session, rename_session,
 };
 pub use text::strip_choice_block;
 pub use tools::record_chat_action;

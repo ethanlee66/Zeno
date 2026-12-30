@@ -79,7 +79,7 @@ export function AskZenoWorkspace({
   const tt = useT(), t = tt.ask;
   const {
     sessions, unreadIds, isNewDraft, canUnbindTodo,
-    selectSession, createNewSession, deleteSession, renameSession, enterView,
+    selectSession, createNewSession, deleteSession, renameSession, pinSession, setSessionUnread, enterView,
     activeDomain, sessionId, todoId, todoTitle, messages: sessionMessages, hasOlder, loadingOlder, loadOlder,
     updateDraft, ensureDefaultSession, input, setInput, streaming, sendMessage,
     attachments, addFiles, removeAttachment, takeAttachments, queue, queueSupported, queueAction, queueMessage, removeQueued, moveQueued, sendQueuedNow, resumeQueue,
@@ -394,6 +394,7 @@ export function AskZenoWorkspace({
   const sessionListProps = {
     sessions, activeId: sessionId ?? MAIN_SESSION_ID, isNewDraft, streaming, unreadIds,
     onSelect: selectSession, onNew: handleNewSession, onDelete: (s: ChatSessionSummary) => void handleDeleteSession(s), onRename: renameSession,
+    onPin: (id: string, pinned: boolean) => void pinSession(id, pinned), onSetUnread: setSessionUnread,
     openTopic: openTopic && (openTopic.kind === "child" ? { id: openTopic.id, title: topics.byId.get(openTopic.id)?.title ?? "" } : { title: openTopic.title }),
     onOpenChild: topics.openChild, onRemoveChild: (id: string) => void topics.remove(id), onRenameChild: topics.rename,
   };
