@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Attachment } from "./files.ts";
 import { parseCard, type Json } from "./model.ts";
 import type { Reply } from "./results.ts";
 import { Talk, scopeOf, type SeenTalk, type TalkTask, type Unanswered } from "./talk.ts";
@@ -60,8 +61,8 @@ function setup(todoId: string | null = "t_1") {
       },
       {
         show: () => {},
-        taken: (text) => log.taken.push(text),
-        give: (text) => log.given.push(text),
+        taken: (text, files) => log.taken.push(said(text, files)),
+        give: (text, files) => log.given.push(said(text, files)),
         card: (card) => log.cards.push(card.id),
       },
       unanswered,
@@ -69,6 +70,10 @@ function setup(todoId: string | null = "t_1") {
     );
   return { computer, gets, posts, waits, log, make, talk: make() };
 }
+/** A message in the log: its text, then the ids of its files. */
+const said = (value: string, files: Attachment[]): string => [value, ...files.map((f) => f.id)].join("|");
+const PHOTO: Attachment = { id: "1.jpg", name: "photo.jpg", size: 3, kind: "image" };
+const NOTES: Attachment = { id: "2.md", name: "notes.md", size: 3, kind: "file", session: "s_1" };
 const text = (seq: number, value: string, turn = 1): Json => ({ seq, turn, kind: "text", text: value });
 
 test("reads on while running, asks only for what is new, and looks once more after the end", async () => {
@@ -345,7 +350,7 @@ test("while running, steerable sessions send steer: true and guard steering queu
   assert.equal("steer" in (posts.at(-1)?.body ?? {}), false);
 
   // Suggestions never send steer: true.
-  await talk.send("继续", claude, true);
+  await talk.send("继续", claude, [], true);
   assert.equal(posts.at(-1)?.body.suggestion, true);
   assert.equal("steer" in (posts.at(-1)?.body ?? {}), false);
 
@@ -400,4 +405,64 @@ test("steer_refused maps to notices, clears once the turn ends, and settles doub
   talk.refresh();
   await settle();
   assert.deepEqual([talk.state.notice, log.taken], [null, ["add this"]]);
+});
+
+test("files go out by name of their chat, with or without a text, and never into a running turn", async () => {
+  const { computer, posts, talk } = setup();
+  computer.state = "running";
+  talk.refresh();
+  await settle();
+  const claude = parseCard({ id: "p_1", kind: "task_session", domain: "work", status: "executing", runner_id: "claude" });
+  const sending = talk.send(" look ", claude, [PHOTO, NOTES]);
+  assert.deepEqual(talk.state.outgoing, { text: "look", files: [PHOTO, NOTES] });
+  await sending;
+  const extra_inputs = [
+    { session: "main", id: "1.jpg" },
+    { session: "s_1", id: "2.md" },
+  ];
+  assert.deepEqual(posts.at(-1)?.body, { domain: "work", todo_id: "t_1", message: "look", extra_inputs });
+  await talk.send("", claude, [PHOTO]);
+  assert.deepEqual([posts.length, posts.at(-1)?.body.message], [2, ""]);
+  await talk.send("", claude);
+  assert.equal(posts.length, 2);
+});
+
+test("without an answer the files stay with the text, and other files make another message", async () => {
+  const { computer, posts, log, talk } = setup();
+  computer.answers = [null, null, null];
+  await talk.send("look", null, [PHOTO]);
+  await talk.send("look", null, [PHOTO]);
+  await talk.send("look", null, [NOTES]);
+  assert.deepEqual(posts.map((p) => p.sendId), ["id-1", "id-1", "id-2"]);
+  assert.deepEqual(log.given, ["look|1.jpg", "look|1.jpg", "look|2.md"]);
+});
+
+test("a message with files that did arrive is known by them", async () => {
+  // As the computer keeps it: the names below the text, or below words of its own.
+  const cases: [string, string][] = [
+    ["look", "look\n[附件：photo.jpg]"],
+    ["", "Please inspect the attached files.\n[Attachments: photo.jpg]"],
+  ];
+  for (const [typed, kept] of cases) {
+    const { computer, log, talk } = setup();
+    computer.answers = [null];
+    await talk.send(typed, null, [PHOTO]);
+    computer.messages = [{ role: "user", turn: 1, text: "look" }];
+    talk.refresh();
+    await settle();
+    assert.deepEqual([talk.state.notice, log.taken], ["unsure", []]);
+    computer.messages = [{ role: "user", turn: 1, text: kept }];
+    talk.refresh();
+    await settle();
+    assert.deepEqual([talk.state.notice, log.taken], [null, [`${typed}|1.jpg`]]);
+  }
+  const { computer, log, talk } = setup();
+  computer.answers = [null];
+  computer.queue = { items: [{ id: "qt_1", text: "Please inspect", inputs: [{ session: "main", id: "1.jpg" }] }] };
+  await talk.send("", null, [PHOTO]);
+  await settle();
+  assert.deepEqual(log.taken, ["|1.jpg"]);
+  computer.answers = [{ status: 200, body: { queue: { items: [] } } }];
+  await talk.removeQueued("qt_1", true);
+  assert.equal(log.given.at(-1), "Please inspect|1.jpg");
 });

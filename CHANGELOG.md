@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Pictures and files for to-dos from the phone**: the input of a to-do and of its task session on the phone has the same add button as Ask Zeno, for the album, the camera and files, with or without a text. While a task runs, a message with files waits for the end of the turn. What was sent shows as pictures in the conversation. The names of files in waiting messages and in the first message of a task need the new Zeno on the computer.
+
 ### Changed
 
 - **The phone home tab leads with what needs you**: **Needs you** now also lists the to-dos under **Your turn**, with the result and the due date of each, and tasks without a to-do that failed in the last seven days, until you open them; the number on the tab counts them too. Below come what Zeno works on and the three tasks that finished last, one line each, with **All** for the rest. When nothing waits, the tab says so even while tasks run. An unfolded phone opens the first of them beside the list.
@@ -15,6 +19,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - **The open to-do follows the workspace filter**: on an unfolded phone, choosing another workspace left a to-do of the previous one open beside the list, so **Done** could finish a to-do that the list no longer showed.
 - **Counts in the phone's task history follow the filters**: with a workspace chosen, the numbers still counted all workspaces.
 - **Room above finished to-dos on the phone**: the list touched the filters above it.
+- **A file sent to a task once more is named again**: the message arrived without the file when the task already had it from an earlier message, so the task did not know which one was meant.
+- **Language of the add button on the phone**: its three choices kept the language the app started with when Zeno uses another one.
 
 ## [0.11.2] - 2026-12-29
 

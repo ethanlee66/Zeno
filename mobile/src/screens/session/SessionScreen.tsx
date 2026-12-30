@@ -6,6 +6,7 @@ import { latestQuestion } from "../../logic/choice.ts";
 import { runnerTakesSteer } from "../../logic/engine.ts";
 import { isLongRich, isPlanReady, type Card, type Delivered, type Snapshot } from "../../logic/model.ts";
 import { ownerText, withLead, withoutPlan, type NextInput } from "../../logic/session.ts";
+import { TASK_FILES } from "../../logic/talk.ts";
 import { WAITING_STEP } from "../../logic/trace.ts";
 import type { Desk, Route } from "../../nav";
 import { Fold, Rich } from "../../Rich";
@@ -16,6 +17,7 @@ import { useTheme } from "../../theme";
 import { Button, IconButton, Link, Note, Press, Section, Txt, styles } from "../../ui";
 import type { ChildView } from "../../useChild";
 import { useTaskSession, type TaskSession } from "../../useTaskSession";
+import { useAddFiles } from "../chat/AddFiles";
 import { QuestionPanel, questionInput, useQuestions, type Questions } from "../chat/AskPanel";
 import { Composer } from "../chat/Composer";
 import { Adding, MessageView } from "../chat/MessageView";
@@ -143,13 +145,13 @@ function TalkBar({
   questions: Questions | null;
   children?: ReactNode;
 }) {
-  const { running, state } = session;
+  const { running, state, tray } = session;
+  const adder = useAddFiles(tray, session.files);
+  const hasFiles = session.files.items.length > 0;
   const asked = questionInput(questions);
-  const canSteer = running && (!card.engine?.runnerId || runnerTakesSteer(card.engine.runnerId));
-  const next =
-    !running && !blocked && !questions && state.outgoing === null && state.queue.items.length === 0 && !session.text.trim()
-      ? (state.reading?.next ?? null)
-      : null;
+  const canSteer = running && !hasFiles && (!card.engine?.runnerId || runnerTakesSteer(card.engine.runnerId));
+  const isFree = !running && !blocked && !questions && state.outgoing === null && state.queue.items.length === 0;
+  const next = isFree && !hasFiles && !session.text.trim() ? (state.reading?.next ?? null) : null;
   return (
     <Composer
       text={session.text}
@@ -157,12 +159,14 @@ function TalkBar({
       placeholder={asked?.placeholder ?? (canSteer ? t.session.steerPlaceholder : running ? t.session.later : t.session.placeholder)}
       running={running}
       stopping={state.stopping}
-      ready={asked?.ready}
-      held={state.outgoing !== null}
-      onSend={asked ? asked.onSend : session.submit}
+      ready={hasFiles || asked?.ready}
+      held={state.outgoing !== null || !tray.canSend}
+      onSend={asked ? asked.onSend : () => session.submit()}
       action={asked?.action}
       onStop={session.stop}
       blocked={blocked}
+      left={adder.left}
+      inside={adder.inside}
       model={
         <ModelPicker
           answers="tasks"
@@ -177,6 +181,7 @@ function TalkBar({
     >
       {children}
       <SendNote session={session} />
+      {adder.above}
       {!blocked && <Waiting session={session} />}
       {next && (
         <NextSuggestion
@@ -226,7 +231,7 @@ export function SessionScreen({
 }): ReactNode {
   const { nav, canSend } = desk;
   const session = useTaskSession(listed, desk, active, onMoved);
-  const { state, card, running, refresh, send, setText } = session;
+  const { state, card, running, refresh, send, submit, setText } = session;
   const decide = useDecide(desk, route);
   const [sheet, setSheet] = useState(false);
   const page = child?.page ?? null;
@@ -277,21 +282,14 @@ export function SessionScreen({
   const blocked = blockedBy(card, readOnly, canSend);
   const isOpen = !running && !deciding && !blocked;
   const last = lines.at(-1);
-  const answer = useCallback(
-    (text: string) => {
-      setText("");
-      send(text);
-    },
-    [send, setText],
-  );
   const lastMessage = isOpen ? last?.message : undefined;
   const asked = useMemo(() => (lastMessage ? latestQuestion([lastMessage]) : null), [lastMessage]);
   const questions = useQuestions(
     asked,
-    state.outgoing !== null,
+    state.outgoing !== null || !session.tray.canSend,
     session.text,
     setText,
-    answer,
+    submit,
   );
   const canTalk = isOpen && state.outgoing === null;
   const loading = !state.reading && state.failures === 0;
@@ -372,7 +370,9 @@ export function SessionScreen({
             onSend={canTalk && line === last ? send : null}
           />
         ))}
-        {state.outgoing !== null && <Adding key="outgoing" text={state.outgoing} hint={t.session.sending} />}
+        {state.outgoing !== null && (
+          <Adding key="outgoing" {...state.outgoing} session={TASK_FILES} hint={t.session.sending} />
+        )}
         {planReady && <PlanSection key="plan" view={plan} />}
         {card.status === "failed" && card.lastError ? (
           <Note key="error" tone="danger">

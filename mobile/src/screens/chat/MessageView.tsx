@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut } from "react-native-reanimated";
 import native from "../../../modules/zeno-link/src/ZenoLink";
@@ -74,8 +74,8 @@ function Bubble({
   );
 }
 /** Sent into a reply that is being written, not taken in yet. */
-export const Adding = ({ text, hint = t.chat.adding }: { text: string; hint?: string }): ReactNode => (
-  <Bubble text={text} hint={hint} />
+export const Adding = ({ hint = t.chat.adding, ...said }: ComponentProps<typeof Bubble>): ReactNode => (
+  <Bubble {...said} hint={hint} />
 );
 
 function StepMark({ step }: { step: Step }) {

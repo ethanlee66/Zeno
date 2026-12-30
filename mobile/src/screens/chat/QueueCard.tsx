@@ -31,28 +31,36 @@ export function QueueCard({
           {queue.paused && <Link label={t.chat.resume} onPress={onResume} />}
         </View>
       </Row>
-      {queue.items.map((item) => (
-        <Row key={item.id}>
-          <View style={[styles.line, local.item]}>
-            <Txt lines={2} style={styles.shrink}>
-              {item.text || item.files.map((f) => f.name).join("、")}
-            </Txt>
-            {item.steering ? (
-              <View style={local.steering} accessibilityLiveRegion="polite">
-                <Spinner size={13} />
-                <Txt size="small" tone="inkMuted">
-                  {t.chat.adding}
-                </Txt>
+      {queue.items.map((item) => {
+        const names = item.files.map((f) => f.name).join("、");
+        return (
+          <Row key={item.id}>
+            <View style={[styles.line, local.item]}>
+              <View style={styles.shrink}>
+                <Txt lines={2}>{item.text || names}</Txt>
+                {item.text && names ? (
+                  <Txt size="small" tone="inkMuted" lines={1}>
+                    {names}
+                  </Txt>
+                ) : null}
               </View>
-            ) : (
-              <>
-                <Link label={t.chat.edit} onPress={() => onRemove(item.id, true)} />
-                <Link label={t.chat.remove} onPress={() => onRemove(item.id, false)} />
-              </>
-            )}
-          </View>
-        </Row>
-      ))}
+              {item.steering ? (
+                <View style={local.steering} accessibilityLiveRegion="polite">
+                  <Spinner size={13} />
+                  <Txt size="small" tone="inkMuted">
+                    {t.chat.adding}
+                  </Txt>
+                </View>
+              ) : (
+                <>
+                  <Link label={t.chat.edit} onPress={() => onRemove(item.id, true)} />
+                  <Link label={t.chat.remove} onPress={() => onRemove(item.id, false)} />
+                </>
+              )}
+            </View>
+          </Row>
+        );
+      })}
     </Card>
   );
 }

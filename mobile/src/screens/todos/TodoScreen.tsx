@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import native from "../../../modules/zeno-link/src/ZenoLink";
@@ -32,6 +32,7 @@ import { SpreadButton } from "../../Spread";
 import { useTheme } from "../../theme";
 import { Card, Dot, Link, Note, Press, Section, Txt, styles } from "../../ui";
 import { useTodoState } from "../../useTodos";
+import { useAddFiles } from "../chat/AddFiles";
 import { Composer } from "../chat/Composer";
 import { DraftBox } from "../chat/DraftBox";
 import { ModelPicker } from "../chat/ModelPicker";
@@ -212,9 +213,13 @@ function Give({ desk, todo, onStarted }: { desk: Desk; todo: Todo; onStarted: (i
     setText(next);
     todos.clearStart(key);
   };
+  const tray = todos.trayOf(key);
+  const files = useSyncExternalStore(tray.subscribe, tray.read);
+  const adder = useAddFiles(tray, files);
+  const hasFiles = files.items.length > 0;
   const send = async () => {
     const message = text.trim();
-    if (!message) return;
+    if (!tray.canSend || (!message && !hasFiles)) return;
     const id = await begin(desk, todo, message);
     if (id) onStarted(id);
   };
@@ -226,8 +231,12 @@ function Give({ desk, todo, onStarted }: { desk: Desk; todo: Todo; onStarted: (i
       placeholder={t.todos.give}
       running={false}
       sending={sending}
+      ready={hasFiles}
+      held={!tray.canSend}
       onSend={() => void send()}
       blocked={desk.canSend ? null : t.task.viewOnly}
+      left={adder.left}
+      inside={adder.inside}
       model={<ModelPicker answers="tasks" current={null} picked={picked} onPick={pickModel} disabled={sending} />}
     >
       {sending && (
@@ -237,6 +246,7 @@ function Give({ desk, todo, onStarted }: { desk: Desk; todo: Todo; onStarted: (i
         </View>
       )}
       {start && <StartProblem failure={start} />}
+      {adder.above}
     </Composer>
   );
 }

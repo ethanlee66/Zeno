@@ -380,12 +380,12 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
             .and_then(|list| task_session::resolve_inputs(root, &domain, &list).ok())
             .unwrap_or_default()
             .into_iter()
-            .filter(|i| i.source_kind == crate::attachments::KIND_UPLOAD)
+            .filter(|i| i.is_owner_file())
             .map(|i| i.name)
             .collect()
     } else {
         proposal.payload.inputs.iter()
-            .filter(|i| i.source_kind == crate::attachments::KIND_UPLOAD)
+            .filter(|i| i.is_owner_file())
             .map(|i| i.name.clone())
             .collect()
     };

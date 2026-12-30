@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Json } from "./model.ts";
+import type { TrayWire } from "./files.ts";
 import type { Reply } from "./results.ts";
 import { TodoStore } from "./todoStore.ts";
-import { findTodo, parseTodoData, type Todo } from "./todos.ts";
+import { findTodo, parseTodoData, todoKey, type Todo } from "./todos.ts";
 
 const tick = async (n = 40) => {
   for (let i = 0; i < n; i++) await Promise.resolve();
 };
+const NO_FILES: TrayWire = { upload: async () => null, shrink: async () => null };
 interface Post {
   path: string;
   body: Json;
@@ -36,6 +38,7 @@ async function rig() {
           }),
     post: (path, body, sendId) => new Promise((answer) => posts.push({ path, body, sendId, answer })),
     newId: () => `send-id-${++ids}`,
+    files: NO_FILES,
     loadDismissed: () => ({}),
     saveDismissed: () => {},
   });
@@ -236,6 +239,7 @@ test("dismissed handoffs persist through TodoWire hooks and clear on reset", () 
     load: async () => null,
     post: async () => null,
     newId: () => "id1",
+    files: NO_FILES,
     loadDismissed: () => saved,
     saveDismissed: (next) => {
       saved = next;
@@ -273,4 +277,27 @@ test("dismissed handoffs persist through TodoWire hooks and clear on reset", () 
   assert.equal(store.state.notice?.text, "Check");
   store.reset();
   assert.deepEqual(saved, {});
+});
+
+test("files go to Zeno with the to-do and stay in the input until it has them", async () => {
+  const r = await rig();
+  const key = todoKey(r.get("a"));
+  const own = r.store.trayOf(key);
+  own.giveBack([{ id: "1.jpg", name: "a.jpg", size: 1, kind: "image" }]);
+  const refused = r.store.start(r.get("a"), "");
+  assert.deepEqual(r.last().body, { domain: "work", todo_id: "a", message: "", extra_inputs: [{ session: "main", id: "1.jpg" }] });
+  r.last().answer({ status: 429, body: {} });
+  await refused;
+  assert.equal(own.files.length, 1);
+  const action = r.store.start(r.get("a"), { cardAction: "a1" });
+  assert.equal("extra_inputs" in r.last().body, false);
+  r.last().answer({ status: 429, body: {} });
+  await action;
+  const going = r.store.start(r.get("a"), "look");
+  own.giveBack([{ id: "2.jpg", name: "b.jpg", size: 1, kind: "image" }]);
+  r.last().answer({ status: 200, body: { ok: true, proposal: { id: "p_1" } } });
+  assert.equal((await going)?.id, "p_1");
+  assert.deepEqual(own.files.map((f) => f.id), ["2.jpg"], "added after it went out");
+  r.store.reset();
+  assert.deepEqual(r.store.trayOf(key).files, []);
 });

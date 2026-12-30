@@ -100,6 +100,8 @@ pub struct InputRef {
 fn is_zero(n: &usize) -> bool { *n == 0 }
 
 impl InputRef {
+    /// Added to a message by the owner, on the workbench or from a chat; not collected from a source message.
+    pub fn is_owner_file(&self) -> bool { self.kind == INPUT_CHAT || self.source_kind == crate::attachments::KIND_UPLOAD }
     pub fn same_source(&self, o: &InputRef) -> bool {
         if self.kind == INPUT_GROUP { return o.kind == INPUT_GROUP && self.group == o.group && self.proposal == o.proposal && self.index == o.index; }
         self.kind == o.kind && self.session == o.session && self.id == o.id && self.path == o.path && self.source_id == o.source_id && self.attachment_id == o.attachment_id
@@ -267,7 +269,8 @@ pub fn chat_refs(root: &Path, session: &str, wanted: &[String]) -> Result<Vec<In
 }
 
 fn resolve_chat(root: &Path, session: &str, id: &str) -> Result<(InputRef, PathBuf)> {
-    if !crate::chat::session_exists(root, session) { return Err("附件所属会话不存在".into()); }
+    // The main session takes files before its first message.
+    if session != crate::chat::MAIN_SESSION_ID && !crate::chat::session_exists(root, session) { return Err("附件所属会话不存在".into()); }
     let att = chat_attachments::lookup(root, session, id).ok_or("附件不存在或已过期，请重新上传")?;
     if att.meta.size > INPUT_FILE_MAX_BYTES { return Err(format!("附件「{}」超过 20 MB 上限", att.meta.name)); }
     Ok((InputRef { kind: INPUT_CHAT.into(), session: session.into(), id: id.into(), name: att.meta.name, size: att.meta.size, ..Default::default() }, att.path))
@@ -534,9 +537,11 @@ pub fn append_inputs_to_dir(
 /// The inputs `refs` names among `all`, with their file names under `inputs/`.
 pub fn find_inputs(root: &Path, domain: &str, all: &[InputRef], refs: &[InputRef]) -> Vec<(InputRef, String)> {
     let names = input_file_names(all);
-    refs.iter().filter_map(|r| source_of(root, domain, r).ok())
-        .filter_map(|(r, _)| all.iter().position(|x| x.same_source(&r)))
-        .map(|i| (all[i].clone(), names[i].clone())).collect()
+    let mut found: Vec<usize> = vec![];
+    for (r, _) in refs.iter().filter_map(|r| source_of(root, domain, r).ok()) {
+        if let Some(i) = all.iter().position(|x| x.same_source(&r)) && !found.contains(&i) { found.push(i); }
+    }
+    found.into_iter().map(|i| (all[i].clone(), names[i].clone())).collect()
 }
 
 /// Approval-time setup of a session directory: `inputs/` (fresh copies, read-only, exec bits stripped; if any) and

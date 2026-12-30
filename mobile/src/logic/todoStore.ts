@@ -2,9 +2,11 @@
  *  back when the computer refuses. Also starts tasks for a to-do. */
 
 import { taskFields, type Picked } from "./engine.ts";
+import { Tray, type TrayWire } from "./files.ts";
 import { obj, str, type Json } from "./model.ts";
 import { Reloader } from "./reloader.ts";
 import type { Reply } from "./results.ts";
+import { inputsOf, TASK_FILES } from "./talk.ts";
 import {
   changed,
   findTodo,
@@ -27,6 +29,7 @@ export interface TodoWire {
   /** `sendId`: the computer takes a request with the same id only once. */
   post: (path: string, body: Json, sendId?: string) => Promise<Reply>;
   newId: () => string;
+  files: TrayWire;
   loadDismissed: () => Record<string, string>;
   saveDismissed: (entries: Record<string, string>) => void;
 }
@@ -110,6 +113,7 @@ export class TodoStore {
   readonly unsent = new Map<string, string>();
   /** The model chosen for it, by `todoKey`. */
   readonly picked = new Map<string, Picked>();
+  private readonly trays = new Map<string, Tray>();
 
   constructor(wire: TodoWire) {
     this.wire = wire;
@@ -140,6 +144,7 @@ export class TodoStore {
     this.ids.clear();
     this.unsent.clear();
     this.picked.clear();
+    this.trays.clear();
     this.wire.saveDismissed({});
     this.state = EMPTY;
     this.tell();
@@ -222,7 +227,14 @@ export class TodoStore {
     return null;
   }
 
-  /** Gives a to-do to Zeno, with a message or an action of its card. Returns the task to open, or `null`; `starts` says why. */
+  /** The files that go to Zeno with it, by `todoKey`. */
+  trayOf(key: string): Tray {
+    const tray = this.trays.get(key) ?? new Tray(TASK_FILES, this.wire.files);
+    this.trays.set(key, tray);
+    return tray;
+  }
+
+  /** Gives a to-do to Zeno, with a message and its files or an action of its card. Returns the task to open, or `null`; `starts` says why. */
   async start(todo: Todo, what: string | { cardAction: string }): Promise<{ id: string; card: Json | null } | null> {
     const key = todoKey(todo);
     if (this.state.starts[key] === null) return null;
@@ -230,7 +242,9 @@ export class TodoStore {
     const before = this.taskOf(key);
     this.setStart(key, null);
     const typed = typeof what === "string";
-    const said = typed ? { message: what } : { card_action: what.cardAction };
+    const tray = this.trayOf(key);
+    const files = typed ? tray.files : [];
+    const said = typed ? { message: what, ...inputsOf(files) } : { card_action: what.cardAction };
     const body = { domain: todo.domain, todo_id: todo.id, ...said, ...taskFields(this.picked.get(key), false) };
     const path = "/api/sessions/send";
     const reply = await this.once(path, body);
@@ -248,6 +262,7 @@ export class TodoStore {
     }
     if (id || accepted(reply)) {
       if (typed) this.unsent.delete(key);
+      tray.drop(files);
       this.picked.delete(key);
     }
     if (id) {

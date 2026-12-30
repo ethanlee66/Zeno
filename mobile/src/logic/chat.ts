@@ -4,7 +4,7 @@ import { parseChildren, type Child } from "./children.ts";
 import { list, obj, parseCards, str, type Card, type Json } from "./model.ts";
 import { parsePref, type Choice } from "./engine.ts";
 import { parseOutboxDrafts, type OutboxDraft } from "./drafts.ts";
-import { parseAttachments, type Attachment } from "./files.ts";
+import { parseAttachments, parseInputs, type Attachment } from "./files.ts";
 import { parseImages, type StoredImage } from "./replyImages.ts";
 import { parseHelpers, type Helper } from "./spawns.ts";
 import {
@@ -305,6 +305,13 @@ export function parseTopics(raw: unknown): Topic[] {
     .sort((a, b) => Number(b.id === MAIN) - Number(a.id === MAIN) || b.updatedAt - a.updatedAt);
 }
 
+/** The line of a chat has the files themselves, the one of a task names them beside its inputs. */
+function queuedFiles(raw: Json): Attachment[] {
+  if (raw.attachments) return parseAttachments(raw.attachments);
+  const names = list(raw.attachment_names);
+  // Files with the same name are named once.
+  return parseInputs(raw.inputs, names.length === list(raw.inputs).length ? names : []);
+}
 export function parseQueue(raw: unknown): Queue {
   const q = obj(raw);
   return {
@@ -314,7 +321,7 @@ export function parseQueue(raw: unknown): Queue {
       .map((i) => ({
         id: str(i.id),
         text: str(i.text),
-        files: parseAttachments(i.attachments),
+        files: queuedFiles(i),
         steering: i.steering === true,
       })),
     paused: q.paused === true,
