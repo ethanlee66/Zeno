@@ -1,8 +1,11 @@
 //! Shared test fixtures and stub helpers to avoid repeating domains/scripts boilerplate.
-use crate::{platform, util};
+use crate::util;
 use serde_json::{Value, json};
-use std::{fs, path::{Path, PathBuf}};
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
+
+mod fake_program;
+pub use fake_program::write_fake_program;
 
 pub fn root_with_domains(domains: Value) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -31,14 +34,19 @@ pub fn install_collector(root: &Path, capabilities: &[&str], body: &str) {
     merge_json(&root.join("config/sources.json"), "wechat", json!({"enabled": true, "plugin": {"enabled": true}}));
 }
 
+/// A fake program in `dir`; it may call `wait_until` (`testkit/fake_program.sh`).
 pub fn write_exec_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
-    if let Some(p) = path.parent() {
-        fs::create_dir_all(p).unwrap();
-    }
-    fs::write(&path, body).unwrap();
-    platform::set_executable(&path);
+    write_fake_program(&path, body);
     path
+}
+
+/// Changes the first `from` in the text of the fake program `path` to `to`.
+pub fn edit_exec_script(path: &Path, from: &str, to: &str) {
+    let body = if cfg!(unix) { PathBuf::from(format!("{}.body", path.display())) } else { path.into() };
+    let text = util::read_text(&body).unwrap();
+    assert!(text.contains(from), "{text}");
+    write_fake_program(path, &text.replacen(from, to, 1));
 }
 
 fn merge_json(path: &Path, key: &str, v: Value) {

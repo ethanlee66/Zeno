@@ -1,64 +1,15 @@
 //! Evolution proposal registry (`state/evolution/<id>.json`): persistence, content hashing, per-op ids and statuses,
 //! the stored-proposal cap and pending dedupe / merge. Payload-agnostic: ops are opaque JSON with a one-line summary;
 //! it never interprets them and sends no notifications (`evolution/mod.rs` does).
-use crate::util::{self, Lock, Result, s};
-use serde::{Deserialize, Serialize};
+use crate::{
+    records::evolution::{EvolutionProposal, KIND_MEMORY_UPDATE, KIND_SKILL_EVOLUTION, OP_APPROVED, OP_PENDING, ProposalOp, STATUS_APPROVED, STATUS_PARTIAL, STATUS_PENDING, STATUS_REJECTED, op_id},
+    util::{self, Lock, Result, s},
+};
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
 
-pub const KIND_MEMORY_UPDATE: &str = "memory_update";
-pub const KIND_SKILL_EVOLUTION: &str = "skill_evolution";
-pub const KIND_NOTE_EDIT: &str = "note_edit";
-pub const STATUS_PENDING: &str = "pending_approval";
-pub const STATUS_APPROVED: &str = "approved";
-pub const STATUS_REJECTED: &str = "rejected";
-pub const STATUS_PARTIAL: &str = "partially_approved";
-pub const OP_PENDING: &str = "pending";
-pub const OP_APPROVED: &str = "approved";
-pub const OP_REJECTED: &str = "rejected";
-pub const OP_STALE: &str = "stale";
 pub(super) const MAX_EVOLUTION_PROPOSALS: usize = 120;
 static EVO_SEQ: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct EvolutionProposal {
-    pub id: String,
-    pub kind: String,
-    pub scope: String,
-    pub title: String,
-    pub reason: String,
-    pub target: String,
-    pub section_or_skill: String,
-    #[serde(default = "util::default_true")] pub local_only: bool,
-    /// Skill body, legacy memory line, or (when `ops` is set) the op summaries one per line.
-    pub content: String,
-    #[serde(default)] pub evidence_ids: Vec<String>,
-    /// `pending_approval` while any op is pending; then `approved` / `rejected` / `partially_approved`.
-    pub status: String,
-    pub content_hash: String,
-    pub created_by: String,
-    pub created_at: String,
-    pub updated_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub applied_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub applied_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub ops: Vec<ProposalOp>,
-}
-
-/// One independently approvable change. `id` is a hash of `payload`; `status` is pending / approved / rejected / stale.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProposalOp {
-    pub id: String,
-    pub status: String,
-    #[serde(default)] pub summary: String,
-    pub payload: Value,
-    #[serde(default, skip_serializing_if = "String::is_empty")] pub note: String,
-}
-
-impl ProposalOp {
-    pub fn new(payload: Value, summary: String) -> Self { Self { id: op_id(&payload), status: OP_PENDING.into(), summary, payload, note: String::new() } }
-}
-
-pub fn op_id(payload: &Value) -> String { util::sha256(payload.to_string(), 12) }
 
 /// A proposal to submit (ids, statuses and timestamps are assigned here).
 #[derive(Clone, Debug, Default)]
@@ -229,6 +180,7 @@ pub fn retarget_pool_memory(root: &Path, is_pool: &dyn Fn(&str) -> bool, apply: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::records::evolution::{OP_REJECTED, OP_STALE};
 
     fn op(text: &str) -> ProposalOp { ProposalOp::new(json!({"text": text}), format!("- {text}")) }
     fn draft(ops: Vec<ProposalOp>) -> Draft {

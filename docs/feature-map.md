@@ -182,7 +182,7 @@
 - **已删除**：审批卡片、任务组、自动起草、按工作区全自动。新消息只变成待办，附一张消息卡片。
 
 ### 验证锚点
-- **源码锚点**：`web/src/components/ask/ChildTopicPage.tsx`、`web/src/components/ask/ChildTopicRows.tsx`、`web/src/components/ask/childTopics.ts`、`web/src/components/ask/usePlanApproval.ts`、`web/src/components/SessionDetailDrawer.tsx`、`web/src/components/TaskSessionSections.tsx`、`web/src/components/CodingLoopPanel.tsx`、`web/src/components/CodingLoopRunnerSection.tsx`、`web/src/components/plugins/`（插件包拖放、确认与安装）、`web/src/components/WorktreeInventory.tsx`；后端 `backend/src/dispatch/`、`backend/src/sessions/`、`backend/src/verify/design.rs`。
+- **源码锚点**：`web/src/components/ask/ChildTopicPage.tsx`、`web/src/components/ask/ChildTopicRows.tsx`、`web/src/components/ask/childTopics.ts`、`web/src/components/ask/usePlanApproval.ts`、`web/src/components/SessionDetailDrawer.tsx`、`web/src/components/TaskSessionSections.tsx`、`web/src/components/CodingLoopPanel.tsx`、`web/src/components/CodingLoopRunnerSection.tsx`、`web/src/components/plugins/`（插件包拖放、确认与安装）、`web/src/components/WorktreeInventory.tsx`；后端 `backend/src/dispatch/`、`backend/src/sessions/`、`backend/src/proposals/design.rs`。
 - **API 锚点**：
   - `GET /api/chat/child?id=`：返回 `200` 与 `child`、`dispatches`（新的在后）；不存在返回 `404`。`child` 含 `id`、`parent_chat`、`kind`（`todo` / `session`）、`title`、`domain`、`todo_id`、`proposal_id`、`state`（`queued` / `running` / `needs_owner` / `completed` / `failed` / `stopped`）、`reason`、`unseen`、`created_at`、`updated_at`。
   - `POST /api/chat/children/seen`、`POST /api/chat/children/hide`（`{id}`）、`POST /api/chat/children/rename`（`{id, title}`，1–60 字；待办的子话题返回 `400`）。

@@ -212,8 +212,8 @@ retried_by?                          # 重试它的那条记录；每条只能�
 | 启动 / 续接成功 | `send_as` 返回 | `running` |
 | 排队项被取出 | `queue::drain_next_under_dispatch_lock` | `running`；派发 id 存在排队项的 `payload` 里 |
 | 排队项被撤回 | `queue::remove_api` | `stopped` |
-| 一轮被收割 | `sessions::on_proposal_harvested`，**在取下一条排队消息之前** | 落定并存快照；方案就绪记 `needs_owner` |
-| 主人停止 | `stop_session_api`（不走收割） | `stopped` |
+| 一轮被收割 | `proposals/harvest.rs` 的 `persist_harvest`，**在取下一条排队消息之前** | 落定并存快照；方案就绪记 `needs_owner` |
+| 主人停止 | `sessions::stop_api`（不走收割） | `stopped` |
 | 主人插话 | `send_as` 的 `interrupt` 分支，先于停止 | `superseded` |
 
 重启时 `waiting` 继续等；停在 `sending` 的记为 `not_started`，**不自动重发**，避免同一条指令执行两遍。
@@ -223,7 +223,7 @@ retried_by?                          # 重试它的那条记录；每条只能�
 - 新会话走已有的 `design_first` 门禁。续接时把回执的 `design_phase` 置为 `design`，指令前加「本轮只给方案，不修改任何文件」，收割后进入同一套批准流程。
 - `on_design_ready` 会用整个会话的改动判断「方案阶段动了代码」，续接时改为只比较这一轮前后，否则前几轮的改动会误报。
 - 批准沿用 `design/approve`，带上主人看到的 `plan_hash`，方案变过就要求重看；意见走 `design/revise`。`zeno-mcp` 不提供批准工具。
-- 批准或提意见后的那一轮由 `verify/design.rs` 触发新的派发记录，单独汇报。
+- 批准或提意见后的那一轮由 `proposals/design.rs` 触发新的派发记录，单独汇报。
 - 批准不包含推送、合并、发布。
 
 ### 7.8 Zeno 代发的话
@@ -280,7 +280,7 @@ retried_by?                          # 重试它的那条记录；每条只能�
 | 接口 | 说明 | 手机权限 |
 |---|---|---|
 | `POST /api/chat/dispatch` | `{nonce, items}` → `{results: [{child_id, dispatch_id, title, domain, state, reason?}]}`。供 `zeno-mcp` 调用 | 不开放 |
-| `POST /api/chat/dispatch/stop` | `{id}`（派发 id）→ `{dispatch}`。`waiting` 直接停；`queued` 撤回；`running` 走 `stop_session_api` | 操作 |
+| `POST /api/chat/dispatch/stop` | `{id}`（派发 id）→ `{dispatch}`。`waiting` 直接停；`queued` 撤回；`running` 走 `sessions::stop_api` | 操作 |
 | `POST /api/chat/dispatch/retry` | `{id}` → `{dispatch}`。只用于 `failed` / `not_started` / `stopped`，按原指令再派一次。同一条只能重试一次，再按返回 409 `dispatch_retried` | 操作 |
 | `GET /api/chat/spawns?session_id=&run_id=` | `{children: [SpawnRow]}`，回复里的状态行 | 读 |
 | `GET /api/chat/sessions` | 每个话题增加 `children: [ChildView]` | 读 |

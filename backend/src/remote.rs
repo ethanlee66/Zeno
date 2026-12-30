@@ -3,16 +3,13 @@
 //! Tokens and pairing secrets are returned once by the call that creates them and never logged or stored.
 pub mod chat;
 pub mod check;
-pub mod config;
 pub mod devices;
-pub mod events;
 pub mod lan;
 pub mod policy;
 pub mod tailscale;
 pub mod tls;
 
-use crate::{http::{Http, error_code, error_tr}, util::{self, Lock, Result, s}};
-use config::{LanConfig, RemoteConfig};
+use crate::{attention, http::{Http, error_code, error_tr}, remote_config::{self, Channel, LanConfig, RemoteConfig}, util::{self, Lock, Result, s}};
 use policy::Scope;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -22,13 +19,6 @@ const CONFIG_LOCK: &str = "remote-config.lock";
 const MAX_AUDIT_BYTES: u64 = 5 * 1024 * 1024;
 /// Audit lines per minute for requests of no known device, so a flood cannot push the real history out.
 const MAX_ANONYMOUS_AUDITS: u32 = 20;
-
-/// The ways a phone gets in: over a private network that forwards to the loopback port, directly in the same LAN, or over a public address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Channel { Remote, Lan, Tunnel }
-impl Channel {
-    pub fn name(self) -> &'static str { match self { Self::Remote => "remote", Self::Lan => "lan", Self::Tunnel => "tunnel" } }
-}
 
 /// What the listener supervisor of this process last reported.
 #[derive(Clone, Default)]
@@ -55,7 +45,7 @@ fn apk_release_url() -> Option<String> {
 /// Remote access is off (setting, or a config that no longer validates): no pairing, and older cursors must reset.
 pub fn on_disabled(root: &Path) {
     devices::cancel_offer(root);
-    if events::path(root).exists() && let Err(e) = events::clear(root) { crate::events::log_error(root, &format!("remote events not cleared: {e}")); }
+    if attention::path(root).exists() && let Err(e) = attention::clear(root) { crate::events::log_error(root, &format!("remote events not cleared: {e}")); }
 }
 
 /// One line per remote write in `state/remote/audit.jsonl`: who, which endpoint, channel, outcome. Never the query or body, and
@@ -102,8 +92,8 @@ fn lan_view(root: &Path, cfg: &LanConfig) -> Value {
 }
 
 pub fn status_api(root: &Path) -> Result<Http> {
-    let valid = config::load(root);
-    let cfg = valid.clone().or_else(|_| config::read_raw(root)).unwrap_or_default();
+    let valid = remote_config::load(root);
+    let cfg = valid.clone().or_else(|_| remote_config::read_raw(root)).unwrap_or_default();
     let mut out = json!({
         "ok": true, "listener": listener(root, Channel::Remote).view(), "lan": lan_view(root, &cfg.lan), "tunnel": listener(root, Channel::Tunnel).view(), "config": cfg,
         "devices": [],
@@ -111,7 +101,7 @@ pub fn status_api(root: &Path) -> Result<Http> {
     });
     if let Some(url) = apk_release_url() { out["apk_release_url"] = json!(url); }
     match valid {
-        Ok(cfg) => if !cfg.allowed_hosts.is_empty() { out["base_url"] = json!(config::base_url(&cfg)); },
+        Ok(cfg) => if !cfg.allowed_hosts.is_empty() { out["base_url"] = json!(remote_config::base_url(&cfg)); },
         Err(e) => out["config_error"] = json!(e),
     }
     match devices::list(root) {
@@ -122,10 +112,10 @@ pub fn status_api(root: &Path) -> Result<Http> {
 }
 
 /// One part of the settings as sent, or as `stored` when it was not.
-fn part<T: DeserializeOwned>(body: &Value, name: &str, stored: T, bad_port: &'static str) -> std::result::Result<T, config::Invalid> {
+fn part<T: DeserializeOwned>(body: &Value, name: &str, stored: T, bad_port: &'static str) -> std::result::Result<T, remote_config::Invalid> {
     let Some(v) = body.get(name) else { return Ok(stored) };
-    if v["port"].as_u64().is_some_and(|p| p > u16::MAX.into()) { return Err(config::Invalid { code: bad_port, value: s(&v["port"]) }); }
-    serde_json::from_value(v.clone()).ok().filter(|_| v.is_object()).ok_or_else(|| config::Invalid { code: "remote_config_object", value: String::new() })
+    if v["port"].as_u64().is_some_and(|p| p > u16::MAX.into()) { return Err(remote_config::Invalid { code: bad_port, value: s(&v["port"]) }); }
+    serde_json::from_value(v.clone()).ok().filter(|_| v.is_object()).ok_or_else(|| remote_config::Invalid { code: "remote_config_object", value: String::new() })
 }
 
 /// `POST /api/remote/config {enabled, port, allowed_hosts, lan?, tunnel?}`; the listeners follow within seconds, without a restart.
@@ -133,15 +123,15 @@ pub fn save_config_api(root: &Path, body: &Value) -> Result<Http> {
     let hosts = body["allowed_hosts"].as_array().and_then(|a| a.iter().map(|h| h.as_str().map(str::to_string)).collect::<Option<Vec<_>>>());
     let (Some(enabled), Some(allowed_hosts), true) = (body["enabled"].as_bool(), hosts, body["port"].is_number()) else { return Ok(error_tr(root, 400, "remote_config_object", &[])) };
     let Some(port) = body["port"].as_u64().and_then(|p| u16::try_from(p).ok()) else { return Ok(error_tr(root, 400, "remote_port_invalid", &[("value", &s(&body["port"]))])) };
-    let stored = config::read_raw(root).unwrap_or_default();
+    let stored = remote_config::read_raw(root).unwrap_or_default();
     let valid = part(body, "lan", stored.lan, "remote_lan_port_invalid").and_then(|lan| {
         let tunnel = part(body, "tunnel", stored.tunnel, "remote_tunnel_port_invalid")?;
-        config::validate(root, RemoteConfig { enabled, port, allowed_hosts, lan, tunnel })
+        remote_config::validate(root, RemoteConfig { enabled, port, allowed_hosts, lan, tunnel })
     });
     let cfg = match valid { Ok(c) => c, Err(e) => return Ok(error_tr(root, 400, e.code, &[("value", &e.value)])) };
     {
         let _lock = Lock::acquire(root, CONFIG_LOCK)?;
-        let path = config::path(root);
+        let path = remote_config::path(root);
         if let Ok(bytes) = util::read(&path) && !bytes.is_empty() { let _ = util::backup(root, "remote", &bytes); }
         util::write_typed(&path, &cfg)?;
         if !cfg.any_enabled() { on_disabled(root); }
@@ -187,12 +177,12 @@ pub fn create_pairing_api(root: &Path, body: &Value) -> Result<Http> {
         }
     };
     let _lock = Lock::acquire(root, CONFIG_LOCK)?;
-    let cfg = match config::load(root) {
+    let cfg = match remote_config::load(root) {
         Ok(c) if c.any_enabled() => c,
         Ok(_) => return Ok(error_tr(root, 400, "remote_disabled", &[])),
         Err(e) => return Ok(error_code(400, "remote_disabled", e)),
     };
-    let remote = cfg.enabled.then(|| config::base_url(&cfg));
+    let remote = cfg.enabled.then(|| remote_config::base_url(&cfg));
     let address = if cfg.lan.enabled { lan::address(&cfg.lan.host, &lan::candidates()).map(|ip| format!("https://{ip}:{}", cfg.lan.port)) } else { None };
     let tunnel = cfg.tunnel.enabled.then(|| format!("https://{}", cfg.tunnel.host));
     if remote.is_none() && tunnel.is_none() && address.is_none() { return Ok(error_tr(root, 400, "remote_lan_no_address", &[])); }
@@ -232,7 +222,7 @@ pub(crate) mod test_support {
     use super::*;
     pub fn enabled_root() -> tempfile::TempDir {
         let root = util::test_root();
-        util::write_json(&config::path(root.path()), &json!({"enabled": true, "port": 3723, "allowed_hosts": ["pc.example.ts.net"]})).unwrap();
+        util::write_json(&remote_config::path(root.path()), &json!({"enabled": true, "port": 3723, "allowed_hosts": ["pc.example.ts.net"]})).unwrap();
         root
     }
     pub fn paired(root: &Path, scopes: &[Scope]) -> (devices::Device, String) {
@@ -244,7 +234,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::Api;
+    use crate::api_context::Api;
     use test_support::{enabled_root, paired};
 
     #[test]
@@ -262,7 +252,7 @@ mod tests {
             let (st, v) = api.post("/api/remote/config", &body).unwrap();
             assert_eq!((st, v["code"].as_str()), (400, Some(code)), "{body}");
         }
-        assert!(!config::path(r).exists());
+        assert!(!remote_config::path(r).exists());
         assert_eq!(api.post("/api/remote/pairing", &json!({})).unwrap().1["code"], "remote_disabled");
         let on = json!({"enabled": true, "port": 3723, "allowed_hosts": ["PC.example.ts.net."]});
         let (st, v) = api.post("/api/remote/config", &on).unwrap();
@@ -273,18 +263,18 @@ mod tests {
         assert_eq!((head, secret.len(), &v["scopes"], &v["expires_in_seconds"]), ("zeno://pair?u=https%3A%2F%2Fpc.example.ts.net", 64, &json!(["read", "approve"]), &json!(600)));
         let status = api.get("/api/remote", &[]).unwrap().1;
         assert!(status["pairing"]["expires_in_seconds"].as_u64().unwrap() > 590 && !status.to_string().contains(secret));
-        events::emit(r, events::Event::new("reminder_due", "personal", "t"));
-        assert!(events::path(r).exists());
-        let old = events::read_after(r, "").unwrap().cursor;
+        attention::emit(r, attention::Event::new("reminder_due", "personal", "t"));
+        assert!(attention::path(r).exists());
+        let old = attention::read_after(r, "").unwrap().cursor;
         let mut off = on.clone();
         off["enabled"] = json!(false);
         assert_eq!(api.post("/api/remote/config", &off).unwrap().1["pairing"], Value::Null);
-        assert!(!events::path(r).exists() && devices::pair(r, secret, "x").is_err());
+        assert!(!attention::path(r).exists() && devices::pair(r, secret, "x").is_err());
         assert_eq!(api.post("/api/remote/config", &on).unwrap().0, 200);
-        assert!(events::read_after(r, &old).unwrap().reset && devices::pair(r, secret, "x").is_err());
+        assert!(attention::read_after(r, &old).unwrap().reset && devices::pair(r, secret, "x").is_err());
         assert_eq!(std::fs::read_dir(r.join("state/backups")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("remote-")).count(), 2);
         // A file broken by hand is reported and off.
-        std::fs::write(config::path(r), "{").unwrap();
+        std::fs::write(remote_config::path(r), "{").unwrap();
         let v = api.get("/api/remote", &[]).unwrap().1;
         assert!(v["config"]["enabled"] == false && v["config_error"].is_string() && v.get("base_url").is_none());
         for p in ["/api/remote/me", "/api/remote/events", "/api/remote/pair"] { assert_eq!((api.get(p, &[]).unwrap().0, api.post(p, &json!({})).unwrap().0), (404, 404), "{p}"); }
@@ -386,11 +376,11 @@ mod tests {
         let quiet = broker.register_run("s1", None, &[], &[]).announce_in(r, "personal");
         let ask = |nonce: &str, id: &str| broker.request(&json!({"nonce": nonce, "session": "s1", "tool_name": "Bash", "input": {"command": "echo MARKER"}, "tool_use_id": id}));
         assert_eq!(ask(&quiet.nonce, "q")["behavior"], "deny");
-        assert!(!events::path(r).exists(), "a run nobody can answer is not announced");
-        let start = events::read_after(r, "").unwrap().cursor;
+        assert!(!attention::path(r).exists(), "a run nobody can answer is not announced");
+        let start = attention::read_after(r, "").unwrap().cursor;
         std::thread::scope(|sc| {
             let h = sc.spawn(|| ask(&guard.nonce, "a"));
-            let id = (0..100).find_map(|_| { std::thread::sleep(Duration::from_millis(10)); events::read_after(r, &start).unwrap().events.first().map(|e| e.ref_id.clone()) }).unwrap();
+            let id = (0..100).find_map(|_| { std::thread::sleep(Duration::from_millis(10)); attention::read_after(r, &start).unwrap().events.first().map(|e| e.ref_id.clone()) }).unwrap();
             let waiting = broker.list_pending(r);
             assert_eq!((waiting.as_array().unwrap().len(), &waiting[0]["request_id"], &waiting[0]["session_id"], &waiting[0]["domain"], &waiting[0]["full_input"]), (1, &json!(id), &json!("s1"), &json!("personal"), &json!("echo MARKER")));
             assert!(waiting[0]["expires_in_seconds"].as_u64().unwrap() <= 1 && !waiting.to_string().contains(&guard.nonce), "the time left, not the full time; the run's nonce stays inside");
@@ -401,10 +391,10 @@ mod tests {
         });
         assert_eq!(ask(&guard.nonce, "b")["behavior"], "allow", "a session rule asks nobody");
         broker.request(&json!({"nonce": guard.nonce, "session": "s1", "tool_name": "Read", "input": {}, "tool_use_id": "c"}));
-        let rows = events::read_after(r, &start).unwrap().events;
+        let rows = attention::read_after(r, &start).unwrap().events;
         let brief: Vec<_> = rows.iter().map(|e| (e.kind.as_str(), e.resolves.as_deref(), e.domain.as_str(), e.session_id.as_deref())).collect();
         let (asked, done) = (("chat_permission", None, "personal", Some("s1")), ("resolved", Some("chat_permission"), "personal", Some("s1")));
         assert_eq!(brief, [asked, done, asked, done], "decided, then timed out");
-        assert!(rows[0].ref_id == rows[1].ref_id && rows[2].ref_id == rows[3].ref_id && !util::read_text(&events::path(r)).unwrap().contains("MARKER"));
+        assert!(rows[0].ref_id == rows[1].ref_id && rows[2].ref_id == rows[3].ref_id && !util::read_text(&attention::path(r)).unwrap().contains("MARKER"));
     }
 }

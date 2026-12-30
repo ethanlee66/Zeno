@@ -5,10 +5,9 @@
 use crate::{
     config::Domains,
     files::Files,
-    i18n::Locale,
-    platform,
+    locale::Locale,
     store::Store,
-    util::{self, Result},
+    util::Result,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -17,25 +16,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
-    time::{Duration as StdDuration, Instant, SystemTime},
+    time::{Duration as StdDuration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FileStamp {
-    pub len: u64,
-    pub modified: Option<SystemTime>,
-    pub fp: platform::FileFingerprint,
-}
-
-impl FileStamp {
-    pub fn of_meta(meta: &fs::Metadata) -> Self {
-        Self { len: meta.len(), modified: meta.modified().ok(), fp: platform::file_fingerprint(meta) }
-    }
-}
-
-pub fn file_stamp(path: &Path) -> Option<FileStamp> {
-    fs::metadata(path).ok().map(|m| FileStamp::of_meta(&m))
-}
+pub use crate::files::{FileStamp, file_stamp};
 
 const MAX_DOMAINS_ENTRIES: usize = 32;
 const MAX_STORES: usize = 8;
@@ -45,7 +29,7 @@ type DomainsMap = HashMap<(PathBuf, Locale), (Option<FileStamp>, Arc<Domains>)>;
 static DOMAINS_CACHE: LazyLock<Mutex<DomainsMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub fn domains(root: &Path) -> Result<Arc<Domains>> {
-    let locale = crate::runtime::locale(root);
+    let locale = crate::locale::locale(root);
     let path = root.join("config/domains.json");
     let before = file_stamp(&path);
     let key = (root.to_path_buf(), locale);
@@ -144,28 +128,6 @@ pub fn shared_store(root: &Path) -> Arc<Mutex<Store>> {
     let store = Arc::new(Mutex::new(Store::new(root)));
     map.insert(root.to_path_buf(), Arc::clone(&store));
     store
-}
-
-type RuntimeCfgMap = HashMap<PathBuf, (Option<FileStamp>, Value)>;
-static RUNTIME_CFG_CACHE: LazyLock<Mutex<RuntimeCfgMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub fn runtime_config(root: &Path) -> Value {
-    let path = root.join("config/runtime.json");
-    let before = file_stamp(&path);
-    if let Ok(map) = RUNTIME_CFG_CACHE.lock()
-        && let Some((st, val)) = map.get(root)
-        && *st == before
-    {
-        return val.clone();
-    }
-    let val = util::read_json(&path);
-    if file_stamp(&path) == before
-        && let Ok(mut map) = RUNTIME_CFG_CACHE.lock()
-    {
-        if map.len() > 32 { map.clear(); }
-        map.insert(root.to_path_buf(), (before, val.clone()));
-    }
-    val
 }
 
 type NoProxyStamps = (Option<FileStamp>, Option<FileStamp>);

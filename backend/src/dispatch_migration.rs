@@ -14,9 +14,8 @@
 //! same locks as normal writers, looks at the file again and leaves alone what no longer needs it: a run that was cut
 //! off is completed by the next one, and a later run finds nothing.
 use crate::{
-    dispatch,
-    proposals::{self, ActionProposal},
-    todos::{self, Todos},
+    card_store, dispatch,
+    records::card::{ActionProposal, CREATED_BY_DISPATCH, KIND_TASK_SESSION}, todos::{self, Todos},
     util::{self, Lock, Result, rx, s},
 };
 use serde_json::{Value, json};
@@ -40,7 +39,7 @@ pub struct Plan {
 
 /// A card nobody started. One Zeno is starting itself belongs to its dispatch record (`dispatch::queue::recover`).
 fn waiting(p: &ActionProposal) -> bool {
-    p.kind == proposals::KIND_TASK_SESSION && p.status == "pending_approval" && p.created_by != proposals::CREATED_BY_DISPATCH
+    p.kind == KIND_TASK_SESSION && p.status == "pending_approval" && p.created_by != CREATED_BY_DISPATCH
 }
 fn unfinished(group: &Value) -> bool { matches!(s(&group["status"]).as_str(), "pending" | "running" | "partial" | "summarizing") }
 
@@ -84,7 +83,7 @@ pub fn plan(root: &Path) -> Result<Plan> {
     let store = Todos::new(root);
     let mut started: Vec<(ActionProposal, (String, String))> = vec![];
     for d in store.registry()?.domains {
-        for p in proposals::read_domain_proposals(root, &d.id) {
+        for p in card_store::read_domain_proposals(root, &d.id) {
             if waiting(&p) { plan.expire.push((d.id.clone(), p.id.clone())); }
             else if let Some(batch) = dispatch::unreported(root, &p) { started.push((p, batch)); }
         }
@@ -136,7 +135,7 @@ impl Plan {
 
     fn apply(&self, root: &Path) -> Result<()> {
         for (d, id) in &self.follow {
-            if let Some(p) = proposals::read_proposal(root, d, id)? { dispatch::adopt(root, &p); }
+            if let Some(p) = card_store::read_proposal(root, d, id)? { dispatch::adopt(root, &p); }
         }
         if self.events {
             let _lock = Lock::acquire(root, "events-config.lock")?;
@@ -144,13 +143,13 @@ impl Plan {
         }
         for (d, id) in &self.expire {
             let mut hit = false;
-            proposals::update_proposal(root, d, id, |p| {
+            card_store::update_proposal(root, d, id, |p| {
                 hit = waiting(p);
                 if hit { p.status = "expired".into(); }
                 hit
             });
             // A phone still shows the notice that asked for the approval.
-            if hit { crate::remote::events::emit(root, crate::remote::events::Event::resolved("session_proposal", d, id)); }
+            if hit { crate::attention::emit(root, crate::attention::Event::resolved("session_proposal", d, id)); }
         }
         for f in &self.groups {
             let path = root.join(f);

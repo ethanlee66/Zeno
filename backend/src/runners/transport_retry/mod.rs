@@ -7,13 +7,13 @@
 use super::{
     SessionState,
     events::SessionEventRecorder,
-    managed_cli::{ManagedSessionMeta, TurnOutput},
+    managed_cli::TurnOutput,
     trim_opt,
 };
 use crate::{
     events::{self, redact},
     i18n::Locale,
-    runtime,
+    records::runner::ManagedSessionMeta, runtime,
     session_store::runner as store,
     usage::TokenUsage,
     util::{Result, iso_now},

@@ -1,6 +1,6 @@
 //! Task cards and task groups of replies written before Zeno dispatched work itself: read only, for display.
 use super::ChatRecord;
-use crate::{proposals::{self, ActionProposal}, todos::Todos, util};
+use crate::{card_store, records::card::ActionProposal, todos::Todos, util};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -27,7 +27,7 @@ fn group(root: &Path, gid: &str) -> Option<Value> {
         .find(|p| p.is_file()).map(|p| util::read_json(&p))?;
     let card = |id: &Value| {
         let id = id.as_str()?;
-        proposals::read_proposal(root, g["card_domains"][id].as_str().or(g["domain"].as_str())?, id).ok().flatten()
+        card_store::read_proposal(root, g["card_domains"][id].as_str().or(g["domain"].as_str())?, id).ok().flatten()
     };
     Some(json!({
         "group": {"id": gid, "goal": g["goal"]}, "review": card(&g["review_id"]),
@@ -45,7 +45,7 @@ pub(super) fn hydrate(root: &Path, domain: &str, msgs: &mut [Value], recs: &[Cha
     for (msg, rec) in msgs.iter_mut().zip(recs) {
         if rec.role == "assistant" { msg["content"] = json!(strip(&rec.content)); }
         let cards: Vec<ActionProposal> = rec.proposal_ids.iter()
-            .filter_map(|pid| doms.iter().find_map(|d| proposals::read_proposal(root, d, pid).ok().flatten())).collect();
+            .filter_map(|pid| doms.iter().find_map(|d| card_store::read_proposal(root, d, pid).ok().flatten())).collect();
         if !cards.is_empty() { msg["proposals"] = json!(cards); }
         let groups: Vec<Value> = rec.group_ids.iter().filter_map(|gid| group(root, gid)).collect();
         if !groups.is_empty() { msg["task_groups"] = json!(groups); }

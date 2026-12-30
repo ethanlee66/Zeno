@@ -1,12 +1,14 @@
-//! The record files of a workspace: paths, locks, reading and writing, and the lists built from them.
-use super::{ActionProposal, KIND_TASK_SESSION, SESSION_LIVE_WINDOW_DAYS, SessionProposalPayload, cache};
-use crate::{http::Http, runners, task_session, todos::Todos, util::{self, Lock, Result, iso_now, s}};
+//! Request targets, content hash, live state, and the lists built from the record files (`crate::card_store`).
+use super::{ActionProposal, KIND_TASK_SESSION, SESSION_LIVE_WINDOW_DAYS, SessionProposalPayload};
+use crate::{
+    card_store::{by_time, domain_dir, read_domain_proposals, with_locked_proposal}, http::Http,
+    records::{card::valid_proposal_id, runner, task}, runners, todos::Todos, util::{self, Result, iso_now, s},
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap}, fs, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::{Duration, Instant},
 };
 
-const MAX_PROPOSALS_PER_DOMAIN: usize = 80;
 const SESSION_LIVE_TTL: Duration = Duration::from_secs(20);
 
 type LiveCache = HashMap<(PathBuf, String, String), (Instant, bool)>;
@@ -19,13 +21,6 @@ static TODO_SUMMARY_CACHE: LazyLock<Mutex<SummaryCache>> = LazyLock::new(Default
 pub(super) fn non_empty_str(raw: Option<&str>) -> Option<&str> { raw.map(str::trim).filter(|v| !v.is_empty()) }
 pub(super) fn non_empty_value(v: &Value) -> Option<String> { non_empty_str(Some(&s(v))).map(str::to_string) }
 pub(super) fn runner_opt(runner_id: &str) -> Option<&str> { non_empty_str(Some(runner_id)) }
-pub(super) fn domain_dir(root: &Path, domain: &str) -> PathBuf { root.join("state/proposals").join(domain) }
-pub(super) fn proposal_path(root: &Path, domain: &str, id: &str) -> PathBuf { domain_dir(root, domain).join(format!("{id}.json")) }
-pub(crate) fn proposal_lock(root: &Path, domain: &str, id: &str) -> Result<Lock> { Lock::acquire(root, &format!("proposal-{domain}-{id}.lock")) }
-pub(crate) fn read_domain_proposals(root: &Path, domain: &str) -> Vec<ActionProposal> { cache::load_domain_proposals_cached(&domain_dir(root, domain)) }
-/// The order of sessions by their last change. A session often ends in the same second as the one that takes over begins:
-/// then the newer one is the later.
-pub(crate) fn by_time(a: &ActionProposal, b: &ActionProposal) -> std::cmp::Ordering { (&a.updated_at, &a.created_at).cmp(&(&b.updated_at, &b.created_at)) }
 /// `a` (else `b`, when `a` does not parse) is at or after `cutoff`: the periodic harvest's live window.
 pub(crate) fn is_recent(a: &str, b: &str, cutoff: chrono::DateTime<chrono::Utc>) -> bool {
     [a, b].into_iter().find_map(|r| chrono::DateTime::parse_from_rfc3339(r).ok()).is_some_and(|at| at >= cutoff)
@@ -43,7 +38,6 @@ pub(super) fn resolve_proposal_target(root: &Path, domain: &str, id: &str) -> Re
     Ok(resolve_single_domain(root, domain, "domain 必须为单一明确域")?.map(|dom| (dom, id.to_string())))
 }
 
-pub fn valid_proposal_id(id: &str) -> bool { let t = id.trim(); t.len() >= 4 && t.len() <= 64 && util::valid_store_id(t) }
 pub fn compute_content_hash(domain: &str, payload: &SessionProposalPayload) -> String {
     let mut material = json!({
         "domain": domain, "repo_path": payload.repo_path, "title": payload.title, "prompt": payload.prompt,
@@ -57,57 +51,13 @@ pub fn compute_content_hash(domain: &str, payload: &SessionProposalPayload) -> S
         if !payload.acceptance.is_empty() { material["acceptance"] = json!(payload.acceptance); }
         if !payload.inputs.is_empty() {
             material["inputs"] = json!(payload.inputs.iter().map(|i| match i.kind.as_str() {
-                task_session::INPUT_SOURCE => json!([&i.kind, &i.source_id, &i.attachment_id, &i.path]),
+                task::INPUT_SOURCE => json!([&i.kind, &i.source_id, &i.attachment_id, &i.path]),
                 _ => json!([&i.kind, &i.session, &i.id, &i.path]),
             }).collect::<Vec<_>>());
         }
     }
     let material = material.to_string();
     util::sha256(material, 24)
-}
-fn filter_opts<'a>(it: impl Iterator<Item = (&'a str, String)>) -> BTreeMap<String, String> {
-    it.filter_map(|(k, v)| {
-        let (kt, vt) = (k.trim(), v.trim());
-        (runners::valid_option_token(kt) && runners::valid_option_token(vt)).then(|| (kt.into(), vt.into()))
-    }).collect()
-}
-pub(super) fn sanitize_model_options(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> { filter_opts(raw.iter().map(|(k, v)| (k.as_str(), v.clone()))) }
-pub(crate) fn parse_model_options_value(v: &Value) -> BTreeMap<String, String> { filter_opts(v.as_object().into_iter().flatten().map(|(k, val)| (k.as_str(), s(val)))) }
-
-pub fn read_proposal(root: &Path, domain: &str, id: &str) -> Result<Option<ActionProposal>> {
-    if !valid_proposal_id(id) { return Ok(None); }
-    Ok(util::read_typed::<ActionProposal>(&proposal_path(root, domain, id))?.map(|mut p| { p.payload.normalize(); p }))
-}
-pub(crate) fn save_proposal(root: &Path, doc: &ActionProposal) -> Result<()> {
-    util::write_typed(&proposal_path(root, &doc.domain, &doc.id), doc)?;
-    prune_domain_proposals(root, &doc.domain);
-    Ok(())
-}
-/// Locked read-modify-write of one proposal (`f` returns whether to save).
-pub(crate) fn update_proposal(root: &Path, domain: &str, id: &str, f: impl FnOnce(&mut ActionProposal) -> bool) -> Option<ActionProposal> {
-    with_locked_proposal(root, domain, id, false, f)
-}
-pub(super) fn with_locked_proposal(root: &Path, domain: &str, id: &str, non_blocking: bool, f: impl FnOnce(&mut ActionProposal) -> bool) -> Option<ActionProposal> {
-    let name = format!("proposal-{domain}-{id}.lock");
-    let _lock = if non_blocking { Lock::try_acquire(root, &name)? } else { Lock::acquire(root, &name).ok()? };
-    let mut fresh = read_proposal(root, domain, id).ok()??;
-    if f(&mut fresh) { let _ = save_proposal(root, &fresh); }
-    Some(fresh)
-}
-fn prune_domain_proposals(root: &Path, domain: &str) {
-    let paths: Vec<PathBuf> = fs::read_dir(domain_dir(root, domain)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json") && p.is_file()).collect();
-    if paths.len() <= MAX_PROPOSALS_PER_DOMAIN { return; }
-    // Sessions listed under a chat topic stay readable for as long as the topic lists them, and take no place here.
-    let Ok(listed) = crate::dispatch::listed_targets(root, domain) else { return };
-    let mut entries: Vec<(bool, String, PathBuf)> = paths.into_iter().map(|p| (util::read_json(&p), p))
-        .filter(|(d, _)| !listed.contains(&s(&d["id"])) && !listed.contains(&s(&d["todo_id"])))
-        .map(|(d, p)| (d["status"] == "pending_approval" || d["status"] == "executing", s(&d["updated_at"]), p)).collect();
-    if entries.len() <= MAX_PROPOSALS_PER_DOMAIN { return; }
-    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    for (_, _, path) in entries.iter().take(entries.len() - MAX_PROPOSALS_PER_DOMAIN) {
-        let _ = fs::remove_file(path);
-        let _ = fs::remove_file(path.with_extension("design.md"));
-    }
 }
 
 pub fn list(root: &Path, domain: Option<&str>, todo_id: Option<&str>, session_id: Option<&str>) -> Result<Value> {
@@ -164,7 +114,7 @@ pub fn annotate_session_live(root: &Path, listing: &mut Value) {
         let receipt = &p["receipt"];
         let sid = s(&receipt["session_id"]).trim().to_string();
         let rid = s(&receipt["runner_id"]).trim().to_string();
-        if p["status"] != "executed" || !runners::valid_session_id(&sid) || !is_recent(&s(&receipt["executed_at"]), &s(&p["updated_at"]), cutoff) {
+        if p["status"] != "executed" || !runner::valid_session_id(&sid) || !is_recent(&s(&receipt["executed_at"]), &s(&p["updated_at"]), cutoff) {
             continue;
         }
         if receipt["harvested_at"].as_str().is_some_and(|v| !v.trim().is_empty()) { harvested_indices.push(i); }

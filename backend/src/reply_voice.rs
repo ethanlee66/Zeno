@@ -1,11 +1,10 @@
 //! The owner's own words for reply drafts (docs/design/reply-voice.md): a few recent turns the owner really sent, read
 //! live from `state/search.db`. Always one domain and one channel; nothing is stored.
 use crate::{
-    chat_rows, memory::facts::DupKey, outbox,
+    chat_rows, memory::facts::DupKey, outbox::{self, Level, VoiceInfo},
     search::{self, ChatRef, OwnMessage},
     util::{self, Result},
 };
-use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::Path};
 
 const MAX_TURNS: usize = 20;
@@ -21,18 +20,6 @@ const MIN_TURN_CHARS: usize = 6;
 const MIN_FACT_MESSAGES: usize = 5;
 const SCAN_CHAT: usize = 400;
 const SCAN_DOMAIN: usize = 2000;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Level { Person, Mixed, Workspace, #[default] None }
-
-/// What a draft's tone was learnt from, stored with the draft for the console.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VoiceInfo {
-    pub level: Level,
-    #[serde(default)] pub chat: String,
-    #[serde(default)] pub turns: usize,
-}
 
 /// Habits measured over the sampled messages (percentages 0–100).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(unix)]
-use crate::task_session;
+use crate::{card_store::read_proposal, records::card::ActionProposal, task_session};
 use std::process::Command;
 
 fn git_cmd(dir: &Path, args: &[&str]) -> std::process::Output {
@@ -78,7 +78,7 @@ impl Fx {
         let opts = worktrees::Options { worktree_roots: vec![self.base.path().join("managed-wt")], refresh: false, spawn_sizes: false, live: live_stub };
         worktrees::inventory(self.r(), domain, &opts).unwrap()
     }
-    fn proposal(&self, domain: &str, id: &str) -> proposals::ActionProposal { proposals::read_proposal(self.r(), domain, id).unwrap().unwrap() }
+    fn proposal(&self, domain: &str, id: &str) -> ActionProposal { read_proposal(self.r(), domain, id).unwrap().unwrap() }
     /// Session-directory card whose directory exists under the test workspace root.
     #[cfg(unix)]
     fn session(&self, domain: &str, id: &str, harvested_days_ago: i64, thread: &str) -> PathBuf {
@@ -100,7 +100,7 @@ impl Fx {
         })).unwrap();
     }
 }
-fn find<'a>(inv: &'a worktrees::Inventory, dir: &str) -> &'a Worktree { inv.worktrees.iter().find(|w| w.path.ends_with(dir)).unwrap() }
+fn find<'a>(inv: &'a worktrees::Inventory, dir: &str) -> &'a worktrees::Worktree { inv.worktrees.iter().find(|w| w.path.ends_with(dir)).unwrap() }
 fn reasons(out: &Value) -> Vec<String> {
     out["results"].as_array().unwrap().iter().map(|r| r["skipped_reason"].as_str().unwrap_or("ok").to_string()).collect()
 }

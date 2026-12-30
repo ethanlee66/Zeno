@@ -1,8 +1,8 @@
 //! Turns answered by a local CLI or a task runner.
 use super::{
     ChatToolRecord, EnginePref, HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, RETRIEVAL_MAX_CHARS,
-    engine_pref::chat_cli_config, external::run_external_chat, history::{history_window_indexed, main_context_block},
-    records::{NativeHandle, RULES_REV}, retrieval::retrieval_block_capped, rewind, runs::{DeliveredSteer, SteerMode, steer_engine_text},
+    cli_exec::execute_chat_streaming, engine_pref::chat_cli_config, external::run_external_chat, history::{history_window_indexed, main_context_block},
+    retrieval::retrieval_block_capped, rewind, runs::DeliveredSteer,
     system_context::{cli_permission_rules, external_permission_rules}, tools::{audit_snapshot_diff, record_chat_usage, todo_snapshot},
     turn::{
         TraceState, TurnCtx, TurnError, TurnState, deliver_steer, engine_owner_text,
@@ -11,8 +11,10 @@ use super::{
     valid_session_id,
 };
 use crate::{
-    brain::{self, providers}, chat_attachments::{self, StoredAttachment}, chat_permissions, dispatch::turns,
-    events::redact, i18n::Locale, prompts, util,
+    brain::{self, providers}, chat_attachments::{self, StoredAttachment}, chat_permissions, chat_runs::{self, SteerMode},
+    chat_turns,
+    events::redact, i18n::Locale, prompts::{self, steer_engine_text},
+    records::chat::{ChatPermissionMode, NativeHandle, RULES_REV}, util,
 };
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, sync::Arc};
@@ -100,7 +102,7 @@ fn run_task_runner_chat(
     full_prompt: &str,
     resumed_prompt: Option<&str>,
     staged_dir: Option<&Path>,
-    spawn: Option<&turns::TurnGuard>,
+    spawn: Option<&chat_turns::TurnGuard>,
     st: &mut TurnState,
     emit: &mut dyn FnMut(&str, Value),
 ) -> std::result::Result<(), TurnError> {
@@ -110,7 +112,7 @@ fn run_task_runner_chat(
 
     let native_ctx = local_pref.native_context(run_cfg.chat_permission_mode);
 
-    let spawn_pair = spawn.and_then(|g| turns::url().map(|url| (g.nonce.clone(), url)));
+    let spawn_pair = spawn.and_then(|g| chat_turns::url().map(|url| (g.nonce.clone(), url)));
     let spawn_ref = spawn_pair.as_ref().map(|(n, u)| (n.as_str(), u.as_str()));
     let mut gate = CliDeltaGate::default();
     let run_once = |rid: Option<&str>, prompt_str: &str, gate: &mut CliDeltaGate, tools: &mut Vec<ChatToolRecord>, trace: &mut TraceState, saw_retry: &mut bool, emit: &mut dyn FnMut(&str, Value)| {
@@ -231,7 +233,7 @@ fn run_task_runner_chat(
                 });
             }
             st.final_text = if let Some(txt) = res.assistant_text.as_deref().filter(|t| !t.trim().is_empty() && !gate.emitted) {
-                providers::redact_secrets(txt).trim().into()
+                util::redact_secrets(txt).trim().into()
             } else {
                 gate.streamed
             };
@@ -245,7 +247,7 @@ fn run_task_runner_chat(
                 });
             }
             let raw_text = res.assistant_text.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(&gate.streamed);
-            st.final_text = providers::redact_secrets(raw_text).trim().into();
+            st.final_text = util::redact_secrets(raw_text).trim().into();
             if !st.final_text.is_empty() && !gate.emitted { emit("delta", json!({"text": st.final_text})); }
             st.handled = true;
         }
@@ -260,16 +262,16 @@ fn run_task_runner_chat(
     Ok(())
 }
 
-pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissions::ChatEventSink>>, spawn: Option<&turns::TurnGuard>, st: &mut TurnState, emit: &mut dyn FnMut(&str, Value)) -> std::result::Result<(), TurnError> {
+pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissions::ChatEventSink>>, spawn: Option<&chat_turns::TurnGuard>, st: &mut TurnState, emit: &mut dyn FnMut(&str, Value)) -> std::result::Result<(), TurnError> {
     let stop = || ctx.run_cancel.is_cancelled();
     let local_pref = &ctx.pref;
     let mut run_cfg = chat_cli_config(&ctx.cfg, local_pref);
     if ctx.is_external_channel {
-        run_cfg.chat_permission_mode = brain::ChatPermissionMode::Review;
+        run_cfg.chat_permission_mode = ChatPermissionMode::Review;
         run_cfg.timeout_seconds = providers::EXTERNAL_CHAT_TIMEOUT_SECONDS;
     }
     let external = crate::runners::is_external(&local_pref.provider);
-    let can_dispatch = spawn.is_some() && turns::url().is_some();
+    let can_dispatch = spawn.is_some() && chat_turns::url().is_some();
     let permission_rules = &if external { external_permission_rules(ctx.loc, run_cfg.chat_permission_mode).to_string() } else {
         format!("{}\n{}",
             cli_permission_rules(ctx.loc, &run_cfg, sink.as_ref().and_then(|s| s.permission_url()).is_some()),
@@ -320,7 +322,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         files: staged_files.iter().filter(|f| !f.meta.is_file()).map(|f| providers::ChatImageFile { path: f.path.clone(), mime: f.meta.mime.clone() }).collect(),
     };
     // Steers sent before the CLI started go into its prompt; later ones reach claude on its live stdin.
-    let pipe = (run_cfg.provider == "claude").then(|| Arc::new(providers::ClaudeSteerPipe::default()));
+    let pipe = (run_cfg.provider == "claude").then(|| Arc::new(chat_runs::ClaudeSteerPipe::default()));
     let early = take_waiting_steers(ctx, st, emit);
     ctx.steer().mode = pipe.clone().map_or(SteerMode::Unsupported, SteerMode::Claude);
     let mut owner_text = engine_owner_text(ctx, &attachment_lines);
@@ -365,14 +367,14 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         (run_cfg.provider == "agy").then(|| todo_snapshot(root)),
         providers::chat_turn_access_with_extra(root, &ctx.session_id, &images, &extra_read_dirs).map_err(TurnError::msg)?,
     );
-    let run_guard = (run_cfg.chat_permission_mode == brain::ChatPermissionMode::Review && run_cfg.provider == "claude").then(|| {
+    let run_guard = (run_cfg.chat_permission_mode == ChatPermissionMode::Review && run_cfg.provider == "claude").then(|| {
         chat_permissions::broker().register_run_with_cancel(&ctx.session_id, sink.clone(), &access.read_dirs, &access.secrets, Some(ctx.run_cancel.flags.cancel.clone())).announce_in(root, &ctx.domain)
     });
     let bind_session_id = (!ctx.is_external_channel && valid_session_id(&ctx.session_id))
         .then(|| format!("chat-{}", ctx.session_id));
     let mut channels = providers::ChatChannels {
         permission: run_guard.as_ref().and_then(|g| sink.as_ref().and_then(|s| s.permission_url()).map(|url| providers::ChatPermissionChannel { nonce: g.nonce.clone(), url })),
-        dispatch: spawn.and_then(|g| turns::url().map(|url| providers::ChatDispatchChannel { nonce: g.nonce.clone(), url })),
+        dispatch: spawn.and_then(|g| chat_turns::url().map(|url| providers::ChatDispatchChannel { nonce: g.nonce.clone(), url })),
         extra_read_dirs,
         bind_session_id,
         session_resume: (!ctx.is_external_channel).then(|| resume_id.clone()),
@@ -419,7 +421,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         if !delta.is_empty() { emit("delta", json!({"text": delta})); }
     };
     let mut run = (!stop()).then(|| {
-        providers::execute_chat_streaming(root, &run_cfg, prompt, &images, &ctx.session_id, &channels, Some(&stop), pipe.clone(), &mut |ev| {
+        execute_chat_streaming(root, &run_cfg, prompt, &images, &ctx.session_id, &channels, Some(&stop), pipe.clone(), &mut |ev| {
             stream_cb(&mut gate, &mut st.tools_used, &mut st.trace, &mut st.steers, emit, ev);
         })
     });
@@ -429,9 +431,9 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     {
         st.trace.reset();
         channels.session_resume = Some(None);
-        let retry_pipe = (run_cfg.provider == "claude").then(|| Arc::new(providers::ClaudeSteerPipe::default()));
+        let retry_pipe = (run_cfg.provider == "claude").then(|| Arc::new(chat_runs::ClaudeSteerPipe::default()));
         ctx.steer().mode = retry_pipe.clone().map_or(SteerMode::Unsupported, SteerMode::Claude);
-        run = Some(providers::execute_chat_streaming(root, &run_cfg, &full_prompt, &images, &ctx.session_id, &channels, Some(&stop), retry_pipe, &mut |ev| {
+        run = Some(execute_chat_streaming(root, &run_cfg, &full_prompt, &images, &ctx.session_id, &channels, Some(&stop), retry_pipe, &mut |ev| {
             stream_cb(&mut gate, &mut st.tools_used, &mut st.trace, &mut st.steers, emit, ev);
         }));
     }
@@ -456,10 +458,10 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         None => st.cancelled = true,
         Some(Ok(res)) if res.cancelled => {
             st.cancelled = true;
-            st.final_text = if res.ok && st.steers.is_empty() { providers::redact_secrets(&res.full_text).trim().into() } else { gate.streamed.clone() };
+            st.final_text = if res.ok && st.steers.is_empty() { util::redact_secrets(&res.full_text).trim().into() } else { gate.streamed.clone() };
         }
         Some(Ok(res)) if res.ok => {
-            let text = providers::redact_secrets(if !res.full_text.trim().is_empty() { &res.full_text } else { &res.summary });
+            let text = util::redact_secrets(if !res.full_text.trim().is_empty() { &res.full_text } else { &res.summary });
             st.cancelled |= stop();
             // With steers the reply is what the owner watched stream (steer offsets point into it); the `result` text
             // would drop the narration before tool calls and misplace the markers.

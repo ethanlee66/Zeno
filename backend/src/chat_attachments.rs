@@ -10,7 +10,7 @@
 mod extract;
 pub mod reply_images;
 
-use crate::util::{self, Result, s};
+use crate::{records::chat::{AttachmentKind, ChatAttachment}, util::{self, Result, s, sniff_mime}};
 use base64::Engine as _;
 use extract::{OLE_MAGIC, Ooxml, PdfText, ZIP_MAGIC};
 use serde::{Deserialize, Serialize};
@@ -39,22 +39,6 @@ pub const NOTE_NO_TEXT_PDF: &str = "未能提取文字（可能是扫描件）";
 pub const NOTE_TRUNCATED: &str = "内容较长，已截断";
 const LEGACY_OFFICE: &str = "不支持旧版 Office 格式（.doc / .xls / .ppt），请另存为 .docx/.xlsx/.pptx 后再上传";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AttachmentKind { #[default] Image, File }
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ChatAttachment {
-    pub id: String,
-    pub name: String,
-    pub mime: String,
-    pub size: u64,
-    /// Missing on records written before documents existed: those are images.
-    #[serde(default)]
-    pub kind: AttachmentKind,
-}
-impl ChatAttachment { pub fn is_file(&self) -> bool { self.kind == AttachmentKind::File } }
-
 #[derive(Clone, Debug)]
 pub struct IncomingImage { pub name: String, pub mime: &'static str, pub bytes: Vec<u8> }
 
@@ -79,14 +63,6 @@ struct Sidecar {
 /// Result of `POST /api/chat/attachments/<session_id>`.
 #[derive(Clone, Debug)]
 pub struct Uploaded { pub meta: ChatAttachment, pub text_chars: Option<usize>, pub note: Option<String> }
-
-pub fn sniff_mime(b: &[u8]) -> Option<&'static str> {
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") { Some("image/png") }
-    else if b.starts_with(&[0xFF, 0xD8, 0xFF]) { Some("image/jpeg") }
-    else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") { Some("image/gif") }
-    else if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" { Some("image/webp") }
-    else { None }
-}
 
 fn ext_of(mime: &str) -> &'static str { EXTS.iter().find(|(m, _)| *m == mime).map_or("bin", |(_, e)| e) }
 fn mime_of_ext(ext: &str) -> Option<&'static str> { EXTS.iter().find(|(_, e)| *e == ext).map(|(m, _)| *m) }
@@ -198,7 +174,7 @@ fn write_blob(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Content-addressed write into the session's own dir; re-sending the same image reuses the file.
 pub fn store(root: &Path, session_id: &str, images: Vec<IncomingImage>) -> Result<Vec<StoredAttachment>> {
     if images.is_empty() { return Ok(vec![]); }
-    if !crate::chat::valid_session_id(session_id) { return Err("session_id 格式无效".into()); }
+    if !crate::records::chat::valid_session_id(session_id) { return Err("session_id 格式无效".into()); }
     let dir = session_dir(root, session_id);
     images.into_iter().map(|img| {
         let id = format!("{}.{}", util::sha256(&img.bytes, 16), ext_of(img.mime));
@@ -229,7 +205,7 @@ fn store_image(dir: &Path, raw_name: &str, mime: &str, bytes: &[u8]) -> Result<C
 /// Validates, extracts and stores one uploaded file (raw bytes; the client's content type is never consulted).
 /// Errors are user-facing Chinese messages (HTTP 400 `invalid_attachment`). Runs PDFKit for PDFs: call off the executor.
 pub fn upload(root: &Path, session_id: &str, raw_name: &str, bytes: &[u8]) -> std::result::Result<Uploaded, String> {
-    if !crate::chat::valid_session_id(session_id) || session_id.trim() != session_id { return Err("会话 ID 无效".into()); }
+    if !crate::records::chat::valid_session_id(session_id) || session_id.trim() != session_id { return Err("会话 ID 无效".into()); }
     if bytes.is_empty() { return Err("文件为空".into()); }
     let dir = session_dir(root, session_id);
     if let Some(mime) = sniff_mime(bytes) {
@@ -291,7 +267,7 @@ pub fn upload(root: &Path, session_id: &str, raw_name: &str, bytes: &[u8]) -> st
 
 /// A stored attachment by id, if its file (and, for documents, its meta sidecar) is present.
 pub fn lookup(root: &Path, session_id: &str, id: &str) -> Option<StoredAttachment> {
-    if !crate::chat::valid_session_id(session_id) || !valid_id(id) { return None; }
+    if !crate::records::chat::valid_session_id(session_id) || !valid_id(id) { return None; }
     let dir = session_dir(root, session_id);
     let path = dir.join(id);
     let md = fs::symlink_metadata(&path).ok()?;
@@ -334,7 +310,7 @@ pub struct Served { pub mime: &'static str, pub bytes: Vec<u8>, pub download_nam
 /// sidecar (text files have no magic bytes) and PDF / OOXML must still carry their magic.
 pub fn serve(root: &Path, rest: &str) -> std::result::Result<Served, u16> {
     let (sid, id) = rest.split_once('/').ok_or(400u16)?;
-    if !crate::chat::valid_session_id(sid) || sid.trim() != sid || !valid_id(id) { return Err(400); }
+    if !crate::records::chat::valid_session_id(sid) || sid.trim() != sid || !valid_id(id) { return Err(400); }
     let dir = session_dir(root, sid);
     let path = dir.join(id);
     let meta = fs::symlink_metadata(&path).map_err(|_| 404u16)?;
@@ -353,7 +329,7 @@ pub fn serve(root: &Path, rest: &str) -> std::result::Result<Served, u16> {
 }
 
 pub fn delete_session(root: &Path, session_id: &str) {
-    if crate::chat::valid_session_id(session_id) && session_id != crate::chat::MAIN_SESSION_ID {
+    if crate::records::chat::valid_session_id(session_id) && session_id != crate::records::chat::MAIN_SESSION_ID {
         let _ = fs::remove_dir_all(session_dir(root, session_id));
         crate::html_views::delete_session(root, session_id);
     }
@@ -365,7 +341,7 @@ pub fn sweep_orphans(root: &Path, session_exists: impl Fn(&str) -> bool, min_age
     let cutoff = SystemTime::now() - min_age;
     for entry in fs::read_dir(root.join(DIR)).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == crate::chat::MAIN_SESSION_ID || !crate::chat::valid_session_id(&name) || session_exists(&name) { continue; }
+        if name == crate::records::chat::MAIN_SESSION_ID || !crate::records::chat::valid_session_id(&name) || session_exists(&name) { continue; }
         if entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cutoff) { let _ = fs::remove_dir_all(entry.path()); }
     }
 }

@@ -1,6 +1,10 @@
 //! Every reader handles a source that writes the shared rows, with Slack as the example.
 use super::*;
-use crate::{api::Api, attachments, events, outbox, search, task_session, testkit::{root_with_domains, write_exec_script}, todos::{self, Todos}, triage_ledger};
+use crate::{
+    api_context::Api, attachments, events, outbox, router, search, task_session,
+    testkit::{root_with_domains, write_exec_script},
+    todos::{self, Todos}, triage_ledger,
+};
 use serde_json::json;
 
 const AT_ME: &str = "slack:T01ABC-C02XYZ-1766712345-123456";
@@ -43,8 +47,8 @@ fn messages_travel_from_disk_to_the_todo_and_back_inside_their_workspace() {
     let tmp = root();
     let r = tmp.path();
     let mut batches = std::collections::BTreeMap::new();
-    let opts = events::Options { mode: "prescreen".into(), force: true, skip_sync: true, ..Default::default() };
-    events::guards::Guard::new(r, &json!({}), &opts).prescreen_with(&mut |d, _, v, _| { batches.insert(d.to_string(), v.clone()); true }).unwrap();
+    let opts = router::Options { mode: "prescreen".into(), force: true, skip_sync: true, ..Default::default() };
+    router::guards::Guard::new(r, &json!({}), &opts).prescreen_with(&mut |d, _, v, _| { batches.insert(d.to_string(), v.clone()); true }).unwrap();
     let ids = |v: &Value| v["message_ids"].as_array().unwrap().iter().map(s).collect::<Vec<_>>();
     assert_eq!(ids(&batches["work"]), [AT_ME, P2P, "slack:T01ABC-D03QRS-1766712350-000001", EXTRA], "neither context nor emoji-only rows");
     assert_eq!((&batches["work"]["signals"], &batches["work"]["channels"]), (&json!(["slack_at_me", "slack_delta", "slack_p2p"]), &json!(["slack"])));
@@ -55,7 +59,7 @@ fn messages_travel_from_disk_to_the_todo_and_back_inside_their_workspace() {
     let result = json!({"event": "result", "result": {"conversation_id": "c1", "status": "SUCCESS", "num_turns": 1, "response": reply, "usage": {"input_tokens": 1, "output_tokens": 1}}});
     let bin = write_exec_script(r, "fake-agy.sh", &format!("#!/bin/sh\ncat >> \"{}\"\necho '{{\"event\":\"init\",\"conversation_id\":\"c1\",\"init\":{{\"model\":\"gemini-4-hydrogen\"}}}}'\ncat <<'EOF'\n{result}\nEOF\n", log.display()));
     let cfg = crate::brain::BrainConfig { provider: "agy".into(), model: "gemini-4-hydrogen-medium".into(), effort: "medium".into(), triage_effort: "low".into(), binary: bin.to_string_lossy().into_owned(), ..Default::default() };
-    assert!(crate::brain::triage::run_domain_triage(r, &cfg, "work", "prescreen_guard", &json!({}), "evt_rows").unwrap().ok);
+    assert!(crate::triage::single_shot::run_domain_triage(r, &cfg, "work", "prescreen_guard", &json!({}), "evt_rows").unwrap().ok);
     let prompt = util::read_text(&log).unwrap();
     for text in ["please approve the rollout", "lunch tomorrow at noon?", "contract draft is ready for review", "I will send the numbers tonight"] { assert_eq!(prompt.matches(text).count(), 1, "{text}\n{prompt}"); }
     for text in ["background chatter", ":tada:", "side project secret"] { assert!(!prompt.contains(text), "{text}"); }
@@ -64,7 +68,7 @@ fn messages_travel_from_disk_to_the_todo_and_back_inside_their_workspace() {
     let todo = Todos::new(r).list("work", false).unwrap().remove(0);
     assert!(todo.details.iter().any(|d| d.contains("Slack · `#release` · Bob Lee")), "{:?}", todo.details);
     assert_eq!(todo.source_ids, [AT_ME], "the id keeps its case");
-    assert!(crate::overview::converted_for_domain(r, "work").unwrap().contains(AT_ME));
+    assert!(crate::todos::converted_for_domain(r, "work").unwrap().contains(AT_ME));
     let mut ctx = crate::context::Context::new(r);
     let (st, doc) = ctx.query(events::date(), "work", &todo.source_ids[0]).unwrap();
     assert_eq!((st, &doc["message"]["content"], &doc["before"][0]["content"]), (200, &json!("please approve the rollout"), &json!("background chatter nobody asked about")));
@@ -90,7 +94,7 @@ fn todo_text_recognises_every_kind() {
         let tmp = root();
         let store = Todos::new(tmp.path());
         store.add("work", "triage", "P1", "**Task**", &json!({"children": [format!("Source: `{id}`")]})).unwrap();
-        assert!(crate::overview::converted_for_domain(tmp.path(), "work").unwrap().contains(&id));
+        assert!(crate::todos::converted_for_domain(tmp.path(), "work").unwrap().contains(&id));
         assert_eq!(store.add("work", "triage", "P1", "**Same**", &json!({"dedupe_id": id})).unwrap()["already_exists"], true);
         assert!(outbox::channels().contains(&k.kind) && search::channels().contains(&k.kind));
     }

@@ -1,7 +1,7 @@
 //! Paired devices (`state/remote/devices.json`, only the SHA-256 of each token) and the one-time pairing offer
 //! (memory only). An unreadable store authenticates nobody and is never overwritten.
-use super::{config, policy::Scope};
-use crate::{events, hooks::constant_time_eq, util::{self, Lock, Result}};
+use super::policy::Scope;
+use crate::{events, hooks::constant_time_eq, remote_config, util::{self, Lock, Result}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -102,7 +102,7 @@ pub fn authenticate(root: &Path, token: &str) -> Option<Device> {
 
 /// Whether an open stream of this device may go on.
 pub fn still_valid(root: &Path, id: &str) -> bool {
-    config::enabled(root) && load(root).is_ok_and(|s| s.devices.iter().any(|d| d.id == id && !d.expired() && touch(root, d)))
+    remote_config::enabled(root) && load(root).is_ok_and(|s| s.devices.iter().any(|d| d.id == id && !d.expired() && touch(root, d)))
 }
 
 /// `false` when there is no such device.
@@ -165,7 +165,7 @@ pub fn pair(root: &Path, secret: &str, name: &str) -> std::result::Result<(Devic
     let offer = {
         let mut offers = OFFERS.lock().unwrap_or_else(|e| e.into_inner());
         let fits = |o: &Offer| constant_time_eq(o.secret_sha256.as_bytes(), hash.as_bytes()) && Instant::now() < o.expires;
-        if config::enabled(root) && offers.get(root).is_some_and(fits) { offers.remove(root) } else { None }
+        if remote_config::enabled(root) && offers.get(root).is_some_and(fits) { offers.remove(root) } else { None }
     };
     let Some(offer) = offer else { return Err(if attempt_allowed(root) { PairError::Invalid } else { PairError::RateLimited }) };
     create(root, &offer.scopes, name).map_err(PairError::Store)
@@ -218,7 +218,7 @@ mod tests {
         let root = enabled_root();
         let (d, _) = paired(root.path(), &[]);
         assert!(still_valid(root.path(), &d.id) && !still_valid(root.path(), "dev_other"));
-        std::fs::remove_file(config::path(root.path())).unwrap();
+        std::fs::remove_file(remote_config::path(root.path())).unwrap();
         assert!(!still_valid(root.path(), &d.id));
     }
 

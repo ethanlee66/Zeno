@@ -1,6 +1,9 @@
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
-use zeno::{bindings_migration, brain::memory_eval, dispatch_migration, evolution, memory, root_init, runtime, session_store, sources, sources_migration, todo_ids_migration, todos::Todos, util::{self, Result}, wechat_policy};
+use zeno::{
+    bindings_migration, dispatch_migration, evolution, memory, root_init, runtime, session_store, sources,
+    sources_migration, todo_ids_migration, todos::Todos, triage::memory_eval, util::{self, Result}, wechat_policy,
+};
 
 #[derive(Parser)]
 #[command(about = "Runtime settings and launchd definition generator")]

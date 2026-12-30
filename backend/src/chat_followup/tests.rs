@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     brain::fast::test_support::{canned_server, sse},
-    chat::ROLE_SUBAGENT_REPORT,
-    dispatch::turns::{self, TurnBinding},
+    card_store::{read_proposal, update_proposal}, chat_turns::{self, TurnBinding},
+    records::{card::ChatFollowupRef, chat::{CARD_RUN_PREFIX, ChatRecord, FOLLOWUP_CHANNEL, MAIN_SESSION_ID, ROLE_SUBAGENT_REPORT}},
     session_store,
     testkit::root_with_domains,
     util::{iso_now, s},
@@ -14,7 +14,7 @@ use std::fs;
 struct Env { _tmp: tempfile::TempDir, root: PathBuf, clock: std::cell::Cell<i64> }
 impl Env {
     fn r(&self) -> &Path { &self.root }
-    fn card(&self, id: &str) -> ActionProposal { proposals::read_proposal(&self.root, "work", id).unwrap().unwrap() }
+    fn card(&self, id: &str) -> ActionProposal { read_proposal(&self.root, "work", id).unwrap().unwrap() }
     /// The newest dispatch record of session `id`.
     fn rec(&self, id: &str) -> Dispatch { store::dispatches(&self.root).into_iter().rfind(|d| d.proposal_id.as_deref() == Some(id)).unwrap() }
     fn starts(&self) -> usize { fs::read_dir(self.root.join("starts")).map(|d| d.count()).unwrap_or(0) }
@@ -46,7 +46,7 @@ impl Env {
     /// Dispatches `titles` as new topics from one turn of session `sid` (all started at once): run id, session ids.
     fn batch(&self, sid: &str, titles: &[&str]) -> (String, Vec<String>) {
         let run_id = format!("r_{}", util::sha256(format!("{sid}{titles:?}{:?}", Instant::now()), 16));
-        let g = turns::register(TurnBinding { session_id: sid.into(), run_id: run_id.clone(), domain: "work".into(), todo_id: None, origin: "console".into() }, None);
+        let g = chat_turns::register(TurnBinding { session_id: sid.into(), run_id: run_id.clone(), domain: "work".into(), todo_id: None, origin: "console".into() }, None);
         let items: Vec<Value> = titles.iter().map(|t| json!({"new": {"title": t, "acceptance": ["给出推荐", "注明来源", "列出风险"]}, "message": format!("{t}：调研")})).collect();
         let ids = dispatch::dispatch(&self.root, &g.nonce, &items).unwrap().into_iter().map(|o| {
             assert_eq!(s(&o.result["state"]), "waiting", "{}", o.result);
@@ -55,9 +55,9 @@ impl Env {
         self.chat(sid, &run_id, &ids);
         (run_id, ids)
     }
-    fn messages(&self, sid: &str) -> Vec<chat::ChatRecord> { chat::read_session(&self.root, sid).unwrap().map(|s| s.messages).unwrap_or_default() }
-    fn main_events(&self) -> Vec<chat::ChatRecord> {
-        self.messages(chat::MAIN_SESSION_ID).into_iter().filter(|m| m.event_kind.as_deref() == Some(FALLBACK_KIND)).collect()
+    fn messages(&self, sid: &str) -> Vec<ChatRecord> { session_store::chat::load(&self.root, sid).unwrap().map(|s| s.messages).unwrap_or_default() }
+    fn main_events(&self) -> Vec<ChatRecord> {
+        self.messages(MAIN_SESSION_ID).into_iter().filter(|m| m.event_kind.as_deref() == Some(FALLBACK_KIND)).collect()
     }
     fn tick(&self) {
         self.clock.set(self.clock.get() + 1);
@@ -92,7 +92,7 @@ fn a_batch_reports_once_with_failed_and_not_started_items_and_without_finished_n
     // The third one's start failed.
     let refused = e.rec(&ids[2]).id;
     store::update(r, &refused, |d| { d.state = State::Sending; true }).unwrap();
-    dispatch::hooks::not_started(r, &refused, "执行器拒绝启动");
+    store::hooks::not_started(r, &refused, "执行器拒绝启动");
     assert!(store::dispatch(r, &refused).unwrap().proposal_id.is_none(), "it does not claim the session's later turns");
     let recs: Vec<String> = store::dispatches(r).into_iter().map(|d| d.id).collect();
     let (base, server) = canned_server(vec![(200, answer("三个子任务核对完毕：甲完成，乙失败，丙未启动。"))]);
@@ -117,7 +117,7 @@ fn a_batch_reports_once_with_failed_and_not_started_items_and_without_finished_n
 
     let msgs = e.messages("s_fu0001");
     let (report, reply) = (&msgs[msgs.len() - 2], &msgs[msgs.len() - 1]);
-    assert!(report.role == ROLE_SUBAGENT_REPORT && report.run_id.as_deref() == Some(run_id.as_str()) && report.channel.as_deref() == Some(chat::FOLLOWUP_CHANNEL), "{report:?}");
+    assert!(report.role == ROLE_SUBAGENT_REPORT && report.run_id.as_deref() == Some(run_id.as_str()) && report.channel.as_deref() == Some(FOLLOWUP_CHANNEL), "{report:?}");
     assert_eq!(report.spawns.iter().map(|x| x.state.as_str()).collect::<Vec<_>>(), vec!["completed", "failed", "not_started"]);
     assert!(report.content.chars().count() <= DIGEST_MAX_CHARS && report.content.contains("调研甲") && !report.content.contains("系统生成"), "digest only: {}", report.content);
     assert!(reply.role == "assistant" && reply.content.contains("核对完毕") && reply.spawns.is_empty());
@@ -125,7 +125,7 @@ fn a_batch_reports_once_with_failed_and_not_started_items_and_without_finished_n
     let (code, view) = chat::get_session(r, "s_fu0001").unwrap();
     let shown = view["session"]["messages"].as_array().unwrap().iter().find(|m| m["role"] == ROLE_SUBAGENT_REPORT).cloned().unwrap();
     assert!(code == 200 && shown["run_id"] == json!(run_id) && shown["spawns"][2]["state"] == "not_started", "{shown}");
-    let old: chat::ChatRecord = serde_json::from_value(json!({"role": "assistant", "content": "x", "at": "2026-01-01T00:00:00Z"})).unwrap();
+    let old: ChatRecord = serde_json::from_value(json!({"role": "assistant", "content": "x", "at": "2026-01-01T00:00:00Z"})).unwrap();
     assert!(old.run_id.is_none() && old.spawns.is_empty());
     // followup_at set exactly once.
     let stamps = || recs.iter().map(|id| store::dispatch(r, id).unwrap()).map(|d| (d.followup_at, d.reported)).collect::<Vec<_>>();
@@ -162,7 +162,7 @@ fn what_ended_is_reported_after_two_minutes_and_the_rest_once_it_ends() {
     assert!(bodies.len() == 2 && bodies[0].contains("部分汇报") && bodies[0].contains("快任务结果") && !bodies[0].contains("慢任务结果"), "{bodies:?}");
     // The second one reports the slow one only, under the number the owner saw.
     assert!(!bodies[1].contains("这是部分汇报") && bodies[1].contains("### 2. 慢任务") && !bodies[1].contains("### 1. 快任务"));
-    let reports: Vec<chat::ChatRecord> = e.messages("s_fu0002").into_iter().filter(|m| m.role == ROLE_SUBAGENT_REPORT).collect();
+    let reports: Vec<ChatRecord> = e.messages("s_fu0002").into_iter().filter(|m| m.role == ROLE_SUBAGENT_REPORT).collect();
     assert_eq!(reports.iter().map(|m| m.spawns.iter().map(|x| x.title.clone()).collect::<Vec<_>>()).collect::<Vec<_>>(), vec![vec!["快任务".to_string()], vec!["慢任务".to_string()]]);
     assert_eq!(e.rec(&ids[0]).followup_at, first, "reported once");
 }
@@ -223,7 +223,7 @@ fn the_followup_runs_ahead_of_queued_owner_messages_when_a_turn_ends() {
         // While a turn runs the owner queues a message and the child ends (harvested by the watcher; its follow-up
         // waits for the session).
         let _running = chat::test_claim("s_fu0006");
-        let (code, doc) = crate::chat_queue::enqueue_api(r, &json!({"session_id": "s_fu0006", "text": "主人排队的消息", "domain": "work"})).unwrap();
+        let (code, doc) = crate::chat_followup::queue::enqueue_api(r, &json!({"session_id": "s_fu0006", "text": "主人排队的消息", "domain": "work"})).unwrap();
         assert_eq!(code, 200, "{doc}");
         e.finish(&ids[0], "completed", "结果");
         e.tick();
@@ -277,10 +277,10 @@ fn a_deleted_topic_is_reported_in_the_main_session_and_a_failed_report_leaves_a_
     e.tick();
     assert_eq!(server.join().unwrap().len(), 1);
     e.tick();
-    let main = e.messages(chat::MAIN_SESSION_ID);
+    let main = e.messages(MAIN_SESSION_ID);
     assert!(main.iter().filter(|m| m.role == ROLE_SUBAGENT_REPORT).count() == 1 && main.last().unwrap().content == "无处汇报的那件做完了。", "{main:?}");
     let d = e.rec(&ids[0]);
-    assert!(d.reported && d.chat_session == chat::MAIN_SESSION_ID && store::child(r, &d.child_id).unwrap().parent_chat == chat::MAIN_SESSION_ID);
+    assert!(d.reported && d.chat_session == MAIN_SESSION_ID && store::child(r, &d.child_id).unwrap().parent_chat == MAIN_SESSION_ID);
     // The follow-up turn itself fails: same notice, reported once.
     let (_, ids) = e.batch("s_fu0009", &["跟进失败"]);
     e.finish(&ids[0], "completed", "结果");
@@ -299,12 +299,12 @@ fn a_turn_nobody_dispatched_keeps_the_finished_notice() {
     let e = env(); let r = e.r();
     let (_, ids) = e.batch("s_fu0010", &["普通卡"]);
     // The owner spoke last: the running turn is not the dispatched one.
-    proposals::update_proposal(r, "work", &ids[0], |d| { d.receipt.as_mut().unwrap().turn += 1; true });
+    update_proposal(r, "work", &ids[0], |d| { d.receipt.as_mut().unwrap().turn += 1; true });
     e.finish(&ids[0], "completed", "结果");
-    let row = events::harvest_one_with_hooks(r, "work", &ids[0], None).expect("harvested");
+    let row = crate::sessions::settle::harvest_one_with_hooks(r, "work", &ids[0], None).expect("harvested");
     assert!(row["proposal_id"] == json!(ids[0]) && row["session_status"] == "completed");
     assert_eq!(proposals::FINISHED_NOTICES.with(|n| n.borrow().clone()), vec![ids[0].clone()]);
-    assert!(events::harvest_one_with_hooks(r, "work", &ids[0], None).is_none(), "idempotent");
+    assert!(crate::sessions::settle::harvest_one_with_hooks(r, "work", &ids[0], None).is_none(), "idempotent");
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn followup_prompt_snapshot_and_en_template() {
     let e = env(); let r = e.r();
     let (run_id, ids) = e.batch("s_fu0012", &["快照"]);
     e.finish(&ids[0], "completed", "快照结果");
-    events::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
+    crate::sessions::settle::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
     let ready = ready_batches(r, Some("s_fu0012"), Utc::now()).remove(0);
     let zh = followup_message(r, "s_fu0012", &ready).replace(&ready.items[0].child_id, "<ID>").replace(&r.display().to_string(), "<ROOT>");
     crate::prompts::assert_zh_snapshot("chat_subagent_followup", &zh, None);
@@ -404,7 +404,7 @@ fn the_watcher_backs_off_probing_and_expires_children_past_the_live_window() {
     assert!(probed(360) && !probed(370) && !probed(400) && probed(420) && !probed(430));
     // Still not harvested past the live window: given up, and reported with that reason.
     let old = (Utc::now() - chrono::Duration::days(proposals::SESSION_LIVE_WINDOW_DAYS + 1)).to_rfc3339();
-    proposals::update_proposal(r, "work", &ids[0], |d| { d.receipt.as_mut().unwrap().executed_at = old.clone(); true });
+    update_proposal(r, "work", &ids[0], |d| { d.receipt.as_mut().unwrap().executed_at = old.clone(); true });
     store::update(r, &e.rec(&ids[0]).id, |d| { d.sent_at = Some(old.clone()); true }).unwrap();
     let (base, server) = canned_server(vec![(200, answer("长跑子任务已超期。"))]);
     e.brain(&base);
@@ -424,7 +424,7 @@ fn a_followup_lost_to_a_restart_is_posted_to_the_main_session_once() {
     let e = env(); let r = e.r();
     let (_, ids) = e.batch("s_fu0017", &["重启丢失"]);
     e.finish(&ids[0], "completed", "结果");
-    events::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
+    crate::sessions::settle::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
     // The follow-up turn had started (`followup_at`) when the server went down; its report never landed.
     let stamp = |id: &str| { store::update(r, &e.rec(id).id, |d| { d.followup_at = Some(store::now()); true }).unwrap(); };
     stamp(&ids[0]);
@@ -439,9 +439,9 @@ fn a_followup_lost_to_a_restart_is_posted_to_the_main_session_once() {
     // A report that did land (only the `reported` stamp was lost): no notice.
     let (run_id, ids) = e.batch("s_fu0018", &["已汇报"]);
     e.finish(&ids[0], "completed", "结果");
-    events::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
+    crate::sessions::settle::harvest_one_with_hooks(r, "work", &ids[0], None).unwrap();
     stamp(&ids[0]);
-    let report: chat::ChatRecord = serde_json::from_value(json!({"role": ROLE_SUBAGENT_REPORT, "content": "- 已汇报 · 已完成", "at": iso_now(), "run_id": run_id, "spawns": [{"proposal_id": ids[0], "domain": "work", "title": "已汇报", "state": "completed", "dispatch_id": e.rec(&ids[0]).id}]})).unwrap();
+    let report: ChatRecord = serde_json::from_value(json!({"role": ROLE_SUBAGENT_REPORT, "content": "- 已汇报 · 已完成", "at": iso_now(), "run_id": run_id, "spawns": [{"proposal_id": ids[0], "domain": "work", "title": "已汇报", "state": "completed", "dispatch_id": e.rec(&ids[0]).id}]})).unwrap();
     session_store::write(r, |c| session_store::chat::save_on(c, &session_store::chat::header_on(c, "s_fu0018")?.unwrap(), &[report])).unwrap();
     forget(r);
     enable(r);
@@ -454,7 +454,7 @@ fn a_failed_followup_turn_never_pauses_the_owner_queue() {
     let (_, ids) = e.batch("s_fu0019", &["跟进会失败"]);
     {
         let _running = chat::test_claim("s_fu0019");
-        let (code, doc) = crate::chat_queue::enqueue_api(r, &json!({"session_id": "s_fu0019", "text": "主人排队的消息", "domain": "work"})).unwrap();
+        let (code, doc) = crate::chat_followup::queue::enqueue_api(r, &json!({"session_id": "s_fu0019", "text": "主人排队的消息", "domain": "work"})).unwrap();
         assert_eq!(code, 200, "{doc}");
         e.finish(&ids[0], "completed", "结果");
         e.tick();
@@ -493,7 +493,7 @@ fn an_old_card_started_from_a_chat_is_reported_like_a_dispatch_with_its_full_sum
     let (code, started) = proposals::start_as_owner(r, &json!({"domain": "work", "id": card.id})).unwrap();
     assert_eq!(code, 200, "{started}");
     // As an earlier version left it: started from the card, to be followed up in the chat.
-    proposals::update_proposal(r, "work", &card.id, |d| { d.chat_followup = Some(proposals::ChatFollowupRef { chat_session: sid.into(), ..Default::default() }); true }).unwrap();
+    update_proposal(r, "work", &card.id, |d| { d.chat_followup = Some(ChatFollowupRef { chat_session: sid.into(), ..Default::default() }); true }).unwrap();
     assert!(!crate::dispatch_migration::migrate(r).unwrap().is_empty() && crate::dispatch_migration::migrate(r).unwrap().is_empty(), "followed once");
 
     let (base, server) = canned_server(vec![(200, answer("已按验收清单核对完毕：方案 A 实现完整。"))]);
@@ -502,11 +502,13 @@ fn an_old_card_started_from_a_chat_is_reported_like_a_dispatch_with_its_full_sum
     e.finish(&card.id, "completed", &long_summary);
     // An observed end harvests with full hooks (no longer swallows notification or follow-up).
     proposals::FINISHED_NOTICES.with(|n| n.borrow_mut().clear());
-    let running = proposals::read_proposal(r, "work", &card.id).unwrap().unwrap();
-    assert!(proposals::harvest_stream_completion(r, "work", &card.id, &proposals::probe_session(r, &running).unwrap()));
-    let done = proposals::read_proposal(r, "work", &card.id).unwrap().unwrap();
+    let running = read_proposal(r, "work", &card.id).unwrap().unwrap();
+    assert!(crate::sessions::settle::harvest_stream_completion(r, "work", &card.id, &proposals::probe_session(r, &running).unwrap()));
+    assert!(background::wait(r, Duration::ZERO), "the server is woken to report it");
+    on_wake(r);
+    let done = read_proposal(r, "work", &card.id).unwrap().unwrap();
     assert!(done.receipt.as_ref().unwrap().harvested_at.is_some());
-    assert!(proposals::read_session_summary(r, &done).unwrap().contains("TAIL-MARKER-BEYOND-360"));
+    assert!(crate::card_store::read_session_summary(r, &done).unwrap().contains("TAIL-MARKER-BEYOND-360"));
     assert!(proposals::FINISHED_NOTICES.with(|n| n.borrow().is_empty()), "the chat reports it, no second notice");
 
     let bodies = server.join().unwrap();
@@ -533,7 +535,7 @@ fn a_plan_waiting_for_the_owner_is_reported_and_the_work_after_the_approval_agai
     let id = e.rec(&ids[0]).id;
     store::update(r, &id, |d| { d.plan_only = true; true }).unwrap();
     // Settled by a process that ran no hook: the watcher reads it back.
-    proposals::update_proposal(r, "work", &ids[0], |d| {
+    update_proposal(r, "work", &ids[0], |d| {
         let r = d.receipt.as_mut().unwrap();
         (r.design_phase, r.harvested_at, r.session_status) = (Some("design_ready".into()), Some(iso_now()), Some("completed".into()));
         true
@@ -545,12 +547,12 @@ fn a_plan_waiting_for_the_owner_is_reported_and_the_work_after_the_approval_agai
     let d = store::dispatch(r, &id).unwrap();
     assert!(d.state == State::NeedsOwner && d.reported, "{d:?}");
     // The approval starts the next turn (`verify::design`), which is a record of the same batch.
-    let p = proposals::update_proposal(r, "work", &ids[0], |d| {
+    let p = update_proposal(r, "work", &ids[0], |d| {
         let r = d.receipt.as_mut().unwrap();
         (r.turn, r.design_phase, r.harvested_at) = (r.turn + 1, None, None);
         true
     }).unwrap();
-    dispatch::on_design_sent(r, &p, 0, true, "");
+    store::hooks::on_design_sent(r, &p, 0, true, "");
     let next = e.rec(&ids[0]);
     assert!(next.id != id && next.state == State::Running && next.run_id == d.run_id && next.index == d.index && !next.reported, "{next:?}");
     assert!(store::dispatch(r, &id).unwrap().state == State::Completed && ready_batches(r, None, Utc::now()).is_empty());
@@ -561,16 +563,12 @@ fn a_finished_piece_is_reported_before_the_next_one_starts() {
     let e = env(); let r = e.r();
     let (_, ids) = e.batch("s_fu0090", &["先完成"]);
     util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"queue": {"max_running": 1}}})).unwrap();
-    let g = turns::register(TurnBinding { session_id: "s_fu0091".into(), run_id: "r_next".into(), domain: "work".into(), todo_id: None, origin: "console".into() }, None);
+    let g = chat_turns::register(TurnBinding { session_id: "s_fu0091".into(), run_id: "r_next".into(), domain: "work".into(), todo_id: None, origin: "console".into() }, None);
     let next = dispatch::dispatch(r, &g.nonce, &[json!({"new": {"title": "等名额", "acceptance": ["甲", "乙", "丙"]}, "message": "调研"})]).unwrap().remove(0);
     let waiting = s(&next.result["dispatch_id"]);
     assert_eq!(store::dispatch(r, &waiting).unwrap().state, State::Waiting);
     // Its start notes how many reports went out before it.
-    let runner = r.join("bin/runner");
-    let script = fs::read_to_string(&runner).unwrap();
-    let noting = script.replace("  start) ", &format!("  start) grep -c 'Dispatch report sent' '{}' > '{}'; ", r.join("state/events.log").display(), r.join("reports-before").display()));
-    assert_ne!(noting, script);
-    fs::write(&runner, noting).unwrap();
+    crate::testkit::edit_exec_script(&r.join("bin/runner"), "  start) ", &format!("  start) grep -c 'Dispatch report sent' '{}' > '{}'; ", r.join("state/events.log").display(), r.join("reports-before").display()));
     let (base, server) = canned_server(vec![(200, answer("先完成的那件做好了。"))]);
     e.brain(&base);
     e.finish(&ids[0], "completed", "好");
@@ -582,7 +580,7 @@ fn a_finished_piece_is_reported_before_the_next_one_starts() {
 
 #[test]
 fn verification_evidence_and_unverified_warnings_flow_from_harvest_to_followup_and_digest() {
-    use crate::verify::git_snap::tests::repo_with_worktree;
+    use crate::git_tools::tests::repo_with_worktree;
     let e = env();
     let r = e.r();
 
@@ -593,9 +591,9 @@ fn verification_evidence_and_unverified_warnings_flow_from_harvest_to_followup_a
 
     let (_, ids) = e.batch("s_fu0095", &["已验证改动", "未验证改动", "纯调研任务", "只出方案", "中段验证长文"]);
     let bind_worktree = |pid: &str, repo: &Path, wt: &Path, branch: &str, base: &str| {
-        proposals::update_proposal(r, "work", pid, |doc| {
+        update_proposal(r, "work", pid, |doc| {
             doc.payload.repo_path = repo.to_string_lossy().into_owned();
-            doc.payload.workspace_kind = crate::task_session::WORKTREE.into();
+            doc.payload.workspace_kind = crate::records::task::WORKTREE.into();
             doc.payload.use_worktree = true;
             let rc = doc.receipt.as_mut().unwrap();
             rc.repo_path = repo.to_string_lossy().into_owned();
@@ -629,7 +627,7 @@ fn verification_evidence_and_unverified_warnings_flow_from_harvest_to_followup_a
 
     // 4. Plan-only turn (`design_ready` -> NeedsOwner).
     store::update(r, &e.rec(&ids[3]).id, |d| { d.plan_only = true; true }).unwrap();
-    proposals::update_proposal(r, "work", &ids[3], |doc| {
+    update_proposal(r, "work", &ids[3], |doc| {
         doc.receipt.as_mut().unwrap().design_phase = Some("design".into());
         true
     });
@@ -647,7 +645,7 @@ fn verification_evidence_and_unverified_warnings_flow_from_harvest_to_followup_a
     if let Some(dir) = e.card(&ids[4]).receipt.unwrap().session_dir { let _ = fs::remove_file(Path::new(&dir).join("DELIVERY.md")); }
 
     for id in &ids {
-        events::harvest_one_with_hooks(r, "work", id, None).unwrap();
+        crate::sessions::settle::harvest_one_with_hooks(r, "work", id, None).unwrap();
     }
 
     // Verify stored dispatch records after harvest.

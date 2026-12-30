@@ -6,7 +6,8 @@ use super::*;
 use axum::http::StatusCode;
 use std::net::{IpAddr, SocketAddr};
 use tokio::{sync::{OwnedSemaphorePermit, watch}, task::{JoinHandle, spawn_blocking}, time::{Instant, MissedTickBehavior, interval_at}};
-use zeno::remote::{self, Channel, Listener, chat::{Claim, DeviceAsk, Sends, valid_send_id}, config::{self, RemoteConfig, TunnelProvider}, devices::{self, PairError}, events, policy, tls};
+use zeno::remote::{self, Listener, chat::{Claim, DeviceAsk, Sends, valid_send_id}, devices::{self, PairError}, policy, tls};
+use zeno::{attention, remote_config::{self, Channel, RemoteConfig, TunnelProvider}};
 
 #[path = "remote_entry.rs"]
 mod entry;
@@ -74,7 +75,7 @@ async fn answer(remote: &RemoteApp, mut request: Request, caller: &mut Caller) -
     let root = remote.app.api.root.clone();
     // Read per request: a connection kept open from before remote access was switched off gets nothing.
     let r = root.clone();
-    let Ok(Ok(cfg)) = spawn_blocking(move || config::load(&r)).await else { return error(404, "not found") };
+    let Ok(Ok(cfg)) = spawn_blocking(move || remote_config::load(&r)).await else { return error(404, "not found") };
     if !cfg.on(remote.entry.channel()) { return error(404, "not found"); }
     caller.address = match remote.entry.admit(request.headers(), &cfg) { Ok(a) => a, Err(r) => return r };
     if caller.address.is_some_and(|ip| remote.failures.too_many(ip)) { return rate_limited(&root); }
@@ -312,7 +313,7 @@ fn file_stamp(path: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
 /// `GET /api/remote/events?after=<cursor>`: missed events first, then new ones as they are recorded.
 /// `supervised_stream` keeps it alive while there are none.
 async fn stream_events(root: PathBuf, mut cursor: String, tx: mpsc::UnboundedSender<Result<String, Infallible>>) {
-    let path = events::path(&root);
+    let path = attention::path(&root);
     if tx.send(Ok(": ping\n\n".into())).is_err() { return; }
     let (mut stamp, mut first, mut quiet) = (None, true, 0u32);
     while !tx.is_closed() {
@@ -323,9 +324,9 @@ async fn stream_events(root: PathBuf, mut cursor: String, tx: mpsc::UnboundedSen
         let mut sent = false;
         if first || reread || seen != stamp {
             let (r, after) = (root.clone(), cursor.clone());
-            if let Ok(Ok(batch)) = spawn_blocking(move || events::read_after(&r, &after)).await {
+            if let Ok(Ok(batch)) = spawn_blocking(move || attention::read_after(&r, &after)).await {
                 (first, stamp) = (false, seen);
-                let mut frames: Vec<String> = batch.events.iter().map(|e| format!("id: {}\nevent: attention\ndata: {}\n\n", events::cursor(&batch.epoch, e.seq), json!(e))).collect();
+                let mut frames: Vec<String> = batch.events.iter().map(|e| format!("id: {}\nevent: attention\ndata: {}\n\n", attention::cursor(&batch.epoch, e.seq), json!(e))).collect();
                 if batch.reset { frames.insert(0, format!("id: {0}\nevent: reset\ndata: {1}\n\n", batch.cursor, json!({"cursor": batch.cursor}))); }
                 cursor = batch.cursor;
                 for f in frames { sent = true; if tx.send(Ok(f)).is_err() { return; } }
@@ -356,7 +357,7 @@ async fn supervise_every(app: App, every: Duration) {
     while !zeno::runtime::cancelled() {
         let r = root.clone();
         let wants = spawn_blocking(move || {
-            let cfg = config::load(&r);
+            let cfg = remote_config::load(&r);
             if !cfg.as_ref().is_ok_and(RemoteConfig::any_enabled) { remote::on_disabled(&r); }
             CHANNELS.map(|c| cfg.as_ref().map_err(Clone::clone).and_then(|cfg| wanted(&r, cfg, c)))
         }).await.unwrap_or_else(|_| CHANNELS.map(|_| Err("config check failed".into())));
@@ -463,7 +464,7 @@ mod tests {
         App { api: Api::new(root), context: Arc::new(Mutex::new(Context::new(root))), web: root.join("web/dist"), port: 3721, permits: Arc::new(Semaphore::new(8)), chat_permits: Arc::new(Semaphore::new(2)), http_opt: http_opt::HttpOpt::default() }
     }
     fn set_config(root: &std::path::Path, enabled: bool, port: u16) {
-        util::write_json(&config::path(root), &json!({"enabled": enabled, "port": port, "allowed_hosts": [HOST]})).unwrap();
+        util::write_json(&remote_config::path(root), &json!({"enabled": enabled, "port": port, "allowed_hosts": [HOST]})).unwrap();
     }
     pub(super) fn raw(m: Method, path: &str, headers: &[(&str, &str)], body: &str) -> Request {
         let mut b = Request::builder().method(m).uri(path);
@@ -498,8 +499,7 @@ mod tests {
         let (gate, fake) = (r.join("gate"), r.join("fake-agy.sh"));
         let delta = json!({"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "agent_response", "text_delta": "Looking.\n"}});
         let result = json!({"event": "result", "result": {"status": "SUCCESS", "response": "Looking."}});
-        std::fs::write(&fake, format!("#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' '{delta}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nprintf '%s\\n' '{result}'\n", gate.display())).unwrap();
-        zeno::platform::set_executable(&fake);
+        crate::fake_program::write_fake_program(&fake, &format!("#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' '{delta}'\nwait_until -e '{}'\nprintf '%s\\n' '{result}'\n", gate.display()));
         util::write_json(&r.join("config/brain.json"), &json!({"mode": "local_cli", "provider": "agy", "binary": fake})).unwrap();
         gate
     }
@@ -535,7 +535,7 @@ mod tests {
         // Off (or broken) means gone, also for a connection that is still open.
         set_config(rig.root(), false, 3723);
         assert_eq!(rig.send(get(&[("host", HOST), ("authorization", &auth)])).await.status(), 404);
-        std::fs::write(config::path(rig.root()), "{").unwrap();
+        std::fs::write(remote_config::path(rig.root()), "{").unwrap();
         assert_eq!(rig.send(get(&[("host", HOST), ("authorization", &auth)])).await.status(), 404);
     }
 
@@ -646,20 +646,20 @@ mod tests {
         assert_eq!((res.status().as_u16(), res.headers()[header::CONTENT_TYPE].to_str().unwrap()), (200, "text/event-stream; charset=utf-8"));
         let mut live = res.into_body().into_data_stream();
         let head = read_until(&mut live, "event: reset").await;
-        let start = events::read_after(r, "").unwrap().cursor;
+        let start = attention::read_after(r, "").unwrap().cursor;
         assert_eq!(head, format!(": ping\n\nid: {start}\nevent: reset\ndata: {{\"cursor\":\"{start}\"}}\n\n"));
-        events::emit(r, events::Event::new("session_finished", "personal", "p_1"));
+        attention::emit(r, attention::Event::new("session_finished", "personal", "p_1"));
         let text = read_until(&mut live, "p_1").await;
         let epoch = start.split_once('-').unwrap().0;
         assert!(text.starts_with(&format!("id: {epoch}-1\nevent: attention\ndata: {{\"seq\":1,\"type\":\"session_finished\",\"domain\":\"personal\",\"ref_id\":\"p_1\",")), "{text}");
         // A reconnect with the last cursor gets only what was missed.
-        events::emit(r, events::Event::new("session_finished", "personal", "p_2"));
+        attention::emit(r, attention::Event::new("session_finished", "personal", "p_2"));
         let mut again = open(&format!("{epoch}-1")).await.into_body().into_data_stream();
         let missed = read_until(&mut again, "p_2").await;
         assert!(!missed.contains("reset") && !missed.contains("p_1"), "{missed}");
         drop(again);
         // A new epoch while connected resets the stream.
-        std::fs::write(events::path(r), "damaged").unwrap();
+        std::fs::write(attention::path(r), "damaged").unwrap();
         read_until(&mut live, "event: reset").await;
         let started = std::time::Instant::now();
         json_of(rig.console(Method::POST, "/api/remote/devices/revoke", &json!({"id": id}).to_string()).await, 200).await;
@@ -776,8 +776,7 @@ mod tests {
     fn fake_runner(r: &std::path::Path) {
         let script = r.join("runner.sh");
         let at = r.display();
-        std::fs::write(&script, format!("#!/bin/sh\ncmd=\"$1\"\ncase \"$cmd\" in\n  manifest) echo '{{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}}' ;;\n  start) cat > /dev/null; echo start >> '{at}/started'; while [ ! -f '{at}/gate' ]; do sleep 0.05; done; [ -f '{at}/broken' ] && exit 1; echo '{{\"session_id\":\"sess-12345678\",\"title\":\"t\"}}' ;;\n  send) cat > /dev/null; echo send >> '{at}/sent'; echo '{{\"ok\":true}}' ;;\n  status) if [ -f '{at}/busy' ]; then echo '{{\"state\":\"running\"}}'; else echo '{{\"state\":\"completed\"}}'; fi ;;\n  *) echo '{{\"ok\":true}}' ;;\nesac\n")).unwrap();
-        zeno::platform::set_executable(&script);
+        crate::fake_program::write_fake_program(&script, &format!("#!/bin/sh\ncmd=\"$1\"\ncase \"$cmd\" in\n  manifest) echo '{{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}}' ;;\n  start) cat > /dev/null; echo start >> '{at}/started'; wait_until -e '{at}/gate'; [ -f '{at}/broken' ] && exit 1; echo '{{\"session_id\":\"sess-12345678\",\"title\":\"t\"}}' ;;\n  send) cat > /dev/null; echo send >> '{at}/sent'; echo '{{\"ok\":true}}' ;;\n  status) if [ -f '{at}/busy' ]; then echo '{{\"state\":\"running\"}}'; else echo '{{\"state\":\"completed\"}}'; fi ;;\n  *) echo '{{\"ok\":true}}' ;;\nesac\n"));
         util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "external:stub", "external": {"stub": {"command": script, "label": "Stub"}}}})).unwrap();
     }
 
@@ -925,8 +924,8 @@ mod tests {
         let (_, token) = rig.pair(json!(["operate"])).await;
         let ask = |id: &'static str| rig.send(with_send_id(req(Method::POST, "/api/chat/ask", &token, r#"{"domain":"personal","message":"MARKER hello","session_id":"s_phone01"}"#), id));
         let active = || async { json_of(rig.console(Method::GET, "/api/chat/active?session_id=s_phone01", "").await, 200).await["run"].clone() };
-        let idle = || async { for _ in 0..200 { if active().await.is_null() && !zeno::chat::session_running("s_phone01") { return; } tokio::time::sleep(Duration::from_millis(50)).await; } panic!("run did not finish"); };
-        let rows = || events::read_after(r, &format!("{}-0", events::read_after(r, "").unwrap().epoch)).unwrap().events;
+        let idle = || async { for _ in 0..200 { if active().await.is_null() && !zeno::chat_runs::session_running("s_phone01") { return; } tokio::time::sleep(Duration::from_millis(50)).await; } panic!("run did not finish"); };
+        let rows = || attention::read_after(r, &format!("{}-0", attention::read_after(r, "").unwrap().epoch)).unwrap().events;
         let mut asked = ask("send-0001").await.into_body().into_data_stream();
         read_until(&mut asked, "event: delta").await;
         drop(asked);
@@ -1098,7 +1097,7 @@ mod tests {
         drop(holder);
         for _ in 0..100 { if status().await["listening"] == true { break; } tokio::time::sleep(Duration::from_millis(50)).await; }
         assert_eq!(status().await, json!({"listening": true, "port": taken}));
-        std::fs::write(config::path(r), "{").unwrap();
+        std::fs::write(remote_config::path(r), "{").unwrap();
         wait_connect(taken, false).await;
         supervisor.abort();
     }

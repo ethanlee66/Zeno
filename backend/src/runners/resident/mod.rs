@@ -4,8 +4,8 @@
 //! and the stop / timeout bookkeeping of a turn.
 pub mod rpc;
 
-use super::{SessionState, managed_cli::{self, ManagedSessionMeta}};
-use crate::{events, platform, runtime::ChildGroup};
+use super::{SessionState, host::TurnHost, managed_cli};
+use crate::{events, platform, records::runner::ManagedSessionMeta, runtime::ChildGroup};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
@@ -13,8 +13,7 @@ use std::{
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, MutexGuard, OnceLock,
     },
     thread,
     time::{Duration, Instant},
@@ -23,12 +22,14 @@ use std::{
 const STDERR_CAP: usize = 16 * 1024;
 const TERM_GRACE: Duration = Duration::from_millis(800);
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
+static HOST: OnceLock<&'static dyn TurnHost> = OnceLock::new();
 
 /// Called once by `zeno-server`: other binaries end after their work and must not hold resident processes.
-pub fn enable() { ENABLED.store(true, Ordering::Relaxed); }
+pub fn enable(host: &'static dyn TurnHost) { let _ = HOST.set(host); }
 
-pub fn enabled() -> bool { !cfg!(test) && ENABLED.load(Ordering::Relaxed) }
+pub fn enabled() -> bool { host().is_some() }
+
+fn host() -> Option<&'static dyn TurnHost> { HOST.get().copied().filter(|_| !cfg!(test)) }
 
 /// Starts the processes the current settings will need first.
 pub fn warm(root: &Path) {
@@ -97,13 +98,13 @@ impl Drop for WorkerSlot {
 
 /// Runs the turn on a thread of this process when its runner has a resident process. `None`: use a worker process.
 pub(super) fn kick(root: &Path, session_id: &str) -> Option<crate::util::Result<()>> {
-    if !enabled() { return None; }
+    let host = host()?;
     let meta = managed_cli::read_meta(root, session_id).ok().flatten()?;
     if !matches!(meta.runner_id.as_str(), "agy" | "claude" | "codex") { return None; }
     let (dir, sid) = (root.to_path_buf(), session_id.to_string());
     let spawned = thread::Builder::new().name(format!("runner-{sid}")).spawn(move || {
         let _slot = WorkerSlot::enter(&sid);
-        run_guarded(&dir, &sid, || managed_cli::run_worker(&dir, &sid).map(|_| ()));
+        run_guarded(&dir, &sid, || managed_cli::run_worker(&dir, &sid, host).map(|_| ()));
     });
     Some(match spawned {
         Ok(_) => {
@@ -168,7 +169,7 @@ impl<'a> TurnStop<'a> {
     pub fn stopped(&self) -> bool { self.cancelled || self.timed_out }
 }
 
-/// Owner messages meant for the turn that is running ([`crate::sessions::steer`]).
+/// Owner messages meant for the turn that is running ([`super::turn_steers`]).
 pub trait Steers {
     /// `(id, text)` of the messages not handed out yet.
     fn waiting(&mut self) -> Vec<(String, String)>;

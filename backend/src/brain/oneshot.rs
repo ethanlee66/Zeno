@@ -15,7 +15,7 @@
 //! Text runs of claude / codex start in a fresh empty 0700 temp dir removed afterwards; with a kept session they use the
 //! shared empty dir instead (claude finds its sessions by directory). A continued run has the same limits as a new one.
 use super::{BrainConfig, fast, providers::{self, CliRunResult}, sandbox::{self, SandboxHost, SandboxSpec}};
-use crate::{events::redact, runtime::{self, RunControl}, util::Result};
+use crate::{events::redact, runtime::{self, RunControl}, util::{self, Result}};
 use std::{path::{Path, PathBuf}, time::Instant};
 
 /// Error prefix for configurations without a sandboxed single shot.
@@ -120,7 +120,7 @@ fn cli_shot(
 }
 
 /// One Text shot on Fast Brain, whatever `plan` says: the caller has checked that the owner allows it.
-pub(super) fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunResult {
+pub(crate) fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunResult {
     let (fb, started) = (&cfg.fast_brain, Instant::now());
     let preview = format!("fast_brain {} {}", fb.provider, fast::effective_model(fb));
     let base = |ok, exit_code| CliRunResult {
@@ -131,7 +131,7 @@ pub(super) fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunR
     let mut res = match fast::complete_chat(root, fb, FAST_SYSTEM, &[fast::ChatTurnMessage::user(prompt)], &[]) {
         Ok(r) => CliRunResult {
             resolved_model: r.model, num_turns: Some(1), usage: r.usage, summary: redact(&r.text, 280),
-            full_text: providers::redact_secrets(&r.text), ..base(true, 0)
+            full_text: util::redact_secrets(&r.text), ..base(true, 0)
         },
         Err(e) => CliRunResult { error: Some(redact(&e, 240)), ..base(false, 1) },
     };

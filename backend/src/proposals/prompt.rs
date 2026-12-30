@@ -1,31 +1,12 @@
-//! The text a session starts with, and the plan and summary files it leaves behind.
-use super::{ActionProposal, CREATED_BY_TODO_ADE, SessionProposalPayload, records::domain_dir, valid_proposal_id};
+//! The text a session starts with.
+use super::{ActionProposal, CREATED_BY_TODO_ADE, SessionProposalPayload};
 use crate::{
-    brain::providers, i18n::Locale, projects::{self, ProjectRepo}, prompts, task_session::{self, SESSION_DIR}, util,
+    i18n::Locale, projects::{self, ProjectRepo}, prompts, records::task::{self, SESSION_DIR},
+    task_session,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(super) const DESIGN_PLAN_MAX: usize = 8000;
-/// `state/proposals/<domain>/<id>.summary.md`: the session's last assistant message (redacted), refreshed on
-/// every harvest (not `*.json`, so listings never load it).
-fn session_summary_path(root: &Path, domain: &str, id: &str) -> PathBuf { domain_dir(root, domain).join(format!("{id}.summary.md")) }
-pub(super) fn write_session_summary(root: &Path, domain: &str, id: &str, text: Option<&str>) {
-    let body = text.map(|t| providers::redact_secrets(t).trim().to_string()).unwrap_or_default();
-    let _ = util::atomic_write(&session_summary_path(root, domain, id), body.as_bytes());
-}
-/// Full final message of the card's session (falls back to the short `result_summary` for cards harvested before
-/// the summary file existed).
-pub fn read_session_summary(root: &Path, doc: &ActionProposal) -> Option<String> {
-    let full = valid_proposal_id(&doc.id).then(|| util::read_text(&session_summary_path(root, &doc.domain, &doc.id)).ok()).flatten();
-    full.filter(|t| !t.trim().is_empty())
-        .or_else(|| doc.receipt.as_ref().and_then(|r| r.result_summary.clone()).filter(|t| !t.trim().is_empty()))
-}
-
-/// `state/proposals/<domain>/<id>.design.md` (not `*.json`, so listings never load it).
-pub(crate) fn design_plan_path(root: &Path, domain: &str, id: &str) -> PathBuf { domain_dir(root, domain).join(format!("{id}.design.md")) }
-pub fn read_design_plan(root: &Path, domain: &str, id: &str) -> Option<String> {
-    valid_proposal_id(id).then(|| util::read_text(&design_plan_path(root, domain, id)).ok()).flatten().filter(|t| !t.trim().is_empty())
-}
 pub(super) fn repo_requires_design(root: &Path, repo_path: &str) -> bool {
     // An unreadable policy counts as the stricter one.
     crate::projects::verify_config_for(root, repo_path).map_or(true, |c| c.is_some_and(|c| c.require_design_first))
@@ -54,7 +35,7 @@ pub(super) fn dispatch_prompt_for_doc(root: &Path, doc: &ActionProposal, referen
     let mut out = String::new();
     if p.design_first { out.push_str(prompts::text(loc, "session.design_first")); }
     out.push_str(&prompt_body);
-    if p.task_session_version >= task_session::VERSION {
+    if p.task_session_version >= task::VERSION {
         out.push_str(reference);
         let dom_repos = projects::list_for_domain(root, &doc.domain).unwrap_or_default();
         out.push_str(&task_session::ade_chat_closing_sections_with_repos(loc, &p.inputs, &doc.domain, &dom_repos, ext_inputs_dir, external));
@@ -77,7 +58,7 @@ pub(super) fn dispatch_prompt_with_inputs(
     let mut out = String::new();
     if p.design_first { out.push_str(prompts::text(loc, "session.design_first")); }
     out.push_str(&p.prompt);
-    if p.task_session_version >= task_session::VERSION {
+    if p.task_session_version >= task::VERSION {
         out.push_str(reference);
         out.push_str(&task_session::closing_sections(loc, p.kind(), &p.acceptance, &p.inputs, checks, ext_inputs_dir, external));
     }
@@ -93,7 +74,7 @@ pub(crate) fn build_session_prompt(loc: Locale, p: &SessionProposalPayload) -> S
 /// provider — installed document skills asked for by the text or the input files, then the owner's working agreements
 /// (`memory::session_agreements`). Empty for pre-task-session cards.
 pub fn reference_block(root: &Path, domain: &str, p: &SessionProposalPayload) -> String {
-    if p.task_session_version < task_session::VERSION { return String::new(); }
+    if p.task_session_version < task::VERSION { return String::new(); }
     let loc = crate::runtime::locale(root);
     let text = format!("{}\n{}\n{}", p.title, p.prompt, p.acceptance.join("\n"));
     let skills = crate::skills::session_skills_text(prompts::text(loc, "session.reference.skills"), &crate::skills::match_session_skills(root, domain, &text));
@@ -105,6 +86,6 @@ pub fn reference_block(root: &Path, domain: &str, p: &SessionProposalPayload) ->
 /// Check commands a code task session is asked to run in its closing self-check (`verify::policy::check_commands`):
 /// task-session cards in a git repository only.
 pub(super) fn session_check_commands(root: &Path, p: &SessionProposalPayload, repo: &ProjectRepo) -> Vec<String> {
-    if p.task_session_version < task_session::VERSION || p.kind() == SESSION_DIR || !repo.is_git { return vec![]; }
+    if p.task_session_version < task::VERSION || p.kind() == SESSION_DIR || !repo.is_git { return vec![]; }
     crate::verify::policy::check_commands(root, &repo.path)
 }

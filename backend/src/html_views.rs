@@ -9,9 +9,8 @@
 //! with an opaque origin and no network (`web/src/components/html-view/htmlViewDocument.ts`).
 use crate::{
     http::Http,
-    chat_attachments::sniff_mime,
-    runners, tool_args,
-    util::{self, Result, s},
+    records::runner, tool_args,
+    util::{self, Result, s, sniff_mime},
 };
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
@@ -46,7 +45,7 @@ struct HtmlView {
 fn session_dir(root: &Path, session: &str) -> Option<PathBuf> {
     let session = session.trim();
     // `:` is valid in a runner session id but not in a Windows directory name.
-    runners::valid_session_id(session).then(|| root.join(DIR).join(session.replace(':', "_")))
+    runner::valid_session_id(session).then(|| root.join(DIR).join(session.replace(':', "_")))
 }
 
 /// Titles as a recorded tool call shows them (`tool_args`), so a title with something like `Key: …` in it still matches.
@@ -309,7 +308,7 @@ mod tests {
 
     #[test]
     fn the_tool_needs_a_conversation_and_stores_the_page_there() {
-        use crate::{api::Api, mcp::{self, McpActor, binding::{McpBinding, PERM_TODO_ADE}}};
+        use crate::{api_context::Api, mcp, mcp_binding::{McpActor, McpBinding, PERM_TODO_ADE}};
         let root = crate::testkit::root_with_domains(json!([{"id": "work", "label": "Work", "is_default": true}]));
         let mut api = Api::new(root.path());
         let rpc = |api: &mut Api, method: &str, params: Value| mcp::handle(api, &json!({"id": 1, "method": method, "params": params})).unwrap()["result"].clone();

@@ -80,7 +80,7 @@ pub struct RunLog {
 pub struct RunLogInit { pub session_id: String, pub domain: String, pub todo_id: Option<String>, pub origin: String, pub user: Value, pub permission_url: Option<String> }
 
 fn new_run_id() -> String {
-    let hex = crate::mcp::binding::new_run_token().unwrap_or_else(|_| crate::util::sha256(format!("{:?}{}", Instant::now(), std::process::id()), 32));
+    let hex = crate::mcp_binding::new_run_token().unwrap_or_else(|_| crate::util::sha256(format!("{:?}{}", Instant::now(), std::process::id()), 32));
     format!("r_{}", &hex[..16])
 }
 

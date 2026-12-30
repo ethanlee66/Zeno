@@ -12,7 +12,10 @@
 //! task session is `sess:<session>:<turn>` (owner); it only feeds the habits pass ([`session_turns`]) and is never part of
 //! [`for_domain_since`]: such messages steer an agent and are no facts. Depends only on util / config / the domain
 //! registry and the conversation store (proposal and verification files are read as raw JSON); never reads memory files.
-use crate::{chat::{ChatRecord, MAIN_SESSION_ID}, chat_rows, config::Domains, events, runners::managed_cli::ManagedSessionMeta, session_store, todos::Todos, util::{self, Result}};
+use crate::{
+    chat_rows, config::Domains, events, records::{chat::{ChatRecord, MAIN_SESSION_ID}, runner::ManagedSessionMeta},
+    session_store, todos::Todos, util::{self, Result},
+};
 use chrono::NaiveDate;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -26,7 +29,7 @@ const PENDING_DIR: &str = "state/chat_pending";
 const DECISIONS: &str = "state/decisions.json";
 const PROPOSALS_DIR: &str = "state/proposals";
 const VERIFICATIONS_DIR: &str = "state/verifications";
-/// `proposals::KIND_TASK_SESSION` (not imported: this module sits below proposals).
+/// The same as `records::card::KIND_TASK_SESSION`.
 const TASK_CARD_KIND: &str = "task_session";
 const HOOK_CHANNEL: &str = "inbound_hook";
 /// `next_input::VIA_OWNER` (not imported: this module sits below runners).
@@ -804,7 +807,7 @@ pub(crate) mod tests {
         let r = root.path();
         let rec = |content: &str, at: &str| ChatRecord { role: "user".into(), content: content.into(), at: at.into(), ..Default::default() };
         let messages = vec![rec("很早的话", "2026-10-01T08:00:00+08:00"), rec("窗口外的话", "2026-12-01T08:00:00+08:00"), rec("窗口里的话", "2026-12-08T08:00:00+08:00")];
-        session_store::chat::replace(r, &crate::chat::ChatSession { id: MAIN_SESSION_ID.into(), domain: "all".into(), archived_count: 2, messages, ..Default::default() });
+        session_store::chat::replace(r, &crate::records::chat::ChatSession { id: MAIN_SESSION_ID.into(), domain: "all".into(), archived_count: 2, messages, ..Default::default() });
         assert_eq!(resolve(r, &chat_evidence_id(MAIN_SESSION_ID, "很早的话")).unwrap().ts, "2026-10-01T08:00:00+08:00");
         assert_eq!(recent_chat_turns(r, MAIN_SESSION_ID, 2), vec![chat_evidence_id(MAIN_SESSION_ID, "窗口里的话"), chat_evidence_id(MAIN_SESSION_ID, "窗口外的话")]);
     }

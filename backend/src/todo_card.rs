@@ -1,7 +1,8 @@
 //! Message cards of open to-dos (docs/design/todo-card.md): the records, one file per workspace
-//! (`state/todo_cards/<domain>.json`). The to-do's markdown never knows about its card; `brain::todo_cards` writes them.
-use crate::{http::{self, Http}, util::{self, Lock, Result}};
+//! (`state/todo_cards/<domain>.json`). The to-do's markdown never knows about its card; `triage::todo_cards` writes them.
+use crate::{http::{self, Http}, next_input, records::scope::Scope, util::{self, Lock, Result}};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
 const DIR: &str = "state/todo_cards";
@@ -66,7 +67,7 @@ pub struct Entry {
     pub asked: String,
     /// The source message is the owner's own, so nobody waits for a reply.
     pub own: bool,
-    /// What the card was written from ([`crate::brain::todo_cards`]); another value makes it outdated.
+    /// What the card was written from ([`crate::triage::todo_cards`]); another value makes it outdated.
     pub basis: String,
     /// What the last attempt was made with, how many there were with it, and when that one started (Unix seconds).
     pub tried: String,
@@ -121,6 +122,15 @@ pub fn keep_domains(root: &Path, domains: &[&str]) {
 pub fn worded(root: &Path, domain: &str, todo_id: &str) -> Result<Vec<String>> {
     let Some(e) = load(root, domain)?.cards.remove(todo_id) else { return Ok(vec![]) };
     Ok(e.card.into_iter().flat_map(|c| c.actions).map(|a| a.prompt).chain(e.sent).collect())
+}
+
+/// Whether Zeno worded the message `body` sends to the to-do. The text decides, so an action stays Zeno's words when it is
+/// queued, retried or sent again, and becomes the owner's once they change it. With unreadable cards it counts as Zeno's:
+/// that unlocks nothing.
+pub fn worded_by_zeno(root: &Path, scope: &Scope, body: &Value) -> bool {
+    let Scope::Todo { domain, todo_id } = scope else { return false };
+    let message = util::s(&body["message"]);
+    worded(root, domain, todo_id).map_or(true, |all| all.iter().any(|t| next_input::same_text(t, &message)))
 }
 
 /// An action, marked used before it is sent, so a double click starts one turn.

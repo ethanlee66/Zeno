@@ -4,14 +4,15 @@ use super::{
     resident::{self, Profile},
 };
 use crate::{
-    brain::{BrainConfig, ChatPermissionMode, providers},
-    dispatch::turns,
+    brain::{BrainConfig, providers},
+    chat_turns,
     events,
-    i18n::Locale,
-    runners::{questions::{Question, choice_text}, trim_opt, valid_session_id, worktree_mgr},
+    git_tools, i18n::Locale,
+    mcp_binding, records::{chat::ChatPermissionMode, runner::valid_session_id},
+    runners::questions::{Question, choice_text},
     runtime,
     usage::TokenUsage,
-    util,
+    util::{self, trim_opt},
 };
 use std::{
     fs,
@@ -108,7 +109,7 @@ pub fn try_execute_chat_acp(
         .bind_session_id
         .as_deref()
         .filter(|sid| valid_session_id(sid))
-        .map(|sid| worktree_mgr::session_worktree_slot(root, sid));
+        .map(|sid| git_tools::session_worktree_slot(root, sid));
     if let Some(slot) = &wt_slot {
         let _ = fs::create_dir_all(slot);
         if !access.read_dirs.contains(slot) { access.read_dirs.push(slot.clone()); }
@@ -126,19 +127,19 @@ pub fn try_execute_chat_acp(
     }
     let mut mcp_env = vec![
         ("ZENO_ROOT".into(), root.to_string_lossy().into_owned()),
-        (crate::mcp::ENV_MCP_ACTOR.into(), "chat".into()),
+        (crate::mcp_binding::ENV_MCP_ACTOR.into(), "chat".into()),
     ];
     if util::valid_store_id(session_id.trim()) {
-        mcp_env.push((crate::mcp::ENV_CHAT_SESSION.into(), session_id.trim().into()));
+        mcp_env.push((crate::mcp_binding::ENV_CHAT_SESSION.into(), session_id.trim().into()));
     }
     if let Some(bsid) = channels.bind_session_id.as_deref().filter(|s| valid_session_id(s)) {
-        mcp_env.push((crate::mcp::binding::ENV_BIND_SESSION_ID.into(), bsid.into()));
+        mcp_env.push((crate::mcp_binding::ENV_BIND_SESSION_ID.into(), bsid.into()));
     }
     // The same in every turn of the topic, also in one that may not dispatch (the server refuses it): the tool server
     // stays as it is from turn to turn.
-    if let Some(url) = turns::url() {
-        mcp_env.push((turns::ENV_NONCE.into(), turns::nonce_of(session_id)));
-        mcp_env.push((turns::ENV_URL.into(), url));
+    if let Some(url) = chat_turns::url() {
+        mcp_env.push((mcp_binding::ENV_NONCE.into(), chat_turns::nonce_of(session_id)));
+        mcp_env.push((mcp_binding::ENV_URL.into(), url));
     }
     let mcp_servers = vec![AcpMcpServer {
         command: providers::mcp_binary_path().to_string_lossy().into_owned(),
@@ -216,7 +217,7 @@ pub fn try_execute_chat_acp(
     (sink.on_event)(providers::ChatStreamEvent::BlockEnd);
     let mut out = run(res.session_id, res.resolved_model.unwrap_or_else(|| cfg.model.clone()), res.usage);
     out.num_turns = Some(1);
-    let text = providers::redact_secrets(&res.full_text);
+    let text = util::redact_secrets(&res.full_text);
     if res.timed_out {
         out.exit_code = 124;
         out.error = Some("单轮对话执行已达超时上限，已产生的上下文已保留，可直接继续发送消息接着处理。".into());

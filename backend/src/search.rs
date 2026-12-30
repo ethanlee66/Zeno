@@ -5,10 +5,9 @@
 //! code-decided `direction` (`out` = the owner's own message, `in` = anyone else, empty = not a message) for evidence lookups.
 use crate::{
     http::Http,
-    chat::{ChatRecord, ChatSession, MAIN_SESSION_ID},
     chat_rows,
     events::{message_domain, redact},
-    session_store::{self, chat as store_chat},
+    records::chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, session_store::{self, chat as store_chat},
     todos::Todos,
     util::{self, Lock, Result, s},
 };
@@ -275,7 +274,7 @@ fn parse_markdown_chunks(root: &Path, path: &Path, domain: &str, channel: &str, 
 
 fn parse_note_chunks(path: &Path, domain: &str, rel_path: &str, mtime_sec: i64) -> Vec<DocRow> {
     let Ok(text) = util::read_text(path) else { return vec![]; };
-    let (fm, body_raw) = crate::notes::parse_frontmatter(&text);
+    let (fm, body_raw) = crate::note_vaults::parse_frontmatter(&text);
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| rel_path.into());
     let base_title = fm.title.unwrap_or(stem);
     let tag_suffix = if fm.tags.is_empty() {
@@ -481,7 +480,7 @@ fn sync_index_on(root: &Path, conn: &mut Connection, force_notes: bool) -> Resul
 
     let scan_notes = should_scan_notes(root, force_notes);
     if scan_notes {
-        for (abs_path, domain, rel_note) in crate::notes::index_files(root) {
+        for (abs_path, domain, rel_note) in crate::note_vaults::index_files(root) {
             let Some((mtime, size)) = file_sig(&abs_path) else { continue; };
             let key = format!("notes:{domain}:{rel_note}");
             seen_rel.insert(key.clone());
@@ -938,10 +937,10 @@ mod tests {
         let pers_v = vaults.path().join("PersonalVault");
         fs::create_dir_all(&work_v).unwrap();
         fs::create_dir_all(&pers_v).unwrap();
-        let mut cfg = crate::notes::NotesConfig::default();
-        cfg.domains.insert("work".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: work_v.to_string_lossy().into(), ..Default::default() });
-        cfg.domains.insert("personal".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: pers_v.to_string_lossy().into(), ..Default::default() });
-        crate::notes::config::save(root.path(), &cfg).unwrap();
+        let mut cfg = crate::note_vaults::NotesConfig::default();
+        cfg.domains.insert("work".into(), crate::note_vaults::DomainNotesConfig { enabled: true, root_dir: work_v.to_string_lossy().into(), ..Default::default() });
+        cfg.domains.insert("personal".into(), crate::note_vaults::DomainNotesConfig { enabled: true, root_dir: pers_v.to_string_lossy().into(), ..Default::default() });
+        crate::note_vaults::save(root.path(), &cfg).unwrap();
 
         util::atomic_write(&work_v.join("Architecture.md"), b"---\ntitle: \"Gateway Design\"\ntags: [arch, gateway]\n---\n\n## Routing\nWe use canary rollout for gateway traffic.\n").unwrap();
         util::atomic_write(&pers_v.join("Coffee.md"), b"# Coffee\nFavorite pour-over bean notes.\n").unwrap();

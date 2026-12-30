@@ -1,6 +1,6 @@
 //! DingTalk enterprise internal app collector (OAuth accessToken, Stream gateway probe, and user todos).
-use super::{CollectorState, arr, cfg_bool, git};
-use crate::util::{self, Result, s};
+use super::{CollectorState, cfg_bool, git};
+use crate::util::{self, Result, arr, s};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 

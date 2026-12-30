@@ -1,7 +1,7 @@
 //! Fast Brain HTTP/SSE LLM client (OpenAI-compatible, Anthropic, Gemini, Ollama) with Keychain secrets.
 use super::{BrainConfig, FastBrainConfig};
 use crate::{
-    domain_map, events::{array, message_domain, redact}, overview, runtime,
+    domain_map, events::{array, message_domain, redact}, inbox_rows, runtime,
     todos::Todos, usage::{self, TokenUsage, UsageRow}, util::{self, Result, s},
 };
 use serde_json::{Value, json};
@@ -112,7 +112,7 @@ pub fn resolve_api_key(root: &Path, cfg: &FastBrainConfig) -> Option<String> {
         }
     }
     let service = if cfg.keychain_service.trim().is_empty() { "zeno-fast-llm-api-key" } else { cfg.keychain_service.trim() };
-    (is_valid_keychain_service(service) && crate::platform::credential_store_supported()).then(|| util::keychain_get(root, service).ok()).flatten()
+    (is_valid_keychain_service(service) && crate::credentials::credential_store_supported()).then(|| crate::credentials::keychain_get(root, service).ok()).flatten()
 }
 
 pub fn is_local_endpoint(base_url: &str) -> bool {
@@ -129,16 +129,16 @@ pub fn save_keychain_key(root: &Path, service: &str, api_key: &str, clear: bool)
     if !is_valid_keychain_service(service) {
         return Err("keychain_service 格式无效（仅允许字母、数字、.、_、-，最多 64 位）".into());
     }
-    if !crate::platform::credential_store_supported() {
+    if !crate::credentials::credential_store_supported() {
         return Err("当前平台不支持系统凭据库；请通过环境变量配置 API Key".into());
     }
     if clear {
-        return crate::platform::credential_delete(root, service);
+        return crate::credentials::credential_delete(root, service);
     }
     let key = api_key.trim();
     if key.is_empty() { return Err("api_key 不能为空".into()); }
     if key.contains(['\n', '\r']) { return Err("api_key 不能包含换行符".into()); }
-    crate::platform::credential_set(root, service, key)
+    crate::credentials::credential_set(root, service, key)
 }
 
 pub fn overlay_llm_config(root: &Path, cfg: &mut BrainConfig) {
@@ -494,12 +494,12 @@ fn fallback_messages(root: &Path, source: &str, domain: &str, summary: &Value, c
 
 /// Text digest for the runs without a single shot of their own (every workspace at once, reminders …): it changes no
 /// to-dos. New messages of one workspace go through `triage::run_fast_brain_triage`.
-pub(super) fn fallback_digest(root: &Path, cfg: &BrainConfig, domain: &str, source: &str, summary: &Value) -> Result<(String, String, TokenUsage)> {
+pub(crate) fn fallback_digest(root: &Path, cfg: &BrainConfig, domain: &str, source: &str, summary: &Value) -> Result<(String, String, TokenUsage)> {
     let fb = &cfg.fast_brain;
     let todos_store = Todos::new(root);
     let reg = todos_store.registry()?;
     let single = reg.resolve(domain);
-    let recent_wechat = overview::wechat_rows(root, 24, 150);
+    let recent_wechat = inbox_rows::wechat_rows(root, 24, 150);
     let mut context_blocks = vec![];
     for d in reg.domains.iter().filter(|d| single.as_deref().is_none_or(|id| d.id == id)) {
         let open_todos: Vec<Value> = todos_store.list(&d.id, false)?.into_iter().take(15)

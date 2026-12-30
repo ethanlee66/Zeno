@@ -3,7 +3,7 @@ use crate::{chat_rows, config::Domains, i18n::{Locale, tr}, perf_cache, util::{s
 use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDate, Timelike};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, path::PathBuf, sync::LazyLock};
+use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, path::{Path, PathBuf}, sync::LazyLock};
 
 mod cache;
 use cache::CachedTodoItem;
@@ -758,6 +758,12 @@ impl Todos {
     }
     pub fn decision_history(&self) -> Result<Value> { self.decision_doc() }
     pub fn decisions(&self, date: &str) -> Result<Value> { Ok(self.decision_doc()?.get(date).filter(|v| v.is_object()).cloned().unwrap_or(json!({}))) }
+}
+
+pub fn converted_for_domain(root: &Path, domain: &str) -> Result<BTreeSet<String>> {
+    let path = root.join("todos").join(format!("{domain}.md"));
+    if !path.is_file() { return Ok(BTreeSet::new()); }
+    Ok((*Todos::new(root).cached_file(domain)?.converted_ids).clone())
 }
 
 #[cfg(test)]

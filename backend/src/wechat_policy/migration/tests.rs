@@ -265,7 +265,7 @@ fn search_and_message_views_apply_the_moved_policy() {
     put(r, OLD_FILE, &json!({"deny_chats": ["Casino"]}));
     let row = |id: &str, chat: &str| json!({"id": id, "domain": "work", "chat_name": chat, "sender": "A", "direction": "in", "timestamp": util::iso_now(), "content": "rollout plan", "source": "wxvault3"});
     util::append_jsonl(&r.join(format!("inbox/wechat/processed-{}.jsonl", chrono::Local::now().format("%Y-%m-%d"))), &[row("wx3:1", "Team"), row("wx3:2", "Casino")]).unwrap();
-    let search = || crate::mcp::handle(&mut crate::api::Api::new(r), &json!({"id": 1, "method": "tools/call", "params": {"name": "zeno_search_wechat", "arguments": {"domain": "work", "keyword": "rollout"}}})).unwrap().to_string();
+    let search = || crate::mcp::handle(&mut crate::api_context::Api::new(r), &json!({"id": 1, "method": "tools/call", "params": {"name": "zeno_search_wechat", "arguments": {"domain": "work", "keyword": "rollout"}}})).unwrap().to_string();
     let request = || Request { day: chrono::Local::now().format("%Y-%m-%d").to_string(), days: 1, operation: Operation::All };
     // One store all along, as in a running server: what it cached must not outlive the move.
     let mut store = Store::new(r);

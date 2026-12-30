@@ -2,15 +2,12 @@
 //! - [`process`]: child isolation, process-group / Job Object tree cleanup, liveness, signal handlers.
 //! - [`fs`]: symlink-safe regular reads, opaque file fingerprints, permissions, scoped views, bounded dir sizing.
 //! - [`exec`]: `PATH` / `PATHEXT` resolution and Windows-aware `Command` construction.
-//! - [`cred`]: macOS Keychain (`security` CLI) and Windows Credential Manager (`keyring`).
 //! - [`proxy`]: OS system proxy detection (Windows WinINET & macOS `scutil`).
-pub mod cred;
 pub mod exec;
 pub mod fs;
 pub mod process;
 pub mod proxy;
 
-pub use cred::{credential_delete, credential_get_exact, credential_set, credential_store_supported};
 pub use exec::{
     command, has_path_sep, is_executable, join_paths, resolve_explicit_binary, resolve_in_dirs, split_paths,
 };
@@ -25,11 +22,12 @@ pub use process::{
 };
 pub use proxy::{SystemProxy, refresh_system_proxy, system_proxy};
 
-use crate::util::Result;
 use std::{
     env, io,
     path::{Path, PathBuf},
 };
+
+type Result<T> = std::result::Result<T, String>;
 
 pub fn home_dir() -> PathBuf {
     if let Some(h) = env::var_os("HOME").filter(|v| !v.is_empty()) {
@@ -72,6 +70,12 @@ pub fn default_state_dir() -> PathBuf {
             .map(|d| d.join("zeno"))
             .unwrap_or_else(|| home_dir().join(".local/state/zeno"))
     }
+}
+
+/// The checkout this binary was compiled from (`CARGO_MANIFEST_DIR/..`).
+pub fn build_code_dir() -> PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest.parent().unwrap_or(manifest).to_path_buf()
 }
 
 /// Canonicalizes `path` while stripping Windows `\\?\` verbatim prefixes so external tools (`git`, Node/AI CLIs)

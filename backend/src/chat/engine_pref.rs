@@ -1,9 +1,10 @@
 //! Which engine and model answer a chat, and whether that choice is allowed.
 use super::EnginePref;
 use crate::{
-    brain::{self, fast, providers}, events::redact, http::Http,
-    runners::{self, ModelCatalog, agy, external::external_entries, registry}, task_models, task_session::SESSION_DIR,
-    util::{self, Result, s}, verify::config::{ModelSel, model_sel_from_value},
+    brain::{self, fast, providers::{self, agy}}, events::redact, http::Http,
+    records::{coding_loop::{ModelSel, model_sel_from_value}, task::SESSION_DIR},
+    runners::{self, ModelCatalog, external::external_entries, registry}, task_models,
+    util::{self, Result, s},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -155,7 +156,7 @@ pub fn engines(root: &Path) -> Result<Http> {
         Ok(loaded) => loaded,
         Err(e) => return Ok(crate::http::error(500, redact(&e, 200))),
     };
-    let (catalog, for_tasks) = runners::chat_models(root);
+    let (catalog, for_tasks) = task_models::chat_models(root);
     let selected = || task_models::resolve_listed(root, SESSION_DIR, &catalog).0;
     let mut out = json!({"ok": true, "default": default_pref(root, &cfg, selected), "chat_permission_mode": cfg.chat_permission_mode});
     if let Some(all_providers) = for_tasks {

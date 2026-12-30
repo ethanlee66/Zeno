@@ -82,7 +82,7 @@ pub fn resolve_root_with(env_root: Option<String>, build_code_dir: &Path, home: 
 /// [`resolve_root_with`] for this process: `ZENO_ROOT` / `JARVIS_ROOT`, the build checkout, `$HOME/ZenoData`.
 pub fn resolve_root() -> (PathBuf, RootSource) {
     let home = crate::platform::home_dir();
-    resolve_root_with(env_compat("ROOT"), &crate::runtime::build_code_dir(), (!home.as_os_str().is_empty()).then_some(home))
+    resolve_root_with(env_compat("ROOT"), &crate::platform::build_code_dir(), (!home.as_os_str().is_empty()).then_some(home))
 }
 
 /// Default `--root` for the binaries when neither the flag nor `ZENO_ROOT` (clap's own env) is set.
@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn mcp_serves_legacy_tool_names_and_uris_but_lists_only_new_names() {
-        use crate::{api::Api, mcp::handle, util::{self, s}};
+        use crate::{api_context::Api, mcp::handle, util::{self, s}};
         use serde_json::json;
         let root = util::test_root();
         let mut api = Api::new(root.path());

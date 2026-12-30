@@ -1,6 +1,6 @@
 # 待办的消息卡片
 
-> **English summary:** An open to-do with a source message is shown as a message card: who asked for what, where it stands, the code the agent has changed, up to three actions a click starts in the to-do's session, and a reply draft when the answer is already known. The card is written again when the to-do gets new messages or a turn of its session ends. An action has a short label and a complete instruction; one about code names its repository and files that git has really found, and works in that repository. `backend/src/brain/todo_cards.rs` writes the cards in the background with tool-less calls; `backend/src/todo_card.rs` stores them outside the to-do's markdown. Nothing is ever sent, and a click never counts as the owner's own words. The document below is in Chinese.
+> **English summary:** An open to-do with a source message is shown as a message card: who asked for what, where it stands, the code the agent has changed, up to three actions a click starts in the to-do's session, and a reply draft when the answer is already known. The card is written again when the to-do gets new messages or a turn of its session ends. An action has a short label and a complete instruction; one about code names its repository and files that git has really found, and works in that repository. `backend/src/triage/todo_cards.rs` writes the cards in the background with tool-less calls; `backend/src/todo_card.rs` stores them outside the to-do's markdown. Nothing is ever sent, and a click never counts as the owner's own words. The document below is in Chinese.
 
 > 状态：已实现（2026-12-28）。
 > 本文件不含任何凭据或个人数据；示例均为占位。
@@ -10,7 +10,7 @@
 - 每个工作区一个文件 `state/todo_cards/<domain>.json`，按待办 id 存卡片。待办的 markdown 不变，也不知道卡片的存在。
 - `lead`（发送人、会话、时间、消息 id、飞书会话链接）来自来源消息，不经过模型。`body`、`actions`、`reply_points` 由模型写，`written_at` 是写成的时间。
 - 文件带 `version`。格式变了就不读旧文件，所有卡片重写一遍，不做兼容。
-- `todo_card.rs` 只管存取；`brain/todo_cards.rs` 决定何时写并写出内容，其下 `replies.rs` 判断主人是否已回复，`code.rs` 找文件，`api.rs` 是读取接口。
+- `todo_card.rs` 只管存取；`triage/todo_cards.rs` 决定何时写并写出内容，其下 `replies.rs` 判断主人是否已回复，`code.rs` 找文件，`api.rs` 是读取接口。
 - 待办被删除或工作区不存在时，卡片一起清掉。合并工作区后，卡片在目标工作区重写。
 
 ## 2. 什么时候写、什么时候重写

@@ -3,10 +3,10 @@ use super::{
     TaskRunner, agy::AgyRunner, claude::ClaudeRunner, codex::CodexRunner,
     external::{self, ExternalRunner, ExternalRunnerConfig},
     fast::FastRunner,
-    opencode::OpenCodeRunner, package, trim_opt, valid_runner_name, worktree_mgr,
+    opencode::OpenCodeRunner, package, trim_opt, valid_runner_name,
 };
 use crate::{
-    http::Http,
+    git_tools, http::Http,
     runtime,
     util::{self, Result, s},
 };
@@ -89,7 +89,7 @@ pub fn resolve(root: &Path, runner_id: Option<&str>) -> Result<Box<dyn TaskRunne
 }
 
 pub fn all_worktree_roots(root: &Path) -> Vec<PathBuf> {
-    let mut roots = vec![worktree_mgr::default_worktree_root(root)];
+    let mut roots = vec![git_tools::default_worktree_root(root)];
     let home = util::home_dir();
     for runner in all(root) {
         if runner.id() == "fast" || runner.is_available(root).is_err() { continue; }

@@ -3,8 +3,8 @@
 //! Supports per-domain profile isolation via `WECOM_CLI_CONFIG_DIR`, parallel read-only sync of todos, calendar
 //! schedules, meetings, AI Bot sessions, optional approvals, and tail-bounded ingestion of realtime events written
 //! by `wecom-stream`.
-use super::{CollectorState, arr, cfg_bool, cfg_i64, first_present};
-use crate::{runtime, util::{self, Result, s}};
+use super::{CollectorState, cfg_bool, cfg_i64, first_present};
+use crate::{runtime, util::{self, Result, arr, s}};
 use chrono::{Duration, Local};
 use serde_json::{Value, json};
 use std::{

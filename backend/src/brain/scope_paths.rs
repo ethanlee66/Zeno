@@ -29,7 +29,7 @@ pub fn for_run(root: &Path, domain: &str) -> Result<Option<ScopePaths>> {
     allow_read.extend([root.join(format!("todos/{id}.md")), root.join(own.inbox.trim_end_matches('/'))]);
     allow_read.extend(mem_read);
     allow_read.extend(crate::projects::list_for_domain(root, &id).unwrap_or_default().into_iter().filter(|r| r.exists).map(|r| PathBuf::from(r.path)));
-    allow_read.extend(crate::notes::scoped_root_for_domain(root, &id).filter(|p| p.exists()));
+    allow_read.extend(crate::note_vaults::scoped_root_for_domain(root, &id).filter(|p| p.exists()));
 
     let mut deny_read: Vec<PathBuf> = ALWAYS_DENY.iter().map(|r| root.join(r)).collect();
     deny_read.extend(mem_deny);
@@ -54,7 +54,7 @@ fn domain_paths(root: &Path, id: &str, inbox: &str, repos: Vec<PathBuf>) -> Vec<
     let mut out = vec![root.join(format!("todos/{id}.md")), root.join(inbox.trim_end_matches('/'))];
     out.extend(todo_archives(root, id));
     out.extend(repos);
-    out.extend(crate::notes::scoped_root_for_domain(root, id));
+    out.extend(crate::note_vaults::scoped_root_for_domain(root, id));
     out
 }
 
@@ -213,10 +213,10 @@ mod tests {
         let studio_v = vaults.path().join("StudioVault");
         fs::create_dir_all(&work_v).unwrap();
         fs::create_dir_all(&studio_v).unwrap();
-        let mut cfg = crate::notes::NotesConfig::default();
-        cfg.domains.insert("company".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: work_v.to_string_lossy().into(), ..Default::default() });
-        cfg.domains.insert("studio".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: studio_v.to_string_lossy().into(), ..Default::default() });
-        crate::notes::config::save(root.path(), &cfg).unwrap();
+        let mut cfg = crate::note_vaults::NotesConfig::default();
+        cfg.domains.insert("company".into(), crate::note_vaults::DomainNotesConfig { enabled: true, root_dir: work_v.to_string_lossy().into(), ..Default::default() });
+        cfg.domains.insert("studio".into(), crate::note_vaults::DomainNotesConfig { enabled: true, root_dir: studio_v.to_string_lossy().into(), ..Default::default() });
+        crate::note_vaults::save(root.path(), &cfg).unwrap();
 
         let sc = for_run(root.path(), "studio").unwrap().unwrap();
         assert!(has(&sc.allow_read, "StudioVault"));

@@ -1,12 +1,12 @@
 //! The one composing step behind every reply draft (docs/design/reply-voice.md): Ask Zeno (`zeno_draft_reply`), to-do
-//! sessions (`zeno_save_todo_draft`), deliveries (`task_session::draft_reply`) and to-do cards (`brain::todo_cards`).
+//! sessions (`zeno_save_todo_draft`), deliveries (`task_session::draft_reply`) and to-do cards (`triage::todo_cards`).
 //! Fresh tool-less sandboxed single shot (the configured brain's `Need::Text` engine, see `brain::oneshot::plan`) with
 //! target-domain context only: the points, the owner's own messages as tone reference ([`crate::reply_voice`]) and the
 //! messages being answered. The output is checked against its sources.
 use crate::{
     brain::{self, BrainConfig, providers},
-    events, i18n::Locale, memory, outbox, prompts,
-    reply_voice::{self, Level, Voice, VoiceInfo},
+    events, i18n::Locale, memory, outbox::{self, Level, VoiceInfo}, prompts,
+    reply_voice::{self, Voice},
     search,
     todos::Todos,
     usage::{self, UsageRow},
@@ -26,7 +26,7 @@ const MSG_CHARS: usize = 400;
 pub const MAX_STYLE_CHARS: usize = 300;
 
 fn clip_clean(text: &str, max: usize) -> String { util::clip(&util::clean(text), max) }
-fn msg_text(m: &search::IndexedMessage) -> String { clip_clean(&providers::redact_secrets(&m.body), MSG_CHARS) }
+fn msg_text(m: &search::IndexedMessage) -> String { clip_clean(&util::redact_secrets(&m.body), MSG_CHARS) }
 fn msg_line(m: &search::IndexedMessage) -> String { format!("- [{}] {} / {}: {}", m.ts, m.chat, m.sender, msg_text(m)) }
 
 /// One message to write.
@@ -75,9 +75,9 @@ fn gather(root: &Path, job: &Job) -> Result<DomainContext> {
     let recent = util::retained_tail(recent, MAX_RECENT);
     let todo = draft.todo_id.as_deref().map(str::trim).filter(|t| !t.is_empty())
         .map(|tid| Todos::new(root).get(domain, tid)).transpose()?.flatten()
-        .map(|t| clip_clean(&providers::redact_secrets(&t.text), 300));
+        .map(|t| clip_clean(&util::redact_secrets(&t.text), 300));
     let query = std::iter::once(job.points).chain(sources.iter().map(|m| m.body.as_str())).collect::<Vec<_>>().join("\n");
-    let facts = memory::inject_draft(root, domain, &query).iter().map(|f| clip_clean(&providers::redact_secrets(f), 200)).collect();
+    let facts = memory::inject_draft(root, domain, &query).iter().map(|f| clip_clean(&util::redact_secrets(f), 200)).collect();
     // No samples only costs tone, never the draft.
     let voice = reply_voice::sample(root, domain, &draft.channel, &draft.to, &sources)
         .inspect_err(|e| events::log_warn(root, &format!("Reply voice samples unavailable (domain={domain}): {}", events::redact(e, 160)))).unwrap_or_default();
@@ -97,7 +97,7 @@ fn voice_block(loc: Locale, voice: &Voice) -> String {
     out.push_str(t("draft.h.voice"));
     if voice.level == Level::Mixed { out.push_str(&prompts::tr(loc, "draft.voice.mixed", &[("n", &voice.own_turns.to_string())])); }
     for turn in &voice.turns {
-        let line = turn.iter().flat_map(|b| b.lines()).map(|l| util::clean(&providers::redact_secrets(l))).collect::<Vec<_>>().join(" ⏎ ");
+        let line = turn.iter().flat_map(|b| b.lines()).map(|l| util::clean(&util::redact_secrets(l))).collect::<Vec<_>>().join(" ⏎ ");
         out.push_str(&format!("- {line}\n"));
     }
     out
@@ -110,10 +110,10 @@ fn build_prompt(loc: Locale, domain_label: &str, job: &Job, ctx: &DomainContext)
         c => crate::chat_rows::of_kind(c).map(|k| format!("{} ", k.label)).unwrap_or_default(),
     };
     let mut p = prompts::tr(loc, "draft.head", &[
-        ("to", &clip_clean(&job.draft.to, 100)), ("channel", &channel), ("domain_label", domain_label), ("intent", &providers::redact_secrets(job.points)),
+        ("to", &clip_clean(&job.draft.to, 100)), ("channel", &channel), ("domain_label", domain_label), ("intent", &util::redact_secrets(job.points)),
     ]);
     for (key, text) in [("draft.style", job.style), ("draft.reply_style", ctx.reply_style.as_str())] {
-        if !text.is_empty() { p.push_str(&prompts::tr(loc, key, &[("text", &providers::redact_secrets(text))])); }
+        if !text.is_empty() { p.push_str(&prompts::tr(loc, key, &[("text", &util::redact_secrets(text))])); }
     }
     p.push_str(&voice_block(loc, &ctx.voice));
     for (title, msgs) in [(t("draft.h.sources"), &ctx.sources), (t("draft.h.recent"), &ctx.recent)] {
@@ -290,7 +290,7 @@ pub(crate) fn compose_with(root: &Path, mut input: outbox::NewDraft, style: &str
     input.to = util::clean(&input.to);
     if input.to.is_empty() { return Err("to 不能为空".into()); }
     if input.to.chars().count() > outbox::MAX_TO_CHARS { return Err(format!("to 超过 {} 字", outbox::MAX_TO_CHARS)); }
-    input.channel = crate::api::choice(&input.channel, "channel", &outbox::channels(), "other")?.to_string();
+    input.channel = crate::util::choice(&input.channel, "channel", &outbox::channels(), "other")?.to_string();
     input.intent = input.intent.trim().to_string();
     if input.intent.is_empty() { return Err("intent 不能为空：请传回复要点".into()); }
     if input.intent.chars().count() > outbox::MAX_TEXT_CHARS { return Err(format!("intent 超过 {} 字", outbox::MAX_TEXT_CHARS)); }
@@ -324,7 +324,7 @@ pub(crate) fn compose_for_todo_with(root: &Path, input: outbox::NewDraft, style:
     outbox::upsert_for_todo(root, draft)
 }
 
-/// The reply on a to-do's card (`brain::todo_cards`): `input.text` holds only the points, so nothing is saved when
+/// The reply on a to-do's card (`triage::todo_cards`): `input.text` holds only the points, so nothing is saved when
 /// writing fails. `old` gets the new text instead of a second draft. `None`: the to-do got a draft in the meantime, or
 /// `old` was touched; both stay as they are.
 pub(crate) fn compose_for_card(root: &Path, input: outbox::NewDraft, old: Option<&outbox::Draft>, cfg: &BrainConfig) -> Result<Option<outbox::Draft>> {

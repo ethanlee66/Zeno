@@ -1,13 +1,13 @@
 //! HTTP endpoints of dispatches and child topics (shapes: design §12).
 use super::{
     hooks, queue,
-    store::{self, Dispatch, Refused, State},
-    turns, validate, views,
+    store::{self, Refused},
+    validate, views,
 };
 use crate::{
-    http::{Http, error, error_code, error_tr},
-    chat, i18n, proposals,
-    sessions::queue as session_queue,
+    card_store, chat_log, chat_turns, http::{Http, error, error_code, error_tr},
+    i18n,
+    records::{chat::MAIN_SESSION_ID, dispatch::{Child, Dispatch, State}}, session_queue, sessions::{self, dispatched::target_refusal},
     util::{self, Result, s},
 };
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ pub fn dispatch_api(root: &Path, body: &Value) -> Result<Http> {
     let items = body["items"].as_array().cloned().unwrap_or_default();
     Ok(match super::dispatch(root, &nonce, &items) {
         Ok(done) => {
-            for f in done.iter().filter_map(|o| o.frame.clone()) { turns::announce(&nonce, f); }
+            for f in done.iter().filter_map(|o| o.frame.clone()) { chat_turns::announce(&nonce, f); }
             (200, json!({"ok": true, "results": done.into_iter().map(|o| o.result).collect::<Vec<_>>()}))
         }
         Err((code, why)) => error_code(400, code, why),
@@ -62,10 +62,10 @@ pub fn stop_api(root: &Path, body: &Value) -> Result<Http> {
     let d = store::dispatch(root, &id).unwrap_or(d);
     match (d.state, child, d.proposal_id.as_deref()) {
         (State::Running, Some(c), Some(pid)) => {
-            let (code, out) = proposals::stop_session_api(root, &json!({"domain": c.target.domain, "id": pid}))?;
+            let (code, out) = sessions::stop_api(root, &json!({"domain": c.target.domain, "id": pid}))?;
             if code != 200 { return Ok((code, out)); }
             // The turn may have ended just before the stop; then the record already says how.
-            if let Ok(Some(p)) = proposals::read_proposal(root, &c.target.domain, pid) { hooks::on_stopped(root, &p); }
+            if let Ok(Some(p)) = card_store::read_proposal(root, &c.target.domain, pid) { hooks::on_stopped(root, &p); }
             answer(root, &id)
         }
         (State::Sending | State::Queued | State::Waiting, ..) => Ok(error_tr(root, 409, "dispatch_starting", &[])),
@@ -82,7 +82,7 @@ pub fn retry_api(root: &Path, body: &Value) -> Result<Http> {
     let Some(child) = store::child(root, &old.child_id) else { return Ok(child_missing(root)) };
     let scope = child.target.scope();
     if scope.is_none() && old.new.is_none() { return Ok(child_missing(root)); }
-    if let Some(why) = validate::target_refusal(root, scope.as_ref()) { return Ok(error_code(409, "dispatch_refused", why)); }
+    if let Some(why) = target_refusal(root, scope.as_ref()) { return Ok(error_code(409, "dispatch_refused", why)); }
     let again = Dispatch {
         message: old.message.clone(), plan_only: old.plan_only, chat_session: child.parent_chat.clone(), run_id: old.run_id.clone(), index: old.index,
         context: old.context.clone(), inputs: old.inputs.clone(), new: old.new.clone(), child_id: child.id.clone(), ..Default::default()
@@ -105,7 +105,7 @@ pub fn child_api(root: &Path, id: &str) -> Result<Http> {
     })
 }
 
-fn change_child(root: &Path, body: &Value, f: impl FnOnce(&mut store::Child)) -> Result<Http> {
+fn change_child(root: &Path, body: &Value, f: impl FnOnce(&mut Child)) -> Result<Http> {
     let id = id_of(body);
     if store::update_child(root, &id, |c| { f(c); true }).is_none() { return Ok(child_missing(root)); }
     child_api(root, &id)
@@ -117,7 +117,7 @@ pub fn hide_api(root: &Path, body: &Value) -> Result<Http> { change_child(root, 
 
 /// `POST /api/chat/children/rename {id, title}`: 1 to 60 characters; a to-do's topic is named by the to-do.
 pub fn rename_api(root: &Path, body: &Value) -> Result<Http> {
-    let title = crate::brain::providers::redact_secrets(&util::clean(&s(&body["title"])));
+    let title = crate::util::redact_secrets(&util::clean(&s(&body["title"])));
     if title.is_empty() || title.chars().count() > validate::TITLE_MAX_CHARS { return Ok(error_tr(root, 400, "child_title", &[])); }
     let Some(c) = store::child(root, &id_of(body)) else { return Ok(child_missing(root)) };
     if c.target.todo_id.is_some() { return Ok(error(400, i18n::t(root, "err.child_title_todo", &[]))); }
@@ -127,7 +127,7 @@ pub fn rename_api(root: &Path, body: &Value) -> Result<Http> {
 /// Adds each topic's `children` to the `GET /api/chat/sessions` listing.
 pub fn add_children(root: &Path, listing: &mut Value) {
     let Some(rows) = listing["sessions"].as_array_mut() else { return };
-    let mut by_topic = views::by_topic(root, |sid| sid == chat::MAIN_SESSION_ID || chat::session_exists(root, sid));
+    let mut by_topic = views::by_topic(root, |sid| sid == MAIN_SESSION_ID || chat_log::session_exists(root, sid));
     for row in rows {
         let mine = by_topic.remove(row["id"].as_str().unwrap_or_default()).unwrap_or_default();
         row["children"] = json!(mine);

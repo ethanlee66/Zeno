@@ -1,5 +1,5 @@
 use super::*;
-use crate::testkit::root_with_domains;
+use crate::{attachment_store::cache_dir, testkit::root_with_domains};
 
 fn root() -> tempfile::TempDir {
     root_with_domains(json!([
@@ -343,7 +343,7 @@ fn feishu_markdown_inline_images_sibling_screenshots_and_todo_uploads_work() {
     assert!(lookup(r, "work", &format!("upload:{tid}"), &meta.sha256).is_some(), "open todo keeps uploaded file");
     // A session without a to-do has files of its own, also in its workspace only.
     let card = |domain: &str| crate::proposals::create_session_proposal(r, crate::proposals::CreateSessionProposalInput {
-        domain: domain.into(), title: "t".into(), prompt: "p".into(), workspace_kind: Some(crate::task_session::SESSION_DIR.into()), ..Default::default()
+        domain: domain.into(), title: "t".into(), prompt: "p".into(), workspace_kind: Some(crate::records::task::SESSION_DIR.into()), ..Default::default()
     }).unwrap().id;
     let pid = card("work");
     assert!(store_upload(r, "side", &pid, "a.txt", b"a").is_err() && store_upload(r, "work", "p_none", "a.txt", b"a").is_err());

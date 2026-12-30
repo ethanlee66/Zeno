@@ -1,9 +1,10 @@
 //! Domain aliases and ordered chat rules. Configuration never comes from query parameters.
-use crate::{files::Files, store::StoreError};
-use fancy_regex::Regex;
+use crate::{files::Files, store_error::StoreError};
 use serde::Serialize;
 use serde_json::Value;
 use std::{collections::{HashMap, HashSet}, path::{Component, Path, PathBuf}};
+
+pub use crate::chat_pattern::Pattern;
 
 /// Longest `reply_style` of a domain, in characters.
 pub const MAX_REPLY_STYLE_CHARS: usize = 300;
@@ -27,7 +28,7 @@ pub fn example(name: &str) -> Option<&'static str> {
 /// Built-in registry of a data root without `config/domains.json`: one default `personal` pool,
 /// labelled in the root's locale. The file is only written once the owner customises it or adds a second domain.
 pub fn builtin_domains(root: &Path) -> Value {
-    let label = match crate::runtime::locale(root) { crate::i18n::Locale::ZhCn => "个人", crate::i18n::Locale::En => "Personal" };
+    let label = match crate::locale::locale(root) { crate::locale::Locale::ZhCn => "个人", crate::locale::Locale::En => "Personal" };
     serde_json::json!({"version": 1, "domains": [{
         "id": "personal", "label": label, "color": "#d97706", "inbox_dir": "inbox/personal",
         "work": false, "is_default": true, "calendar": true, "description": "",
@@ -172,35 +173,6 @@ impl Domains {
     pub fn message_domain(&self, raw: &str) -> Option<String> {
         if raw.is_empty() { return Some(self.default_domain().id.clone()); }
         self.resolve(raw).or_else(|| self.domains.iter().find(|d| d.inbox_key == raw).map(|d| d.id.clone()))
-    }
-}
-
-enum Matcher { Literal(String), Regex(Box<Regex>) }
-pub struct Pattern { pub source: String, matcher: Matcher }
-
-impl Pattern {
-    pub fn compile(value: &str) -> Result<Option<Self>, StoreError> {
-        let value = value.trim();
-        if value.is_empty() { return Ok(None); }
-        let matcher = match value.strip_prefix("re:") {
-            Some(pat) => Matcher::Regex(Box::new(Regex::new(&format!("(?i){pat}")).map_err(|_| StoreError::UnsupportedRule)?)),
-            None => Matcher::Literal(value.to_lowercase()),
-        };
-        Ok(Some(Self { source: value.into(), matcher }))
-    }
-
-    pub fn matches(&self, value: &str) -> Result<bool, StoreError> {
-        match &self.matcher {
-            Matcher::Literal(pat) => Ok(value.to_lowercase().contains(pat)),
-            Matcher::Regex(pat) => pat.is_match(value).map_err(|_| StoreError::UnsupportedRule),
-        }
-    }
-
-    pub fn matches_with_lower(&self, value: &str, lower: &str) -> Result<bool, StoreError> {
-        match &self.matcher {
-            Matcher::Literal(pat) => Ok(lower.contains(pat)),
-            Matcher::Regex(pat) => pat.is_match(value).map_err(|_| StoreError::UnsupportedRule),
-        }
     }
 }
 

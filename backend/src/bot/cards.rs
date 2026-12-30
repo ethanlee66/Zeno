@@ -1,5 +1,5 @@
 //! Feishu Interactive Card (Schema 2.0) builders for Zeno private assistant Bot.
-use crate::{i18n::{Locale, tr}, proposals::{ActionProposal, SessionExecutionReceipt}, util};
+use crate::{i18n::{Locale, tr}, records::card::{ActionProposal, SessionExecutionReceipt}, util};
 use serde_json::{Value, json};
 
 /// Feishu interactive card JSON is limited to ~30KB; long markdown is clipped by UTF-8 bytes
@@ -112,7 +112,7 @@ pub fn reminder_card(loc: Locale, domain: &str, domain_label: &str, todo_id: &st
 }
 
 pub fn session_finished_card(loc: Locale, proposal: &ActionProposal, domain_label: &str, status_label: &str, summary: &str) -> Value {
-    let failed = proposal.receipt.as_ref().is_some_and(crate::proposals::SessionExecutionReceipt::session_failed);
+    let failed = proposal.receipt.as_ref().is_some_and(crate::records::card::SessionExecutionReceipt::session_failed);
     let template = if failed { "orange" } else { "green" };
     let mut lines = task_repo_lines(loc, proposal);
     lines.push(t1(loc, "card.status_line", "status", status_label));
@@ -126,11 +126,11 @@ pub fn session_finished_card(loc: Locale, proposal: &ActionProposal, domain_labe
 
 /// Memory proposals with several ops are reviewed op by op in the console: the card offers only "全部驳回".
 /// A single op (or a skill / legacy proposal) keeps one-click approval unless its content is clipped.
-pub fn evolution_proposal_card(loc: Locale, proposal: &crate::evolution::EvolutionProposal, status_override: Option<&str>) -> Value {
+pub fn evolution_proposal_card(loc: Locale, proposal: &crate::records::evolution::EvolutionProposal, status_override: Option<&str>) -> Value {
     let status = status_override.unwrap_or(proposal.status.as_str());
     let kind_label = t(loc, match proposal.kind.as_str() {
-        crate::evolution::KIND_MEMORY_UPDATE => "card.evo.memory",
-        crate::evolution::KIND_NOTE_EDIT => "card.evo.note",
+        crate::records::evolution::KIND_MEMORY_UPDATE => "card.evo.memory",
+        crate::records::evolution::KIND_NOTE_EDIT => "card.evo.note",
         _ => "card.evo.skill",
     });
     let (template, badge) = match status {
@@ -194,12 +194,12 @@ mod tests {
     #[test]
     fn evolution_card_single_op_one_click_multi_op_console_only() {
         let mut p = sample_evo("personal");
-        p.ops = vec![crate::evolution::registry::ProposalOp::new(json!({"op": {"op": "append", "text": "a"}}), "- a".into())];
+        p.ops = vec![crate::records::evolution::ProposalOp::new(json!({"op": {"op": "append", "text": "a"}}), "- a".into())];
         p.content = "- a".into();
         let single = evolution_proposal_card(Locale::ZhCn, &p, None);
         let approve = single.to_string();
         assert!(approve.contains("evo_approve") && approve.contains(&p.ops[0].id) && approve.contains("\"驳回\""));
-        p.ops.push(crate::evolution::registry::ProposalOp::new(json!({"op": {"op": "append", "text": "b"}}), "- b".into()));
+        p.ops.push(crate::records::evolution::ProposalOp::new(json!({"op": {"op": "append", "text": "b"}}), "- b".into()));
         p.content = "- a\n- b".into();
         let multi = evolution_proposal_card(Locale::ZhCn, &p, None).to_string();
         assert!(!multi.contains("evo_approve") && multi.contains("evo_reject") && multi.contains("全部驳回") && multi.contains("去控制台审阅") && multi.contains("2 条"));
@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn session_finished_card_template_follows_structured_status() {
         let mut p = sample_session("work", "prop_fin1");
-        p.receipt = Some(crate::proposals::SessionExecutionReceipt {
+        p.receipt = Some(crate::records::card::SessionExecutionReceipt {
             session_status: Some("failed".into()),
             ..Default::default()
         });

@@ -1,5 +1,6 @@
-//! Deployment settings and bounded child processes, shared by collectors, MCP and the desktop bridge.
-use crate::{i18n::Locale, platform, sources, util::{self, Result, s, expand}};
+//! Bounded child processes with their environment and proxies, the code directory and the background services, shared
+//! by collectors, MCP and the desktop bridge. The settings file and the language are read below this, reachable from here too.
+use crate::{platform, sources, util::{Result, s, expand}};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet}, env, io::{Read, Write}, net::{TcpStream, ToSocketAddrs},
@@ -43,122 +44,14 @@ const DAEMONS: [(&str, &str, &str); 6] = [
     ("housekeeping", "housekeeping", "每日整理：归档已完成待办 / 规则提示 / 每周记忆体检"),
 ];
 
-pub use platform::{ChildGroup, cancelled, install_signal_cleanup, register_cleanup_file, unregister_cleanup_file};
+pub use crate::locale::{LocaleSource, forget_locale, locale, locale_info, set_locale, system_default_locale};
+pub use crate::runtime_config::config;
+pub(crate) use crate::runtime_config::set_key;
+pub use platform::{ChildGroup, build_code_dir, cancelled, install_signal_cleanup, register_cleanup_file, unregister_cleanup_file};
 
-pub fn config(root: &Path) -> Value { crate::perf_cache::runtime_config(root) }
 pub fn prefix(root: &Path) -> String {
     let raw = crate::legacy::env_compat("LAUNCHD_PREFIX").unwrap_or_else(|| s(&config(root)["launchd_prefix"]));
     match raw.trim().trim_end_matches('.') { "" => "com.zeno".into(), v => v.into() }
-}
-
-/// Where the effective UI locale came from (see [`locale_info`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocaleSource { Config, Data, System, Default }
-impl LocaleSource {
-    pub fn as_str(self) -> &'static str {
-        match self { Self::Config => "config", Self::Data => "data", Self::System => "system", Self::Default => "default" }
-    }
-}
-
-type LocaleCacheEntry = (Option<(std::time::SystemTime, u64)>, Instant, (Locale, LocaleSource));
-static LOCALE_CACHE: Mutex<Option<BTreeMap<PathBuf, LocaleCacheEntry>>> = Mutex::new(None);
-/// Data / system detection is re-run at most this often; an explicit `locale` is re-read whenever runtime.json changes.
-const LOCALE_DETECT_TTL: Duration = Duration::from_secs(60);
-
-fn runtime_stamp(root: &Path) -> Option<(std::time::SystemTime, u64)> {
-    std::fs::metadata(root.join("config/runtime.json")).ok().and_then(|m| m.modified().ok().map(|t| (t, m.len())))
-}
-
-/// Effective UI locale: `config/runtime.json` `locale` → existing owner data written in Chinese → system locale → en.
-pub fn locale(root: &Path) -> Locale { locale_info(root).0 }
-
-pub fn locale_info(root: &Path) -> (Locale, LocaleSource) {
-    let stamp = runtime_stamp(root);
-    let mut cache = LOCALE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((st, at, val)) = cache.get_or_insert_with(BTreeMap::new).get(root)
-        && *st == stamp && (val.1 == LocaleSource::Config || at.elapsed() < LOCALE_DETECT_TTL)
-    {
-        return *val;
-    }
-    let val = resolve_locale(root, &system_locale);
-    cache.get_or_insert_with(BTreeMap::new).insert(root.to_path_buf(), (stamp, Instant::now(), val));
-    val
-}
-
-pub fn forget_locale(root: &Path) {
-    if let Some(m) = LOCALE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { m.remove(root); }
-}
-
-pub(crate) fn resolve_locale(root: &Path, system: &dyn Fn() -> Option<String>) -> (Locale, LocaleSource) {
-    if let Some(l) = config(root)["locale"].as_str().and_then(Locale::parse) { return (l, LocaleSource::Config); }
-    if owner_data_is_chinese(root) { return (Locale::ZhCn, LocaleSource::Data); }
-    from_system(system)
-}
-
-/// Locale from the OS alone (no data root involved): system locale → en.
-pub fn system_default_locale() -> Locale { from_system(&system_locale).0 }
-
-fn from_system(system: &dyn Fn() -> Option<String>) -> (Locale, LocaleSource) {
-    match system().as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        Some(v) if v.to_ascii_lowercase().starts_with("zh") => (Locale::ZhCn, LocaleSource::System),
-        Some(v) if v.to_ascii_lowercase().starts_with("en") => (Locale::En, LocaleSource::System),
-        _ => (Locale::En, LocaleSource::Default),
-    }
-}
-
-fn has_cjk(text: &str) -> bool { text.chars().any(|c| matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}')) }
-
-fn read_head(path: &Path, max: u64) -> String {
-    let mut buf = vec![];
-    if let Ok(f) = std::fs::File::open(path) { let _ = f.take(max).read_to_end(&mut buf); }
-    String::from_utf8_lossy(&buf).into_owned()
-}
-
-/// Todo item lines (not the generated headings / template notes) containing CJK.
-fn owner_data_is_chinese(root: &Path) -> bool {
-    let files = |dir: &str, ext: &str| -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = std::fs::read_dir(root.join(dir)).into_iter().flatten().flatten().map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == ext) && p.is_file() && !p.ends_with("README.md")).collect();
-        out.sort();
-        out
-    };
-    files("todos", "md").iter().any(|p| {
-        read_head(p, 256 * 1024).lines().any(|l| { let t = l.trim_start(); (t.starts_with("- ") || t.starts_with("* ")) && has_cjk(t) })
-    })
-}
-
-#[cfg(not(test))]
-fn system_locale() -> Option<String> { platform::system_locale() }
-/// Tests keep the pre-i18n (Chinese) behaviour unless they set `locale` explicitly; resolution order is tested
-/// through [`resolve_locale`] with an injected system locale.
-#[cfg(test)]
-fn system_locale() -> Option<String> { Some("zh-CN".into()) }
-
-/// `PUT /api/settings/locale`: validates and writes `locale` into config/runtime.json (backup + atomic, other keys kept).
-pub fn set_locale(root: &Path, raw: &str) -> Result<std::result::Result<(Locale, LocaleSource), String>> {
-    let Some(loc) = Locale::parse(raw).filter(|_| matches!(raw.trim(), "zh-CN" | "en")) else { return Ok(Err(raw.trim().into())); };
-    set_key(root, "locale", loc.as_str())?;
-    forget_locale(root);
-    Ok(Ok(locale_info(root)))
-}
-
-/// Writes one string setting into config/runtime.json (backup + atomic, other keys kept).
-pub(crate) fn set_key(root: &Path, key: &str, value: &str) -> Result<()> {
-    let _lock = util::Lock::acquire(root, "config.lock")?;
-    let path = root.join("config/runtime.json");
-    let prev = util::read(&path)?;
-    let mut doc = if prev.is_empty() { json!({}) } else {
-        serde_json::from_slice::<Value>(&prev).map_err(|e| format!("config/runtime.json: {e}"))?
-    };
-    if !doc.is_object() { return Err("config/runtime.json must be a JSON object".into()); }
-    doc[key] = json!(value);
-    let mut bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
-    bytes.push(b'\n');
-    if bytes != prev {
-        if !prev.is_empty() { util::backup(root, "runtime", &prev)?; }
-        util::atomic_write(&path, &bytes)?;
-    }
-    Ok(())
 }
 
 pub(crate) fn valid_proxy_url(raw: &str) -> bool {
@@ -637,12 +530,6 @@ pub fn strings(args: &[&str]) -> Vec<String> { args.iter().map(|s| s.to_string()
 /// Directory of the running executable (where the sibling `zeno-*` binaries live).
 pub fn exe_dir() -> Option<PathBuf> { env::current_exe().ok()?.parent().map(Path::to_path_buf) }
 
-/// The checkout this binary was compiled from (`CARGO_MANIFEST_DIR/..`).
-pub fn build_code_dir() -> PathBuf {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest.parent().unwrap_or(manifest).to_path_buf()
-}
-
 /// Code directory (web/dist, desktop helpers, sibling builds): `ZENO_CODE_DIR` → nearest ancestor of the running
 /// executable holding `backend/Cargo.toml` or a bundled `web/dist/index.html` → the checkout this binary was built from.
 pub fn code_dir() -> PathBuf { code_dir_with(crate::legacy::env_compat("CODE_DIR"), env::current_exe().ok(), &build_code_dir()) }
@@ -789,53 +676,6 @@ mod tests {
         assert_eq!(env_paths.first(), Some(&exe));
         let joined = platform::split_paths(&with_exe_dir("/usr/bin"));
         assert_eq!(joined, vec![exe, PathBuf::from("/usr/bin")]);
-    }
-
-    #[test]
-    fn locale_resolution_order_config_data_system_default() {
-        let d = tempfile::tempdir().unwrap();
-        let r = d.path();
-        let (zh_sys, en_sys, none) = (|| Some("zh_CN.UTF-8".to_string()), || Some("en_US.UTF-8".to_string()), || None);
-        assert_eq!(resolve_locale(r, &none), (Locale::En, LocaleSource::Default));
-        assert_eq!(resolve_locale(r, &|| Some("C".into())), (Locale::En, LocaleSource::Default));
-        assert_eq!(resolve_locale(r, &zh_sys), (Locale::ZhCn, LocaleSource::System));
-        assert_eq!(resolve_locale(r, &en_sys), (Locale::En, LocaleSource::System));
-        // A freshly generated todo template (CJK only in headings / notes) is not "owner data".
-        write(r, "todos/personal.md", "# 个人 待办\n\n> 仅存放\n\n## 🔴 待处理\n- [ ] `P1` Buy milk\n");
-        assert_eq!(resolve_locale(r, &en_sys), (Locale::En, LocaleSource::System));
-        write(r, "todos/personal.md", "# Personal\n- [ ] `P1` 买牛奶\n");
-        assert_eq!(resolve_locale(r, &en_sys), (Locale::ZhCn, LocaleSource::Data));
-        assert_eq!(resolve_locale(r, &none), (Locale::ZhCn, LocaleSource::Data));
-        write(r, "config/runtime.json", r#"{"locale": "en"}"#);
-        assert_eq!(resolve_locale(r, &zh_sys), (Locale::En, LocaleSource::Config));
-        // Invalid explicit values are ignored rather than trusted.
-        write(r, "config/runtime.json", r#"{"locale": "fr"}"#);
-        assert_eq!(resolve_locale(r, &none), (Locale::ZhCn, LocaleSource::Data));
-    }
-
-    #[test]
-    fn set_locale_preserves_other_keys_backs_up_and_invalidates_cache() {
-        let d = tempfile::tempdir().unwrap();
-        let r = d.path();
-        write(r, "config/runtime.json", "{\n  \"http_proxy\": \"http://127.0.0.1:1\",\n  \"extra_path\": [\"~/bin\"]\n}\n");
-        assert_eq!(locale_info(r), (Locale::ZhCn, LocaleSource::System)); // test system locale is zh-CN; now cached
-        assert_eq!(set_locale(r, "en").unwrap(), Ok((Locale::En, LocaleSource::Config)));
-        assert_eq!(locale(r), Locale::En);
-        let doc = util::read_json(&r.join("config/runtime.json"));
-        assert_eq!((s(&doc["http_proxy"]).as_str(), s(&doc["extra_path"][0]).as_str(), s(&doc["locale"]).as_str()), ("http://127.0.0.1:1", "~/bin", "en"));
-        assert_eq!(doc.as_object().unwrap().keys().next().unwrap(), "http_proxy");
-        assert!(std::fs::read_dir(r.join("state/backups")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("runtime-")));
-        assert_eq!(set_locale(r, "fr").unwrap(), Err("fr".into()));
-        assert_eq!(set_locale(r, "zh_CN").unwrap(), Err("zh_CN".into()));
-        assert_eq!(locale(r), Locale::En);
-        assert_eq!(set_locale(r, "zh-CN").unwrap(), Ok((Locale::ZhCn, LocaleSource::Config)));
-        // An unparsable runtime.json is never clobbered.
-        write(r, "config/runtime.json", "{not json");
-        assert!(set_locale(r, "en").is_err());
-        assert_eq!(std::fs::read_to_string(r.join("config/runtime.json")).unwrap(), "{not json");
-        // A missing file is created.
-        let d2 = tempfile::tempdir().unwrap();
-        assert_eq!(set_locale(d2.path(), "en").unwrap(), Ok((Locale::En, LocaleSource::Config)));
     }
 
     #[cfg(unix)]

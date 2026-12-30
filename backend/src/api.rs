@@ -1,19 +1,10 @@
 //! Native business endpoints shared by HTTP, MCP and command-line clients.
 use crate::{
-    config_api, http::{Http, error, error_tr}, sources,
-    todos::Todos,
+    api_context::Api, config_api, http::{Http, error, error_tr}, sources,
     util::{self, Result, s},
 };
 use serde_json::{Value, json};
-use std::path::PathBuf;
 
-/// Case-insensitive enum argument: empty means `default`, anything else must be listed.
-pub fn choice(raw: &str, key: &str, allowed: &[&'static str], default: &'static str) -> Result<&'static str> {
-    let raw = raw.trim();
-    if raw.is_empty() { return Ok(default); }
-    allowed.iter().find(|a| a.eq_ignore_ascii_case(raw)).copied()
-        .ok_or_else(|| format!("{key} 无效：{raw}（可选 {}）", allowed.join(" / ")))
-}
 fn ok_or_400(res: Result<Value>) -> Result<Http> { Ok(res.map_or_else(|e| error(400, e), |v| (200, v))) }
 fn ok_status(v: Value) -> Result<Http> { Ok((if v["ok"] == true { 200 } else { 400 }, v)) }
 
@@ -31,32 +22,11 @@ impl<'a> Query<'a> {
     }
 }
 
-#[derive(Clone)]
-pub struct Api {
-    pub root: PathBuf,
-    pub todos: Todos,
-    pub mcp_binding: crate::mcp::binding::McpBinding,
-    pub mcp_actor: crate::mcp::McpActor,
-}
-
 impl Api {
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        let root = root.into();
-        Self {
-            todos: Todos::new(&root), mcp_binding: Default::default(), mcp_actor: Default::default(), root,
-        }
-    }
-    pub fn invalid_domain(&self) -> Result<Http> {
-        Ok(error_tr(&self.root, 400, "invalid_domain", &[("choices", &sources::choices(&self.todos.registry()?))]))
-    }
     fn invalid_domain_nocode(&self) -> Result<Value> {
         let (_, mut e) = self.invalid_domain()?;
         e.as_object_mut().unwrap().remove("code");
         Ok(e)
-    }
-    pub fn list_todos(&self, domain: &str) -> Result<Vec<Value>> {
-        let version = self.todos.version(domain)?;
-        Ok(self.todos.list(domain, true)?.iter().map(|item| { let mut v = json!(item); v["version"] = json!(version); v }).collect())
     }
     fn todo_result(&self, domain: &str, mut result: Value) -> Result<Http> {
         if result["ok"] == true { return Ok((200, result)); }
@@ -94,11 +64,11 @@ impl Api {
             "/api/proposals/session/events" => {
                 let after_seq = q.get("after_seq").trim().parse::<u64>().unwrap_or(0);
                 let limit = q.get("limit").trim().parse::<usize>().unwrap_or(600);
-                crate::proposals::session_events_api(&self.root, q.get("domain"), q.get("id"), after_seq, limit)
+                crate::sessions::settle::session_events_api(&self.root, q.get("domain"), q.get("id"), after_seq, limit)
             }
             "/api/runners" => crate::runners::registry::get_api(&self.root),
             "/api/html_view" => crate::html_views::find_api(&self.root, q.get("session"), q.get("title"), q.get("at"), q.get("duration_ms").trim().parse().ok()),
-            "/api/runners/models" => crate::runners::models_api(&self.root, q.opt("runner")),
+            "/api/runners/models" => crate::task_models::models_api(&self.root, q.opt("runner")),
             "/api/projects/inspect" => Ok(crate::projects::inspect_dir_api(q.get("path"))),
             "/api/sessions/next_stats" => crate::next_input::stats_api(&self.root),
             "/api/sessions/queue" => crate::sessions::queue::get_api(&self.root, q.get("domain"), q.get("todo_id"), q.get("proposal_id")),
@@ -110,7 +80,7 @@ impl Api {
                 Ok(limit) => crate::reclaim::log_api(&self.root, q.get("domain"), limit),
                 Err(h) => Ok(h),
             },
-            "/api/coding-loop/config" => crate::verify::settings::get_api(&self.root),
+            "/api/coding-loop/config" => crate::task_settings::get_api(&self.root),
             "/api/config" => {
                 let mut v = config_api::get(&self.root)?;
                 v["locale"] = json!(crate::runtime::locale(&self.root).as_str());
@@ -134,12 +104,12 @@ impl Api {
             "/api/sources/mail/status" => crate::sources_api::mail_status(&self.root, q.get("domain")),
             "/api/sources/feishu/init-status" => crate::sources_api::feishu_init_status(q.get("session_id")),
             "/api/sources/wecom/init-status" => crate::sources_api::wecom_init_status(q.get("session_id")),
-            "/api/brain" => crate::brain::api::get(&self.root),
+            "/api/brain" => crate::brain_api::get(&self.root),
             "/api/usage" => Ok((200, crate::usage::summary(&self.root, q.get("days").parse::<u32>().unwrap_or(7).clamp(1, 90)))),
             "/api/usage/breakdown" => Ok((200, crate::usage::breakdown(&self.root, q.get("range")))),
             "/api/todos/artifacts" => ok_or_400(crate::artifacts::list(&self.root, q.opt("domain"), q.opt("todo_id"))),
             "/api/todos/attachments" => crate::proposals::todo_attachments_api(&self.root, q.get("domain"), q.get("todo_id"), q.flag("refresh")),
-            "/api/todos/card" => crate::brain::todo_cards::card_api(&self.root, q.get("domain"), q.get("todo_id")),
+            "/api/todos/card" => crate::triage::todo_cards::card_api(&self.root, q.get("domain"), q.get("todo_id")),
             "/api/files/preview" => crate::file_preview::preview_api(&self.root, q.0),
             "/api/outbox" => {
                 crate::outbox::list_api_filtered(&self.root, q.get("domain"), q.get("status"), q.get("todo_id"))
@@ -170,7 +140,7 @@ impl Api {
             "/api/memory/dreams" => Ok(crate::memory::dream::dreams_api(&self.root, q.get("limit").parse::<usize>().unwrap_or(30))),
             "/api/memory/habits" => crate::memory::habits::list_api(&self.root),
             "/api/memory/config" => crate::memory::config_api(&self.root),
-            "/api/memory/eval" => crate::brain::memory_eval::eval_api(&self.root),
+            "/api/memory/eval" => crate::triage::memory_eval::eval_api(&self.root),
             "/api/notes/config" => crate::notes::config_get_api(&self.root),
             "/api/skills" => crate::skills::skills_api(&self.root),
             "/api/hooks" => crate::hooks::get_config_api(&self.root),
@@ -178,7 +148,7 @@ impl Api {
             "/api/remote/tailscale" => crate::remote::tailscale::status_api(&self.root),
             "/api/personas" => crate::personas::get_config_api(&self.root),
             "/api/search/history" => crate::search::search_api(&self.root, q.get("domain"), q.get("q"), q.opt("channel"), q.opt("since"), q.get("limit").parse::<usize>().unwrap_or(20)),
-            p => crate::verify::route(&self.root, "GET", p, &Value::Null).unwrap_or_else(|| Ok(error(404, "not found"))),
+            p => crate::proposals::design::route(&self.root, "GET", p, &Value::Null).unwrap_or_else(|| Ok(error(404, "not found"))),
         }
     }
     pub fn post(&mut self, path: &str, body: &Value) -> Result<Http> {
@@ -192,13 +162,13 @@ impl Api {
             "/api/config" => {
                 let res = config_api::save(&self.root, body)?;
                 if res.0 == 200 {
-                    let _ = crate::events::health::update(&self.root, &util::read_json(&self.root.join("config/events.json")), None, None, None, false);
+                    let _ = crate::health::update(&self.root, &util::read_json(&self.root.join("config/events.json")), None, None, None, false);
                 }
                 Ok(res)
             }
             "/api/health/dismiss" => {
                 let key = s(&body["key"]);
-                match crate::events::health::dismiss(&self.root, &key) {
+                match crate::health::dismiss(&self.root, &key) {
                     Ok(health) => Ok((200, json!({"ok": true, "dismissed": key.trim(), "alerts": health["alerts"]}))),
                     Err(e) => Ok(error(400, e)),
                 }
@@ -216,12 +186,12 @@ impl Api {
             "/api/sources/github/import-gh" => crate::sources_api::github_import_gh(&self.root, body),
             "/api/sources/github/device-start" => crate::sources_api::github_device_start(&self.root, body),
             "/api/sources/github/device-poll" => crate::sources_api::github_device_poll(&self.root, body),
-            "/api/brain" => crate::brain::api::save(&self.root, body),
-            "/api/brain/test" => crate::brain::api::test(&self.root, body),
-            "/api/brain/fast-key" => crate::brain::api::save_fast_key(&self.root, body),
-            "/api/brain/fast/test" => crate::brain::api::test_fast(&self.root, body),
+            "/api/brain" => crate::brain_api::save(&self.root, body),
+            "/api/brain/test" => crate::brain_api::test(&self.root, body),
+            "/api/brain/fast-key" => crate::brain_api::save_fast_key(&self.root, body),
+            "/api/brain/fast/test" => crate::brain_api::test_fast(&self.root, body),
             "/api/schedules" => crate::events::schedules::save_schedules(&self.root, body),
-            "/api/coding-loop/config" => crate::verify::settings::save_api(&self.root, body),
+            "/api/coding-loop/config" => crate::task_settings::save_api(&self.root, body),
             "/api/runners" => self.put(path, body),
             "/api/runners/plugin/uninstall" => crate::runners::package::uninstall_api(&self.root, body),
             "/api/bot" => crate::bot::save_config_api(&self.root, body),
@@ -240,7 +210,7 @@ impl Api {
             "/api/memory/checkup/run" => crate::evolution::checkup_run_api(&self.root),
             "/api/memory/habits" => crate::memory::habits::edit_api(&self.root, body),
             "/api/memory/config" => crate::memory::config_save_api(&self.root, body),
-            "/api/memory/dream/run" => crate::events::dream::run_api(&self.root, body),
+            "/api/memory/dream/run" => crate::router::dream::run_api(&self.root, body),
             "/api/notes/config" => crate::notes::config_save_api(&self.root, body),
             "/api/notes/save" => crate::notes::save_api(&self.root, body),
             "/api/notes/export-memory" => crate::notes::export_memory_api(&self.root, body),
@@ -262,12 +232,12 @@ impl Api {
             "/api/chat/session/delete" => crate::chat::delete_session(&self.root, body),
             "/api/chat/cancel" => crate::chat::cancel_run(body),
             "/api/chat/steer" => crate::chat::steer_run(&self.root, body),
-            "/api/chat/queue" => crate::chat_queue::enqueue_api(&self.root, body),
+            "/api/chat/queue" => crate::chat_followup::queue::enqueue_api(&self.root, body),
             "/api/chat/queue/update" => crate::chat_queue::update_api(&self.root, body),
             "/api/chat/queue/move" => crate::chat_queue::move_api(&self.root, body),
-            "/api/chat/queue/send_now" => crate::chat_queue::send_now_api(&self.root, body),
+            "/api/chat/queue/send_now" => crate::chat_followup::queue::send_now_api(&self.root, body),
             "/api/chat/queue/remove" => crate::chat_queue::remove_api(&self.root, body),
-            "/api/chat/queue/resume" => crate::chat_queue::resume_api(&self.root, body),
+            "/api/chat/queue/resume" => crate::chat_followup::queue::resume_api(&self.root, body),
             "/api/chat/handoff_session" => crate::chat::handoff_session(&self.root, body),
             "/api/chat/permission/request" => Ok((200, crate::chat_permissions::broker().request(body))),
             "/api/chat/permission/decide" => Ok(crate::chat_permissions::broker().decide(body)),
@@ -278,7 +248,7 @@ impl Api {
             "/api/chat/children/hide" => crate::dispatch::api::hide_api(&self.root, body),
             "/api/chat/children/rename" => crate::dispatch::api::rename_api(&self.root, body),
             "/api/proposals/session/open" => crate::proposals::open_session(&self.root, body),
-            "/api/proposals/session/stop" => crate::proposals::stop_session_api(&self.root, body),
+            "/api/proposals/session/stop" => crate::sessions::stop_api(&self.root, body),
             "/api/sessions/send" => crate::sessions::send_api(&self.root, body),
             "/api/sessions/queue/update" => crate::sessions::queue::update_api(&self.root, body),
             "/api/sessions/queue/move" => crate::sessions::queue::move_api(&self.root, body),
@@ -320,7 +290,7 @@ impl Api {
                 }
                 Ok((status, res))
             }
-            p => crate::verify::route(&self.root, "POST", p, body).unwrap_or_else(|| Ok(error(404, "not found"))),
+            p => crate::proposals::design::route(&self.root, "POST", p, body).unwrap_or_else(|| Ok(error(404, "not found"))),
         }
     }
     pub fn put(&mut self, path: &str, body: &Value) -> Result<Http> {
@@ -395,7 +365,7 @@ mod locale_tests {
         let root = util::test_root();
         for id in ["p_one00001", "p_two00001"] {
             util::write_json(&root.path().join(format!("state/proposals/personal/{id}.json")), &json!({
-                "id": id, "kind": crate::proposals::KIND_TASK_SESSION, "domain": "personal", "status": "executed", "payload": {"title": id, "prompt": "do it"},
+                "id": id, "kind": crate::records::card::KIND_TASK_SESSION, "domain": "personal", "status": "executed", "payload": {"title": id, "prompt": "do it"},
                 "receipt": {"session_id": "s1", "result_summary": "done", "reference_block": "long background"}})).unwrap();
         }
         let list = |query: &[(String, String)]| Api::new(root.path()).get("/api/proposals", query).unwrap().1["proposals"].as_array().unwrap().clone();
@@ -450,8 +420,8 @@ mod locale_tests {
         let root = util::test_root();
         let mut api = Api::new(root.path());
         assert_eq!(api.post("/api/health/dismiss", &json!({"key": "  "})).unwrap().0, 400);
-        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
-        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        crate::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        crate::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
         let (st, res) = api.post("/api/health/dismiss", &json!({"key": "brain_failing"})).unwrap();
         assert_eq!((st, &res["ok"], &res["dismissed"], &res["alerts"]), (200, &json!(true), &json!("brain_failing"), &json!([])));
         let status = api.get("/api/overview/status", &[]).unwrap().1;

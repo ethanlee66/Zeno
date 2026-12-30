@@ -555,8 +555,8 @@ impl Session {
     /// Attachments of one oversized message: `BODYSTRUCTURE`, then each attachment section with `BODY.PEEK[<n>]`
     /// (never sets `\Seen`), decoded. ≤ 10 per message, ≤ 20 MB each, within the session budget; the rest is
     /// listed by name and size.
-    pub fn fetch_attachments(&mut self, uid: u32) -> Result<Vec<crate::attachments::Part>> {
-        use crate::attachments::{MAX_FILE_BYTES, MAX_PER_MESSAGE, Part, REASON_NOT_FOUND, REASON_OVER_LIMIT, REASON_TOO_LARGE};
+    pub fn fetch_attachments(&mut self, uid: u32) -> Result<Vec<crate::attachment_store::Part>> {
+        use crate::attachment_store::{MAX_FILE_BYTES, MAX_PER_MESSAGE, Part, REASON_NOT_FOUND, REASON_OVER_LIMIT, REASON_TOO_LARGE};
         let Some((_, bs)) = self.command(&format!("UID FETCH {uid} (UID BODYSTRUCTURE)"))?.iter().filter_map(parse_bodystructure).find(|(u, _)| *u == uid) else { return Ok(vec![]) };
         let mut out = vec![];
         for (i, p) in attachment_sections(&bs).into_iter().take(super::normalize::MAX_ATTACHMENTS).enumerate() {
@@ -770,8 +770,8 @@ pub mod tests {
         let msgs = sess.fetch(&[9]).unwrap();
         assert!(msgs[0].partial);
         assert_eq!(msgs[0].attachments, vec![
-            crate::attachments::Part::fetched("deck.pdf", b"%PDF-1.4\n".to_vec()),
-            crate::attachments::Part::missing("huge.mp4", 30_000_000, "too_large"),
+            crate::attachment_store::Part::fetched("deck.pdf", b"%PDF-1.4\n".to_vec()),
+            crate::attachment_store::Part::missing("huge.mp4", 30_000_000, "too_large"),
         ]);
         let sent = String::from_utf8(written.lock().unwrap().clone()).unwrap();
         assert!(sent.contains("A3 UID FETCH 9 (UID BODYSTRUCTURE)") && sent.contains("A4 UID FETCH 9 (UID BODY.PEEK[2])"), "{sent}");

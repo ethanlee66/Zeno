@@ -3,11 +3,9 @@
 //! The only git write is `git fetch` of the default branch's remote-tracking ref. Candidate commits
 //! come strictly from the todo's own domain repositories (`projects::list_for_domain`).
 use crate::{
-    events::{self, redact},
-    projects::{self, ProjectRepo},
-    proposals::{self, ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt},
-    runtime,
-    todos::{Todo, Todos},
+    card_store, events::{self, redact},
+    git_tools::{GIT_TIMEOUT_SECS, git, git_out, is_hex_oid, parse_ts, rev_parse, safe_rev}, projects::{self, ProjectRepo},
+    records::card::{ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt}, todos::{Todo, Todos},
     util::{self, Lock, Result, iso_now},
 };
 use chrono::{DateTime, Duration, Utc};
@@ -21,7 +19,6 @@ const SCAN_EVERY_SECS: i64 = 600;
 const FETCH_EVERY_SECS: i64 = 900;
 const FETCH_BACKOFF_CAP_SECS: i64 = 7200;
 const FETCH_TIMEOUT_SECS: f64 = 20.0;
-const GIT_TIMEOUT_SECS: f64 = 15.0;
 const SESSION_MAX_COMMITS: usize = 50;
 const SESSION_WALK_LIMIT: &str = "500";
 const SHORT_SHA: usize = 7;
@@ -99,52 +96,6 @@ struct Cand { repo: ProjectRepo, sha: String, subject: String, via: &'static str
 
 // ---- git plumbing (bounded, non-interactive) ----
 
-/// `GIT_NO_LAZY_FETCH`: partial clones must not reach the network for missing blobs during local checks.
-pub(crate) fn git_env() -> BTreeMap<String, String> {
-    [("GIT_TERMINAL_PROMPT", "0"), ("GIT_SSH_COMMAND", "ssh -oBatchMode=yes"), ("GIT_OPTIONAL_LOCKS", "0"), ("GCM_INTERACTIVE", "never"), ("GIT_NO_LAZY_FETCH", "1")]
-        .into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
-}
-pub(crate) fn git_out(root: &Path, repo: &Path, args: &[&str], secs: f64) -> runtime::Output {
-    let mut full = vec!["git".to_string(), "-C".into(), repo.to_string_lossy().into_owned()];
-    full.extend(args.iter().map(|a| a.to_string()));
-    runtime::run_with_env(root, &full, secs, None, None, &git_env(), &[])
-}
-fn git(root: &Path, repo: &Path, args: &[&str]) -> Option<String> {
-    let out = git_out(root, repo, args, GIT_TIMEOUT_SECS);
-    (out.code == 0).then_some(out.stdout)
-}
-fn safe_rev(rev: &str) -> bool {
-    let t = rev.trim();
-    !t.is_empty() && !t.starts_with('-') && !t.contains("..") && t.len() <= 255 && !t.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-pub(crate) fn is_hex_oid(s: &str) -> bool { matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()) }
-
-/// Full commit id for a revision in `repo`, or `None` when it does not resolve to a commit.
-pub fn rev_parse(root: &Path, repo: &Path, rev: &str) -> Option<String> {
-    if !safe_rev(rev) || !repo.is_dir() { return None; }
-    let out = git(root, repo, &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", rev.trim())])?;
-    Some(out.trim().to_string()).filter(|s| is_hex_oid(s))
-}
-/// Fork point of `head` from `base` (used to pin a task session's base when only the base ref is known).
-pub fn merge_base(root: &Path, repo: &Path, base: &str, head: &str) -> Option<String> {
-    if !safe_rev(base) || !safe_rev(head) || !repo.is_dir() { return None; }
-    Some(git(root, repo, &["merge-base", base.trim(), head.trim()])?.trim().to_string()).filter(|s| is_hex_oid(s))
-}
-/// Commit a session branch was created at: the oldest reflog entry of `refs/heads/<branch>` (worktrees share the
-/// main repository's `logs/refs`), accepted only while it is still an ancestor of the branch tip. Falls back to
-/// `merge-base(base_ref, branch)`; `None` when neither resolves. Runner-independent: it does not matter which
-/// checkout the runner forked the worktree from.
-pub fn branch_fork_point(root: &Path, repo: &Path, branch: &str, base_ref: Option<&str>) -> Option<String> {
-    let b = branch.trim();
-    if !crate::runners::valid_git_ref(b) || !repo.is_dir() { return None; }
-    let full = format!("refs/heads/{b}");
-    let tip = rev_parse(root, repo, &full)?;
-    let created = git(root, repo, &["reflog", "show", "--format=%H", &full])
-        .and_then(|out| out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(str::to_string))
-        .filter(|sha| is_hex_oid(sha))
-        .filter(|sha| git_out(root, repo, &["merge-base", "--is-ancestor", sha, &tip], GIT_TIMEOUT_SECS).code == 0);
-    created.or_else(|| base_ref.and_then(|base| merge_base(root, repo, base, &tip)))
-}
 fn commit_subject(root: &Path, repo: &Path, sha: &str) -> Option<String> {
     git(root, repo, &["show", "-s", "--format=%s", sha]).map(|s| s.trim().to_string())
 }
@@ -157,10 +108,6 @@ pub(crate) fn target_branch(root: &Path, repo: &Path) -> Option<String> {
         if rev_parse(root, repo, &format!("refs/remotes/{cand}")).is_some() { return Some(cand.into()); }
     }
     projects::detect_default_branch(repo).filter(|b| b.starts_with("origin/") && b.len() > "origin/".len() && safe_rev(b))
-}
-
-pub(crate) fn parse_ts(raw: Option<&str>) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(raw?.trim()).ok().map(|t| t.with_timezone(&Utc))
 }
 
 // ---- candidates ----
@@ -305,7 +252,7 @@ pub fn scan(root: &Path, force: bool) -> Result<Value> {
         if todos.is_empty() { continue; }
         let repos: Vec<ProjectRepo> = projects::list_for_domain(root, &d.id).unwrap_or_default().into_iter().filter(|r| r.exists && r.is_git).collect();
         if repos.is_empty() { continue; }
-        let props = proposals::read_domain_proposals(root, &d.id);
+        let props = card_store::read_domain_proposals(root, &d.id);
         for todo in todos {
             let (cands, unresolved) = candidates(root, &d.id, &repos, &todo, &props, &mut sticky, &mut seen_sessions);
             if !cands.is_empty() { work.push((d.id.clone(), todo, cands, unresolved)); }
@@ -406,7 +353,7 @@ pub fn public_hints(root: &Path, todos: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::root_with_domains;
+    use crate::{git_tools::merge_base, testkit::root_with_domains};
     use std::{fs, process::Command};
 
     const OLD: &str = "2026-01-01T00:00:00+00:00";

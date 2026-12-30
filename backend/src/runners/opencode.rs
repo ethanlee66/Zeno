@@ -4,14 +4,14 @@ use super::{
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry, RUNNER_STRIP_ENV,
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     events::SessionEventRecorder,
-    managed_cli::{self, ManagedSessionMeta, TurnOutput},
-    trim_opt, valid_model_token, worktree_mgr,
+    managed_cli::{self, TurnOutput},
+    trim_opt, valid_model_token,
 };
 use crate::{
-    brain::providers,
+    brain::providers::{self, opencode::{find_binary, runner_cfg}},
     events::redact,
-    runtime,
-    util::{Result, expand, first_str, s},
+    git_tools, records::runner::ManagedSessionMeta, runtime,
+    util::{Result, first_str, s},
 };
 use serde_json::{Value, json};
 use std::{
@@ -33,28 +33,6 @@ pub(crate) fn use_prompt_file(prompt: &str, windows: bool) -> bool { windows || 
 
 type ModelCacheEntry = (PathBuf, Instant, Vec<String>);
 static MODEL_CACHE: LazyLock<Mutex<Option<ModelCacheEntry>>> = LazyLock::new(Default::default);
-
-fn runner_cfg(root: &Path) -> Value {
-    runtime::config(root)["task_runner"]["runners"]["opencode"].clone()
-}
-
-pub fn find_binary(root: &Path) -> Result<PathBuf> {
-    let cfg = runner_cfg(root);
-    let configured = s(&cfg["binary"]);
-    if let Some(raw) = trim_opt(Some(&configured)) {
-        return providers::resolve_binary(root, raw)
-            .ok_or_else(|| format!("config/runtime.json 配置的 opencode binary 不存在：{}", expand(raw).display()));
-    }
-    if let Some(doc) = crate::util::read_json_opt(&root.join("config/brain.json")).ok().flatten()
-        && s(&doc["provider"]).trim().eq_ignore_ascii_case("opencode")
-        && let Some(raw) = trim_opt(doc["binary"].as_str())
-    {
-        return providers::resolve_binary(root, raw)
-            .ok_or_else(|| format!("config/brain.json 配置的 opencode binary 不存在：{}", expand(raw).display()));
-    }
-    providers::resolve_binary(root, "opencode")
-        .ok_or_else(|| "未找到 opencode CLI（已检查 PATH 与常用目录），请先安装 OpenCode，或在「设置 → 常规 → 网络与快捷键」补充额外 PATH，或在 config/runtime.json 配置 task_runner.runners.opencode.binary".into())
-}
 
 fn variant_option() -> ModelOptionDesc {
     ModelOptionDesc {
@@ -286,7 +264,7 @@ impl TaskRunner for OpenCodeRunner {
             supports_model_catalog: true,
             supports_open_external: false,
             supports_read_only: false,
-            worktree_root: Some(worktree_mgr::default_worktree_root(root)),
+            worktree_root: Some(git_tools::default_worktree_root(root)),
         }
     }
 

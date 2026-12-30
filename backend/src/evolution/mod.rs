@@ -4,12 +4,17 @@
 //! cards) and the `/api/evolution/*` handlers.
 pub mod registry;
 
-use crate::{http::Http, bot, chat::{self, MainEventInput}, memory::{self, FactKind, MemoryOp, Scope, review::{self, Outcome, ReviewOp}}, skills, todos::Todos, util::{self, Lock, Result, s}};
-use registry::{Draft, Merge, OP_APPROVED, OP_PENDING, OP_REJECTED, OP_STALE, ProposalOp, STATUS_APPROVED, STATUS_PENDING, STATUS_REJECTED, Submitted, has_frontmatter, sanitize_title};
+use crate::{
+    chat_log::{self, MainEventInput}, http::Http, bot,
+    memory::{self, FactKind, MemoryOp, Scope, review::{self, Outcome, ReviewOp}},
+    skills, todos::Todos, util::{self, Lock, Result, s},
+};
+use crate::records::evolution::{EvolutionProposal, KIND_MEMORY_UPDATE, KIND_NOTE_EDIT, KIND_SKILL_EVOLUTION, OP_APPROVED, OP_PENDING, OP_REJECTED, OP_STALE, ProposalOp, STATUS_APPROVED, STATUS_PENDING, STATUS_REJECTED, op_id};
+use registry::{Draft, Merge, Submitted, has_frontmatter, sanitize_title};
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub use registry::{EvolutionProposal, KIND_MEMORY_UPDATE, KIND_NOTE_EDIT, KIND_SKILL_EVOLUTION, list_all, read, valid_id};
+pub use registry::{list_all, read, valid_id};
 
 #[derive(Clone, Debug, Default)]
 pub struct ProposeMemoryInput {
@@ -62,7 +67,7 @@ fn notify_created(root: &Path, doc: &EvolutionProposal) {
         KIND_NOTE_EDIT => "笔记修改提案",
         _ => "Skill 进化提案",
     };
-    let _ = chat::append_main_event(root, MainEventInput {
+    let _ = chat_log::append_main_event(root, MainEventInput {
         kind: "evolution_proposal".into(),
         domain: (doc.scope != "global").then(|| doc.scope.clone()),
         ref_id: Some(doc.id.clone()),
@@ -81,7 +86,7 @@ fn submit(root: &Path, draft: Draft, merge: Option<Merge>) -> Result<(EvolutionP
     let (doc, how, deferred) = registry::submit(root, draft, merge)?;
     match how {
         Submitted::Created => notify_created(root, &doc),
-        Submitted::Merged => { let _ = chat::append_main_event(root, MainEventInput {
+        Submitted::Merged => { let _ = chat_log::append_main_event(root, MainEventInput {
             kind: "evolution_proposal".into(), domain: (doc.scope != "global").then(|| doc.scope.clone()),
             ref_id: Some(format!("{}:{}", doc.id, doc.content_hash)), title: format!("记忆提案新增条目 · {}", doc.title),
             body: format!("现共 {} 条待审，请在控制台逐条审阅。", doc.ops.len()), proposal_ids: vec![],
@@ -97,7 +102,7 @@ fn memory_rank(payload: &Value) -> u8 { serde_json::from_value::<ReviewOp>(paylo
 /// Submits reviewed memory ops (from `memory::review::prepare`) as one proposal. `merge_cap` merges them into the
 /// pending proposal of the same scope / target / creator, keeping at most that many pending ops by memory priority
 /// (used by nightly consolidation and the weekly checkup to avoid piling up). Also returns the payload ids
-/// (`registry::op_id`) of `ops` that did not fit (not proposed this time).
+/// (`op_id`) of `ops` that did not fit (not proposed this time).
 #[allow(clippy::too_many_arguments)]
 pub fn submit_memory_ops(
     root: &Path, scope: &str, target: &str, section: &str, title: &str, reason: &str, created_by: &str, ops: &[ReviewOp], merge_cap: Option<usize>,
@@ -130,7 +135,7 @@ pub fn run_memory_checkup(root: &Path, write: bool) -> Result<memory::CheckupRep
     let rejected: Vec<String> = list_all(root, None).into_iter().filter(|p| p.created_by == CHECKUP_CREATOR)
         .flat_map(|p| p.ops).filter(|o| o.status == OP_REJECTED).map(|o| o.id).collect();
     for mut d in drafts {
-        d.ops.retain(|o| serde_json::to_value(o).is_ok_and(|v| !rejected.contains(&registry::op_id(&v))));
+        d.ops.retain(|o| serde_json::to_value(o).is_ok_and(|v| !rejected.contains(&op_id(&v))));
         if d.ops.is_empty() { continue; }
         let target = if d.scope == "global" { "memory" } else { "domain_memory" };
         let submitted = submit_memory_ops(root, &d.scope, target, "", "记忆体检：建议归档过期 / 重复条目或拆分实体页",
@@ -362,7 +367,7 @@ pub fn approve_api(root: &Path, body: &Value) -> Result<Http> {
     (doc.applied_path, doc.applied_at, doc.updated_at) = (Some(applied_rel.clone()), Some(now.clone()), now);
     registry::save(root, &doc)?;
     drop(lock);
-    let _ = chat::append_main_event(root, MainEventInput {
+    let _ = chat_log::append_main_event(root, MainEventInput {
         kind: "evolution_applied".into(), domain: (doc.scope != "global").then(|| doc.scope.clone()),
         ref_id: Some(format!("applied:{}:{}", doc.id, doc.updated_at)), title: format!("已批准落盘 · {}", doc.title),
         body: format!("已写入 `{applied_rel}`"), proposal_ids: vec![],
@@ -433,7 +438,8 @@ pub fn reject_api(root: &Path, body: &Value) -> Result<Http> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use registry::{MAX_EVOLUTION_PROPOSALS, STATUS_PARTIAL, dir, rehash, save};
+    use crate::records::evolution::STATUS_PARTIAL;
+    use registry::{MAX_EVOLUTION_PROPOSALS, dir, rehash, save};
     use std::fs;
 
     /// All-view desktop chat whose owner turn backs the test proposals.

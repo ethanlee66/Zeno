@@ -5,12 +5,14 @@ use super::{
     ActionProposal, KIND_TASK_SESSION, SessionProposalPayload, Speaker, compute_content_hash, create::kind_of, discard_proposal, draft,
     followup::format_display_with_uploads, followup_session_as,
     message_model::{body_model_source, model_changed, picked_source, session_model}, parse_model_options_value,
-    proposal_lock, read_domain_proposals, read_proposal, read_session_summary,
-    records::{by_time, non_empty_value, resolve_single_domain, runner_opt}, save_proposal, start_record, update_proposal,
+    proposal_lock, read_domain_proposals, read_proposal,
+    records::{non_empty_value, resolve_single_domain, runner_opt}, save_proposal, start_record, update_proposal,
 };
 use crate::{
-    artifacts, brain::providers, http::Http, i18n::Locale, projects, prompts, runners, task_models,
-    task_session::{self, InputRef, SESSION_DIR}, todos::Todos, util::{self, Result, clip, s},
+    artifacts, card_store::by_time, http::Http, i18n::Locale, projects, prompts,
+    records::task::{self, InputRef, SESSION_DIR}, runners,
+    task_models,
+    task_session, todos::Todos, util::{self, Result, clip, s},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -54,7 +56,7 @@ fn collect_prior_ade_context(root: &Path, existing: &ActionProposal, before: Opt
         }
     }
     if before.is_some() { return None; }
-    read_session_summary(root, existing)
+    crate::card_store::read_session_summary(root, existing)
         .or_else(|| r.result_summary.clone())
         .filter(|s| !s.trim().is_empty())
         .map(|sum| format!("上一轮（{cur_runner}）执行摘要：{}", clip(sum.trim(), 900)))
@@ -98,7 +100,7 @@ fn previous_session(root: &Path, domain: &str, todo_id: &str, pid: &str) -> Opti
 }
 
 /// Files of the to-do's messages that `session` does not have yet. Only what is on this computer: the caller holds the
-/// session's lock, and `brain::todo_cards` has fetched them before the card can be clicked.
+/// session's lock, and `triage::todo_cards` has fetched them before the card can be clicked.
 fn later_source_inputs(root: &Path, domain: &str, todo_id: &str, session: &SessionProposalPayload) -> Result<Vec<InputRef>> {
     let Some(todo) = Todos::new(root).get(domain, todo_id)? else { return Ok(vec![]) };
     let known: Vec<InputRef> = session.inputs.iter().chain(&session.removed_inputs).cloned().collect();
@@ -172,7 +174,7 @@ impl Carried {
             return out;
         }
         // Exactly the files the session had: what the owner took out before the start stays out.
-        let mut inputs: Vec<InputRef> = payload.inputs.iter().filter(|i| i.kind != task_session::INPUT_GROUP).cloned().collect();
+        let mut inputs: Vec<InputRef> = payload.inputs.iter().filter(|i| i.kind != task::INPUT_GROUP).cloned().collect();
         for i in added { if !inputs.iter().any(|x| x.same_source(&i)) { inputs.push(i); } }
         out.inputs = Some((inputs, payload.removed_inputs.clone()));
         out.note = collect_prior_ade_context(root, session, rewind_turn);
@@ -212,10 +214,10 @@ pub(crate) fn with_default_model(root: &Path, domain: &str, todo_id: &str, body:
     let Some(obj) = out.as_object_mut() else { return Ok(out) };
     obj.shift_remove("model_source");
     if obj.shift_remove("follow_default") != Some(json!(true)) { return Ok(out); }
-    let asked = non_empty_value(&body["workspace_kind"]).and_then(|k| task_session::normalize_kind(&k));
+    let asked = non_empty_value(&body["workspace_kind"]).and_then(|k| task::normalize_kind(&k));
     let kind = if asked == Some(SESSION_DIR) { SESSION_DIR }
         else if let Some(repo) = non_empty_value(&body["repo"]) {
-            projects::resolve_any_repo(root, domain, &repo).map_or(task_session::REPO, |r| kind_of(&r, body["use_worktree"] != false))
+            projects::resolve_any_repo(root, domain, &repo).map_or(task::REPO, |r| kind_of(&r, body["use_worktree"] != false))
         } else {
             reusable_session(root, domain, todo_id, non_empty_value(&body["proposal_id"]).as_deref())?.map(|p| p.payload.kind()).or(asked).unwrap_or(SESSION_DIR)
         };
@@ -347,7 +349,7 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         Err((code, err)) => return Ok(crate::http::error(code, err)),
     };
 
-    let redacted_msg = providers::redact_secrets(&msg);
+    let redacted_msg = util::redact_secrets(&msg);
     let ade_lead = prompts::tr(
         loc,
         if speaker.relay().is_some() { "session.ade.lead_dispatch" } else { "session.ade.lead" },

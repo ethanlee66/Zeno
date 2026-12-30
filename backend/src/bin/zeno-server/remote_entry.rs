@@ -24,10 +24,10 @@ impl Entry {
         }
         let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
         let host_ok = match self {
-            Self::Remote => cfg.allowed_hosts.iter().any(|h| config::same_host(h, host)),
+            Self::Remote => cfg.allowed_hosts.iter().any(|h| remote_config::same_host(h, host)),
             // Directly over the LAN a phone asks for the very address it reached.
             Self::Lan { own, .. } => host == own.to_string(),
-            Self::Tunnel => config::same_host(&cfg.tunnel.host, host),
+            Self::Tunnel => remote_config::same_host(&cfg.tunnel.host, host),
         };
         if !host_ok { return Err(json_response(403, json!({"ok": false, "code": "forbidden_host", "error": "forbidden host"}))); }
         // No browser client exists, so there is no origin to trust.
@@ -85,7 +85,7 @@ mod tests {
     const HOST: &str = "zeno.example.com";
 
     fn set_tunnel(root: &std::path::Path, enabled: bool, provider: &str) {
-        util::write_json(&config::path(root), &json!({"tunnel": {"enabled": enabled, "provider": provider, "port": 3725, "host": HOST}})).unwrap();
+        util::write_json(&remote_config::path(root), &json!({"tunnel": {"enabled": enabled, "provider": provider, "port": 3725, "host": HOST}})).unwrap();
     }
 
     #[tokio::test]

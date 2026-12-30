@@ -1,75 +1,29 @@
 //! Built-in Antigravity CLI (`agy`) task runner adapter.
 //! Runs every turn in full-access mode (`--dangerously-skip-permissions`). Never mutates global user settings.
 use super::{
-    ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry, RUNNER_STRIP_ENV,
+    ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     agy_acp::{AcpError, AcpEventSink, AcpMcpServer, AcpToolEvent, AcpTurnRequest},
     events::SessionEventRecorder,
-    managed_cli::{self, ManagedSessionMeta, TurnOutput},
-    model_cache::{CliModel, ModelList, saved_default_models},
+    managed_cli::{self, TurnOutput},
+    model_cache::saved_default_models,
     resident::{self, Profile},
-    trim_opt, valid_model_token, worktree_mgr,
+    trim_opt, valid_model_token,
 };
 use crate::{
-    brain::providers,
+    brain::providers::{self, agy::{MODELS, efforts_of, extract_denied_actions, find_binary, launch_effort, normalize_selection, probe_cli_models, runner_cfg}, model_list::CliModel},
     events::redact,
-    runtime,
-    util::{self, Result, expand, first_str, s},
+    git_tools, records::runner::ManagedSessionMeta, runtime,
+    util::{self, Result, first_str, s},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 pub struct AgyRunner;
-
-/// `agy models` takes about 11 seconds.
-const MODEL_PROBE_TIMEOUT_SECS: f64 = 30.0;
-
-pub(super) static MODELS: ModelList = ModelList::new("state/runner_models/agy.json", probe_cli_models);
-
-fn runner_cfg(root: &Path) -> Value {
-    runtime::config(root)["task_runner"]["runners"]["agy"].clone()
-}
-
-pub fn find_binary(root: &Path) -> Result<PathBuf> {
-    let cfg = runner_cfg(root);
-    let configured = s(&cfg["binary"]);
-    if let Some(raw) = trim_opt(Some(&configured)) {
-        return providers::resolve_binary(root, raw)
-            .ok_or_else(|| format!("config/runtime.json 配置的 agy binary 不存在：{}", expand(raw).display()));
-    }
-    providers::resolve_binary(root, "agy")
-        .ok_or_else(|| "未找到 agy CLI（已检查 PATH 与常用目录），请先安装 Antigravity CLI，或在「设置 → 常规 → 网络与快捷键」补充额外 PATH，或在 config/runtime.json 配置 task_runner.runners.agy.binary".into())
-}
-
-fn effort_rank(effort: &str) -> Option<usize> { providers::EFFORTS.iter().position(|e| *e == effort) }
-
-/// Efforts of a model as `agy models` listed them (none = no effort setting). A model it did not list, or a list saved
-/// before efforts were read, gets the usual ones; no agy model takes `max`.
-pub(crate) fn efforts_of(listed: &[CliModel], model: &str) -> Vec<String> {
-    if model.to_ascii_lowercase().contains("orchestrator") { return vec![]; }
-    let reported = listed.iter().any(|m| !m.efforts.is_empty());
-    listed.iter().find(|m| reported && m.id == model)
-        .map_or_else(|| runtime::strings(&["low", "medium", "high", "xhigh"]), |m| m.efforts.clone())
-}
-
-/// `effort`, or the highest supported one below it; a value that is no effort at all stays as it is.
-pub fn lower_effort<S: AsRef<str>>(effort: &str, supported: &[S]) -> String {
-    let effort = effort.trim().to_ascii_lowercase();
-    let rank = effort_rank(&effort);
-    supported.iter().map(AsRef::as_ref).filter(|e| effort_rank(e).is_some_and(|r| Some(r) <= rank))
-        .max_by_key(|e| effort_rank(e)).map(str::to_string).unwrap_or(effort)
-}
-
-/// Effort to launch `model` (without suffix) with, going by the last known list; empty when it takes none.
-pub(crate) fn launch_effort(root: &Path, bin: &Path, model: &str, effort: &str) -> String {
-    let supported = efforts_of(&MODELS.known(root, bin), model);
-    if supported.is_empty() { String::new() } else { lower_effort(effort, &supported) }
-}
 
 fn effort_option(values: Vec<String>) -> Option<ModelOptionDesc> {
     let default = ["high", "medium"].into_iter().find(|d| values.iter().any(|v| v == d)).map(str::to_string).or_else(|| values.first().cloned());
@@ -80,51 +34,6 @@ fn push_model(list: &mut Vec<ModelEntry>, id: &str, label: Option<&str>, listed:
     let clean = id.trim();
     if clean.is_empty() || !valid_model_token(clean) || list.iter().any(|m| m.id == clean) { return; }
     list.push(ModelEntry { id: clean.into(), label: trim_opt(label).unwrap_or(clean).into(), option: effort_option(efforts_of(listed, clean)) });
-}
-
-/// Splits an effort-suffixed id (`gemini-4-neon-high`) into family and effort.
-fn split_effort(model: &str) -> Option<(&str, &str)> {
-    model.rsplit_once('-').filter(|(base, suf)| !base.is_empty() && matches!(*suf, "low" | "medium" | "high" | "xhigh" | "max" | "none"))
-}
-
-/// `(family, effort)` of a stored or requested selection: an effort suffix moves out of the model id, an explicit
-/// effort wins over it. `--effort` has no `none`, so that suffix is dropped.
-pub fn normalize_selection(model: &str, effort: &str) -> (String, String) {
-    let (model, effort) = (model.trim(), effort.trim());
-    let Some((family, suffix)) = split_effort(model) else { return (model.into(), effort.into()) };
-    let suffix = if suffix == "none" { "" } else { suffix };
-    (family.into(), if effort.is_empty() { suffix } else { effort }.into())
-}
-
-/// `agy models` output (`<id>\t<label>` per line, or bare ids) as deduplicated model families
-/// with the efforts each one has a line for.
-fn parse_cli_models(stdout: &str) -> Vec<CliModel> {
-    let mut out: Vec<CliModel> = vec![];
-    for line in stdout.lines() {
-        let line = line.trim().trim_start_matches(['*', '-', '•', ' ']);
-        let (head, label) = line.split_once('\t').map_or((line, ""), |(id, l)| (id, l.trim()));
-        let token = head.split_whitespace().next().unwrap_or("");
-        if !valid_model_token(token) || !(token.contains('-') || token.contains('/')) || token.eq_ignore_ascii_case("fetching") { continue; }
-        let (id, effort, label) = match split_effort(token) {
-            Some((family, effort)) => (family, effort, label.strip_suffix(')').and_then(|l| l.rsplit_once(" ("))
-                .filter(|(_, paren)| paren.eq_ignore_ascii_case(effort)).map_or(label, |(base, _)| base)),
-            None => (token, "", label),
-        };
-        let at = out.iter().position(|m| m.id == id).unwrap_or_else(|| {
-            out.push(CliModel { id: id.into(), label: label.into(), ..Default::default() });
-            out.len() - 1
-        });
-        let efforts = &mut out[at].efforts;
-        if !matches!(effort, "" | "none") && !efforts.iter().any(|e| e == effort) { efforts.push(effort.into()); }
-    }
-    for m in &mut out { m.efforts.sort_by_key(|e| effort_rank(e)); }
-    out
-}
-
-fn probe_cli_models(root: &Path, bin: &Path) -> Vec<CliModel> {
-    let args = vec![bin.to_string_lossy().into_owned(), "models".into()];
-    let out = runtime::run_with_env(root, &args, MODEL_PROBE_TIMEOUT_SECS, None, None, &BTreeMap::new(), RUNNER_STRIP_ENV);
-    if out.code == 0 { parse_cli_models(&out.stdout) } else { vec![] }
 }
 
 fn discover_cli_models(root: &Path, bin: &Path) -> Vec<CliModel> {
@@ -185,28 +94,6 @@ pub(crate) struct AgyTurnParsed {
     pub denied_actions: Vec<String>,
 }
 
-pub(crate) fn extract_denied_actions(val: &Value) -> Vec<String> {
-    let mut out = vec![];
-    for item in val.as_array().into_iter().flatten() {
-        let label = if let Some(raw) = item.as_str() {
-            raw.trim().to_string()
-        } else {
-            let display = first_str(item, &["display_name", "displayName", "tool", "name"]).map(str::trim).unwrap_or("");
-            let action = first_str(item, &["action", "permission", "kind"]).map(str::trim).unwrap_or("");
-            match (display.is_empty(), action.is_empty()) {
-                (false, false) if !display.eq_ignore_ascii_case(action) => format!("{display} ({action})"),
-                (false, _) => display.to_string(),
-                (true, false) => action.to_string(),
-                (true, true) => String::new(),
-            }
-        };
-        if !label.is_empty() && !out.contains(&label) {
-            out.push(label);
-        }
-    }
-    out
-}
-
 pub(crate) fn parse_agy_stream_json(stdout: &str) -> AgyTurnParsed {
     let (mut conv_id, mut resolved_model, mut result_text, mut streamed, mut err, mut saw_success, mut print_timeout) =
         (None, None, None, String::new(), None, false, false);
@@ -264,10 +151,10 @@ pub(crate) fn parse_agy_stream_json(stdout: &str) -> AgyTurnParsed {
 }
 
 fn collect_turn_add_dirs(root: &Path, meta: &ManagedSessionMeta) -> Vec<PathBuf> {
-    let mut dirs = worktree_mgr::worktree_git_dirs(root, Path::new(&meta.workspace_path));
+    let mut dirs = git_tools::worktree_git_dirs(root, Path::new(&meta.workspace_path));
     if let Some(wt) = trim_opt(meta.worktree_path.as_deref()).map(Path::new).filter(|p| p.is_dir()) {
         dirs.push(wt.to_path_buf());
-        dirs.extend(worktree_mgr::worktree_git_dirs(root, wt));
+        dirs.extend(git_tools::worktree_git_dirs(root, wt));
     }
     let mounts = super::scoped_repo_mounts(root, meta);
     dirs.extend(mounts.worktree_slot);
@@ -528,7 +415,7 @@ impl TaskRunner for AgyRunner {
             supports_model_catalog: true,
             supports_open_external: false,
             supports_read_only: false,
-            worktree_root: Some(worktree_mgr::default_worktree_root(root)),
+            worktree_root: Some(git_tools::default_worktree_root(root)),
         }
     }
 
@@ -592,6 +479,8 @@ impl TaskRunner for AgyRunner {
 #[cfg(test)]
 mod model_tests {
     use super::*;
+    use crate::brain::providers::agy::{lower_effort, parse_cli_models};
+    use std::collections::BTreeMap;
 
     fn m(id: &str, label: &str, efforts: &[&str]) -> CliModel {
         CliModel { id: id.into(), label: label.into(), efforts: runtime::strings(efforts), default_effort: None }
@@ -704,16 +593,5 @@ mod model_tests {
             m("gemini-pro-orchestrator", "Orchestrator (Carbon)", &[]), m("claude-opus-5-5", "Claude Opus 5.5", &["low", "xhigh"]), m("bare-model", "", &[]),
         ]);
         assert!(parse_cli_models("Fetching available models...\n").is_empty());
-    }
-
-    #[test]
-    fn selection_moves_the_effort_suffix_out_of_the_model() {
-        for (model, effort, want) in [
-            ("gemini-4-neon-medium", "", ("gemini-4-neon", "medium")), ("gemini-4-neon-medium", "high", ("gemini-4-neon", "high")),
-            ("gemini-4-neon", "low", ("gemini-4-neon", "low")), ("gemini-pro-orchestrator-neon", "", ("gemini-pro-orchestrator-neon", "")),
-            ("gemini-4-neon-none", "", ("gemini-4-neon", "")), ("", "", ("", "")),
-        ] {
-            assert_eq!(normalize_selection(model, effort), (want.0.to_string(), want.1.to_string()), "{model}/{effort}");
-        }
     }
 }

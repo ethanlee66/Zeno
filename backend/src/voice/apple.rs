@@ -131,7 +131,7 @@ pub(super) mod tests {
     pub fn write_helper(dir: &Path, status: &str, transcribe: &str) {
         write_exec_script(dir, "speech", &format!(
             "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$@\" >> \"$d/speech.log\"\ncase \"$1\" in\nstatus) echo '{status}';;\n\
-             prepare) while [ -e \"$d/hold\" ]; do sleep 0.02; done; exit 1;;\ntranscribe) {transcribe};;\nesac\n"));
+             prepare) wait_until ! -e \"$d/hold\"; exit 1;;\ntranscribe) {transcribe};;\nesac\n"));
     }
     pub fn no_download() -> &'static AtomicBool { Box::leak(Box::new(AtomicBool::new(false))) }
     fn helper(dir: &Path) -> Speech { Speech { bin: dir.join("speech"), preparing: no_download() } }

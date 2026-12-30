@@ -1,16 +1,15 @@
 //! What Ask Zeno may dispatch, and where a new topic goes (design §7.2, §7.3). There is no approval step behind this:
 //! whatever is not refused here runs.
-use super::{store::{self, Dispatch, NewTopic, State, Target}, turns::TurnBinding};
+use super::store;
+pub(super) use crate::dispatch_records::refused as text;
 use crate::{
-    brain::providers::redact_secrets,
-    config::Domains,
-    domain_pick, events, i18n, projects,
-    proposals::ActionProposal,
-    runners,
-    sessions::Scope,
+    chat_turns::TurnBinding, config::Domains,
+    domain_pick, projects,
+    records::{dispatch::{Dispatch, NewTopic, State, Target}, scope::Scope},
+    sessions::dispatched::{invalid_text, target_refusal},
     task_session,
     todos::{Todo, Todos},
-    util::{self, Result, clip, first_str, s},
+    util::{self, Result, clip, first_str, redact_secrets, s},
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -30,44 +29,9 @@ pub(super) type Checked<T> = std::result::Result<T, Refused>;
 /// An item that may be stored: the record still lacks ids, batch number and topic.
 pub(super) struct Accepted { pub target: Target, pub title: String, pub record: Dispatch }
 
-pub(super) fn text(root: &Path, key: &str, args: &[(&str, &str)]) -> String { i18n::t(root, &format!("dispatch.refused.{key}"), args) }
-fn invalid(root: &Path, error: &str) -> Refused { text(root, "invalid", &[("error", &events::redact(error, 200))]).into() }
+fn invalid(root: &Path, error: &str) -> Refused { invalid_text(root, error).into() }
 
 pub(super) fn todo_title(todo: &Todo) -> String { clip(&util::clean(&todo.text.replace("**", "")), TITLE_MAX_CHARS) }
-
-/// The runner that takes the message (`None`: the active one) accepts dispatched work.
-pub(super) fn runner_refusal(root: &Path, runner: Option<&str>) -> Option<String> {
-    let id = runner.map(str::trim).filter(|r| !r.is_empty()).map_or_else(|| runners::active_runner_id(root), str::to_string);
-    if !runners::allow_spawn(root, &id) { return Some(text(root, "runner", &[("runner", &id)])); }
-    let e = runners::check_runner_available(root, &id).err()?;
-    Some(text(root, "runner_unavailable", &[("runner", &id), ("error", &events::redact(&e, 160))]))
-}
-
-fn runner_of(p: &ActionProposal) -> Option<&str> { p.receipt.as_ref().map(|r| r.runner_id.as_str()) }
-
-/// What has to hold when an item is accepted and again when its turn comes: the to-do is open, the session can be
-/// continued, the runner accepts the work. `None` scope: a new topic.
-pub(super) fn target_refusal(root: &Path, scope: Option<&Scope>) -> Option<String> {
-    let current = match scope.map(|s| s.current_session(root)) {
-        None => return runner_refusal(root, None),
-        Some(Ok(p)) => p,
-        Some(Err(e)) => return Some(invalid(root, &e).reason),
-    };
-    match scope? {
-        Scope::Todo { domain, todo_id } => match Todos::new(root).get(domain, todo_id) {
-            Ok(Some(t)) if !t.done && !t.rejected => {}
-            Ok(Some(_)) => return Some(text(root, "todo_closed", &[])),
-            Ok(None) => return Some(text(root, "todo_missing", &[("id", todo_id)])),
-            Err(e) => return Some(invalid(root, &e).reason),
-        },
-        Scope::Session { .. } => match current.as_ref() {
-            Some(p) if p.receipt.as_ref().is_some_and(|r| r.workspace_reclaimed_at.is_some()) => return Some(text(root, "reclaimed", &[])),
-            Some(p) if p.status == "executed" && p.receipt.is_some() => {}
-            _ => return Some(text(root, "no_session", &[])),
-        },
-    }
-    runner_refusal(root, current.as_ref().and_then(runner_of))
-}
 
 /// The one workspace that has the to-do.
 pub(super) fn find_todo(root: &Path, id: &str) -> Checked<(String, Todo)> {

@@ -168,8 +168,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn fake_cli_exercises_status_transcribe_and_error_paths() {
+        use crate::testkit::write_exec_script;
         let root = util::test_root();
-        let bin = root.path().join("fake-gemini-api.sh");
         let script = r#"#!/bin/sh
 cmd="$1"
 shift
@@ -189,8 +189,7 @@ if [ "$cmd" = "transcribe" ]; then
 fi
 exit 2
 "#;
-        std::fs::write(&bin, script.replace("__FAKE_KEY__", &fake_key("SecretAbcdefghijklmnopqrst"))).unwrap();
-        platform::set_executable(&bin);
+        let bin = write_exec_script(root.path(), "fake-gemini-api.sh", &script.replace("__FAKE_KEY__", &fake_key("SecretAbcdefghijklmnopqrst")));
 
         // Status: authenticated
         assert_eq!(probe(root.path(), &bin), Ok(()));
@@ -201,9 +200,7 @@ exit 2
 
         // Every other way it ends
         let fails = |name: &str, body: &str| {
-            let bin = root.path().join(name);
-            std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
-            platform::set_executable(&bin);
+            let bin = write_exec_script(root.path(), name, &format!("#!/bin/sh\n{body}\n"));
             transcribe(root.path(), &bin, b"1234", webm, 5.0).unwrap_err()
         };
         assert_eq!(fails("auth.sh", "echo denied >&2; exit 3"), Error::Unauthenticated);
@@ -213,9 +210,7 @@ exit 2
         assert!(!line.contains(&fake_key("SySecret")), "{line}");
         assert_eq!(transcribe(root.path(), &root.path().join("missing"), b"1234", webm, 5.0), Err(Error::CliMissing));
 
-        let slow_bin = root.path().join("fake-slow.sh");
-        std::fs::write(&slow_bin, "#!/bin/sh\nsleep 5\n").unwrap();
-        platform::set_executable(&slow_bin);
+        let slow_bin = write_exec_script(root.path(), "fake-slow.sh", "#!/bin/sh\nsleep 5\n");
         assert_eq!(transcribe(root.path(), &slow_bin, b"1234", webm, 0.2), Err(Error::Timeout));
     }
 }

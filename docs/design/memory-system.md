@@ -76,7 +76,7 @@
 记忆模块是**下层**：它不依赖 `evolution`、`chat`、`brain` 的业务代码；提案的提交与通知由上层编排。
 
 ```
-L4 编排层   chat.rs · mcp/* · events/rhythms.rs · brain/triage.rs · brain/mod.rs · draft_compose.rs · search.rs · artifacts.rs
+L4 编排层   chat.rs · mcp/* · events/rhythms.rs · triage/single_shot.rs · brain/mod.rs · draft_compose.rs · search.rs · artifacts.rs
               │ 读：memory::inject_*（门面）
               │ 写：memory::policy 校验 → evolution::submit(draft)
               ▼
@@ -99,9 +99,9 @@ L1 基础层   util（含下沉后的 redact）· config · domain_guard · brai
 | `mod.rs` | 门面：`inject_chat / inject_triage / inject_patrol / get_for_mcp / owner_edit`；HTTP 处理函数（`/api/memory/*`） | M1 |
 | `facts.rs` | 纯数据与格式：`Fact`、`FactKind`、`Origin`、`MemoryOp`；行格式解析/序列化、`mem:` ID、旧格式兼容。无 IO | M1 |
 | `policy.rs` | 作用域与写入策略：`Scope` 解析（复用 `Todos::lookup` 处理别名）、可见性、来源→类型矩阵、全局提议限对话且过 domain_guard、字数上限、同域查重（不回显） | M1 |
-| `files.rs` | 文件 IO：**路径常量仅在此定义且不 `pub`**；按域加锁、原子写、快照备份、行 ID 寻址、归档、惰性补 ID | M1 |
+| `files/` | 文件 IO：**路径常量仅在此定义且不 `pub`**；按域加锁、原子写、快照备份、行 ID 寻址、归档、惰性补 ID | M1 |
 | `retrieve.rs` | 读路径：过期/归档过滤、排序（原 `memory_facts::rank`）、按场景预算渲染；记忆相关提示片段（`include_str!` `scripts/prompts/memory_*.md`） | M1/M2 |
-| `review.rs` | 记忆提案载荷：`ops` 打包为提案草稿、逐 op 哈希、部分批准、`apply(ops)`（经 `files.rs`） | M3 |
+| `review.rs` | 记忆提案载荷：`ops` 打包为提案草稿、逐 op 哈希、部分批准、`apply(ops)`（经 `files/`） | M3 |
 | `checkup.rs` | 确定性体检：过期、重复、无来源、超预算、未知域、陈旧冲突、断链（M7） | M4 |
 | `dream/mod.rs` | 整理编排 + 提示构造：游标、模式（off/shadow/propose）、逐域运行、审计 | M5 |
 | `dream/corpus.rs` | 原始层采集：按域严格过滤，每条证据带稳定 ID、**代码判定的方向**、原文 | M5 |
@@ -109,7 +109,7 @@ L1 基础层   util（含下沉后的 redact）· config · domain_guard · brai
 | `dream/validate.rs` | 校验 LLM 输出：JSON、证据归属、引文子串、来源矩阵、作用域、置信度、限额 | M5 |
 | `eval.rs` | 离线回放评测 | M6 |
 
-命名避开 crate 级同名模块（`store.rs`、`api.rs`、`proposals.rs`、`events/health.rs`）。
+命名避开 crate 级同名模块（`store.rs`、`api.rs`、`proposals.rs`、`health.rs`）。
 
 ### 2.3 现有模块的调整
 
@@ -220,7 +220,7 @@ config/memory.json          预算、开关、阈值（§8）
 
 | token | 含义 | 规则 |
 |---|---|---|
-| `mem:<8hex>` | 稳定行 ID | 创建时生成；主人手写的行缺 ID 时，由 `files.rs` 在下次写该文件或体检时惰性补齐（只加 token，不改正文） |
+| `mem:<8hex>` | 稳定行 ID | 创建时生成；主人手写的行缺 ID 时，由 `files/` 在下次写该文件或体检时惰性补齐（只加 token，不改正文） |
 | `kind:` | `person` / `project` / `pref` / `rule` / `commit` / `fact` / `conflict` | 必填 |
 | `by:` | `owner` / `decision` / `inbound` / `legacy` | **由代码根据证据判定**（§4.3）；迁移前已有的行一律 `legacy` |
 | `src:` | 证据 ID，可多个：`wx3:` / `om_` / `dec:` / `chat:<session>:<turn>` / `sess:<session>:<turn>` | 除主人手写外必填 |
@@ -300,7 +300,7 @@ pub enum MemoryOp {
 - **脱敏**：`util::redact_secrets`；密钥类只记名称不记值。
 - **查重**：只在同域 + 全局内比对；拒绝时只返回"已存在相似记忆（mem:xxx）"，不回显正文。
 - **上限**：单条 ≤200 字；域文件 ≤ `domain_file_max_chars`（超出时体检提议 `SplitEntity`：人物 / 项目小节按行首 `**名字**` 或 `：` 前的名字分组，≥2 行或单行 >120 字的组按大小依次拆分，直到回到预算内）；实体页 ≤ `entity_page_max_chars`（超出只提示）。
-- **单写者**：`files.rs` 对每个域文件加锁；`Replace/Archive` 带 `base_text_hash`，正文已变则该 op 失效。
+- **单写者**：`files/` 对每个域文件加锁；`Replace/Archive` 带 `base_text_hash`，正文已变则该 op 失效。
 
 ---
 
@@ -440,17 +440,17 @@ validate.rs 逐条校验，不合格丢弃并记录原因：
 | 巡检提示给出记忆文件路径 | 删除路径，代码注入 | `brain/mod.rs` |
 | 本域记忆在本域检索中查不到（精确匹配不含 `all`） | 按域入索引 | `search.rs` |
 | 查重回显他域原文 | 只比同域，不回显 | `policy.rs` |
-| AI 把域事实写回全局 | 带域 scope 的提议强制写域文件；全局提议限对话 / 主池整理 / 待办工作台来源且过 domain_guard；主池旧文件中含严格域标识的行不并入全局 | `evolution` / `policy.rs` / `files.rs` |
+| AI 把域事实写回全局 | 带域 scope 的提议强制写域文件；全局提议限对话 / 主池整理 / 待办工作台来源且过 domain_guard；主池旧文件中含严格域标识的行不并入全局 | `evolution` / `policy.rs` / `files/` |
 | 群消息投毒成长期规则 | 方向由代码判定 + 来源矩阵 + 引文子串校验 + 提示 | `policy.rs`、`dream/*` |
 | 助手复述被当成主人原话 | 对话只取 user 轮为证据 | `dream/corpus.rs`、`chat.rs` |
 | 整理时模型越界读文件 | 沙箱单发，不带 extra_args | `brain/oneshot.rs` |
 | 错误常驻记忆 | 常驻层改动必须经主人批准；`until` 过期；周度体检；冲突显式化 | `policy.rs`、`checkup.rs` |
 | 凭据进入记忆 | 写入前脱敏，密钥只记名 | `util::redact_secrets` |
-| 并发写覆盖 | 每域文件锁 + 正文哈希乐观校验 | `files.rs` |
+| 并发写覆盖 | 每域文件锁 + 正文哈希乐观校验 | `files/` |
 | 拍板写入未知域 ID | 写入前校验 | `briefs.rs` / `todos.rs` |
-| 夜间写入轮换掉他域备份 | 备份名含目标文件（如 `memory-review-memory-domains-<域>.md-<时间>.json`），每个文件各保留最近 20 份 | `memory/files.rs` |
-| 后台运行的 MCP 绑定失效后按对话放行 | 带 `ZENO_RUN_TOKEN` 启动却找不到有效且匹配的绑定（缺失 / 不匹配 / 过期 / 进程已退出）时拒绝全部工具与资源调用；不带令牌的进程（对话）不受影响 | `mcp/binding.rs`、`mcp/mod.rs` |
-| 巡检/聚焦域对话的 CLI 可读全仓库 | 按域收紧可读路径（§10A） | `brain/providers.rs`、`brain/scope_paths.rs` |
+| 夜间写入轮换掉他域备份 | 备份名含目标文件（如 `memory-review-memory-domains-<域>.md-<时间>.json`），每个文件各保留最近 20 份 | `memory/files/` |
+| 后台运行的 MCP 绑定失效后按对话放行 | 带 `ZENO_RUN_TOKEN` 启动却找不到有效且匹配的绑定（缺失 / 不匹配 / 过期 / 进程已退出）时拒绝全部工具与资源调用；不带令牌的进程（对话）不受影响 | `mcp_binding.rs`、`mcp/mod.rs` |
+| 巡检/聚焦域对话的 CLI 可读全仓库 | 按域收紧可读路径（§10A） | `brain/providers/access.rs`、`brain/scope_paths.rs` |
 
 **残余风险**：agy 后台运行（巡检 / 分拣）的域隔离依赖 agy 把自身环境变量（`ZENO_RUN_TOKEN`）传给它启动的 MCP 服务器；已在 agy 1.5.26 上探针验证。若某版本 agy 不再传递环境变量，后台运行的 MCP 进程会表现为不带令牌的对话进程（不受绑定约束），升级 agy 后须重新跑探针。
 
@@ -458,7 +458,7 @@ validate.rs 逐条校验，不合格丢弃并记录原因：
 
 ## 10A. 巡检与对话的可读路径收紧（拍板 #2）
 
-**现状**：巡检与对话调用 CLI 时，agy 设置为 `read_file(<仓库根>)`（`providers.rs::agy_session_settings`），claude 为 `--allowedTools ... Read,Glob,Grep`，均可读整个仓库，含他域待办、快照与记忆。单域分拣（`execute_single_shot_agy`）已是空目录沙箱，不受影响。
+**现状**：巡检与对话调用 CLI 时，agy 设置为 `read_file(<仓库根>)`（`brain/providers/access.rs::agy_session_settings`），claude 为 `--allowedTools ... Read,Glob,Grep`，均可读整个仓库，含他域待办、快照与记忆。单域分拣（`execute_single_shot_agy`）已是空目录沙箱，不受影响。
 
 **方案**：新增 `brain/scope_paths.rs`，由域地图生成"本次运行可读路径"清单，各 provider 按自身权限语法落地。
 

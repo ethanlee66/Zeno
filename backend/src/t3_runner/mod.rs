@@ -6,14 +6,15 @@ pub use stop::stop;
 
 use crate::{
     events::redact,
+    git_tools::valid_git_ref,
+    records::runner::{RUNNER_STRIP_ENV, SessionMessage, SessionSnapshot, SessionState, valid_model_token, valid_option_token, valid_session_id},
     runners::{
         DefaultModelSelection, MAX_STATUS_MESSAGES, ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
-        RUNNER_STRIP_ENV, RunnerCapabilities, SessionMessage, SessionSnapshot, SessionState, StartSessionRequest,
-        parse_json_output, trim_opt, valid_git_ref, valid_model_token, valid_option_token,
-        valid_session_id,
+        RunnerCapabilities, StartSessionRequest,
+        parse_json_output,
     },
     runtime,
-    util::{self, Result, expand, first_str, s},
+    util::{self, Result, expand, first_str, s, trim_opt},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};

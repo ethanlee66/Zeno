@@ -102,7 +102,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 2.3 会话目录与输入、交付约定
 
-- **路径**：`<Zeno 状态目录>/session-workspaces/<域>/<卡片 id>/`，每张卡一个目录，替代按域共用的目录（G3）。已有卡片不迁移。状态目录即 `mcp::binding::state_dir()`，**位于数据根之外**（`projects.rs:330-336` 的既有设计），会话不会继承数据根的受管 `CLAUDE.md`，也无法用 `../` 走到其他域的数据。
+- **路径**：`<Zeno 状态目录>/session-workspaces/<域>/<卡片 id>/`，每张卡一个目录，替代按域共用的目录（G3）。已有卡片不迁移。状态目录即 `mcp_binding::state_dir()`，**位于数据根之外**（`projects.rs:330-336` 的既有设计），会话不会继承数据根的受管 `CLAUDE.md`，也无法用 `../` 走到其他域的数据。
 - **结构**：
 
   ```
@@ -362,7 +362,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 10.6 实现偏差（2026-12-11）
 
-实现：`backend/src/reclaim.rs`（预览 / 执行 / 日志）+ `worktrees.rs`（清单新增字段）；接口 `GET /api/worktrees`（新增 `reclaimable` / `confirmable` / `reclaim_blockers`、`session_dirs`、`strays`、`prunable`、`totals.reclaimable{,_bytes}`）、`POST /api/reclaim/preview`、`POST /api/reclaim`、`GET /api/reclaim/log?domain=&limit=`。
+实现：`backend/src/reclaim.rs`（预览 / 执行 / 日志）+ `worktrees.rs`（清单新增字段）+ `worktrees/blockers.rs`（能否回收的判定）；接口 `GET /api/worktrees`（新增 `reclaimable` / `confirmable` / `reclaim_blockers`、`session_dirs`、`strays`、`prunable`、`totals.reclaimable{,_bytes}`）、`POST /api/reclaim/preview`、`POST /api/reclaim`、`GET /api/reclaim/log?domain=&limit=`。
 
 | # | 设计 | 实现 |
 |---|---|---|
@@ -434,7 +434,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 11.7 实现偏差（2026-12-11）
 
-实现：`backend/src/attachments.rs`（存储、缓存、引用、清理）；邮件 `sync/mail/{mod,normalize,imap,ews}.rs`；分拣计时 `triage_ledger.rs`；周期任务 `events` 的 reminders tick；卡片 `task_session.rs` / `proposals.rs`；控制台 `TaskSessionSections.tsx` / `SessionApprovalCard.tsx`。
+实现：`backend/src/attachment_store.rs`（类型、上限、存储、缓存）、`attachments.rs`（引用、下载、清理）；邮件 `sync/mail/{mod,normalize,imap,ews}.rs`；分拣计时 `triage_ledger.rs`；周期任务 `events` 的 reminders tick；卡片 `task_session.rs` / `proposals.rs`；控制台 `TaskSessionSections.tsx` / `SessionApprovalCard.tsx`。
 
 | # | 设计 | 实现 |
 |---|---|---|
@@ -527,7 +527,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 3. **批准**：`POST /api/task_groups/approve {domain, gid, confirm, expected_hashes{child_id: hash}}`：组锁内逐张调用 `approve_session`（复用其校验与内容哈希），返回逐张结果；有失败则组为 `partial`。审查卡此时只记为「已批准待启动」，不启动。整组驳回 `POST /api/task_groups/reject {domain, gid, reason?}`。
 4. **汇合**：`task_groups::check_join(root, domain, pid)` 挂在收割（非延迟验收的行）与 `finish_with_delivery` 之后；当所有子卡都到终态（交付 / 验收结束 / 失败 / 驳回 / 过期）时，在组锁内调用一次快速模型，基于各子卡的 `DELIVERY.md` / 结果摘要生成汇总（快速模型不可用时退化为逐卡摘要拼接）；幂等。
 5. **审查卡**：汇总完成后，若有审查卡，以各子卡已归档交付物（`source`：组内交付物）为输入启动；其结论追加到组汇总。
-6. **送达**：`system_event`（`kind: task_group_done`，`ref_id = gid`）写入发起对话，并推一张飞书卡片；若组关联待办，汇总挂为该待办的 artifact。只有既无发起对话也无关联待办、或发起对话已删除时才写主会话（`chat::result_route`）。单张卡片的 `session_finished` 同理：组内子卡不单独写，对话里起草的卡片由跟进回合汇报；只有「方案待审」没有跟进回合，直接写入发起对话，写不进去（回合进行中或对话已删除）时写主会话。
+6. **送达**：`system_event`（`kind: task_group_done`，`ref_id = gid`）写入发起对话，并推一张飞书卡片；若组关联待办，汇总挂为该待办的 artifact。只有既无发起对话也无关联待办、或发起对话已删除时才写主会话（`chat_log::result_route`）。单张卡片的 `session_finished` 同理：组内子卡不单独写，对话里起草的卡片由跟进回合汇报；只有「方案待审」没有跟进回合，直接写入发起对话，写不进去（回合进行中或对话已删除）时写主会话。
 7. **界面**：问 Zeno 中以「任务组」卡片展示目标、子卡列表（复用 `SessionApprovalCard` 折叠模式，可逐张编辑）、「全部批准」/「全部驳回」；执行后显示各子卡状态与最终汇总。
 
 ### 13.3 实现偏差（2026-12-11）
@@ -607,7 +607,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 15.3 实现偏差（2026-12-11）
 
-实现：`backend/src/auto_mode.rs`（配置、资格、队列与出队、通知、停止、打回、状态）；`proposals.rs`（卡片字段、`approve_auto` / `approve_session_by`）；`task_groups.rs`（`auto_approve`、`record_auto_start`、排队子卡不算终态）；`verify/mod.rs`（强制验收与 2 轮返工、`owner_send_back`、通过后标记待确认）；`todos.rs`（`status:awaiting_confirmation`）；`verify/settings.rs`（`auto_mode` 设置）；`bot/`（自动启动卡片与「停止」按钮）。控制台：设置「任务会话 → 质检与交付」顶部「全自动执行」分组、卡片徽标与「停止」、今日聚焦「待你确认交付」分组（`AwaitingDelivery.tsx`）。接口：`GET /api/auto_mode/status`、`POST /api/auto_mode/stop {domain, id}`、`POST /api/auto_mode/send_back {domain, todo_id, note?, action: rework|manual}`。
+实现：`backend/src/auto_mode.rs`（配置、资格、队列与出队、通知、停止、打回、状态）；`proposals.rs`（卡片字段、`approve_auto` / `approve_session_by`）；`task_groups.rs`（`auto_approve`、`record_auto_start`、排队子卡不算终态）；`verify/mod.rs`（强制验收与 2 轮返工、`owner_send_back`、通过后标记待确认）；`todos.rs`（`status:awaiting_confirmation`）；`task_settings.rs`（`auto_mode` 设置）；`bot/`（自动启动卡片与「停止」按钮）。控制台：设置「任务会话 → 质检与交付」顶部「全自动执行」分组、卡片徽标与「停止」、今日聚焦「待你确认交付」分组（`AwaitingDelivery.tsx`）。接口：`GET /api/auto_mode/status`、`POST /api/auto_mode/stop {domain, id}`、`POST /api/auto_mode/send_back {domain, todo_id, note?, action: rework|manual}`。
 
 | # | 设计 | 实现 |
 |---|---|---|
@@ -659,7 +659,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 16.3 实现偏差（2026-12-12）
 
-实现：`backend/src/task_models.rs`（解析、可用性检查、预览、失效检测）；`verify/config.rs`（`coding_loop.models` 解析）；`verify/settings.rs`（`models` 校验与合并）；`proposals.rs`（`create_session_proposal` 写入、`validate_session_params` 重新解析、`payload.model_source`）；`runners/`（`models_api` 附 `task_defaults`）；控制台 `CodingLoopPanel.tsx`（「默认模型」）、`RunnerModelPicker.tsx`（「跟随全局默认」行、共享模型列表缓存）、`SessionApprovalCard.tsx`（来源标注、切换预览）。
+实现：`backend/src/task_models.rs`（解析、可用性检查、预览、失效检测）；`records/coding_loop.rs`（`coding_loop.models` 解析）；`task_settings.rs`（`models` 校验与合并）；`proposals.rs`（`create_session_proposal` 写入、`validate_session_params` 重新解析、`payload.model_source`）；`runners/`（`models_api` 附 `task_defaults`）；控制台 `CodingLoopPanel.tsx`（「默认模型」）、`RunnerModelPicker.tsx`（「跟随全局默认」行、共享模型列表缓存）、`SessionApprovalCard.tsx`（来源标注、切换预览）。
 
 | # | 设计 | 实现 |
 |---|---|---|

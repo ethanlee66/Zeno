@@ -1,7 +1,7 @@
 //! Editing a sent message: the turn that sends it again first removes it and everything after it. The engine then
 //! starts a new conversation from the history that is left.
-use super::{ChatRecord, ChatSession, records::NativeHandle, turn::TurnError};
-use crate::{i18n, session_store::{self, chat as store_chat}, util::Result};
+use super::{ChatRecord, ChatSession, turn::TurnError};
+use crate::{i18n, records::chat::NativeHandle, session_store::{self, chat as store_chat}, util::Result};
 use serde_json::{Value, json};
 use std::path::Path;
 

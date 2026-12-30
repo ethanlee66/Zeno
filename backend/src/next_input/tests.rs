@@ -1,5 +1,5 @@
 use super::*;
-use crate::runners::{SessionMessage, managed_cli::ManagedSessionMeta};
+use crate::records::runner::{ManagedSessionMeta, NextInput, SessionMessage};
 
 use std::process::Command;
 

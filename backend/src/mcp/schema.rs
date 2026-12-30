@@ -1,16 +1,5 @@
-use crate::{api::Api, dispatch::tools::{self as dispatch_tools, Tool}, i18n::Locale, util::Result};
+use crate::{api_context::Api, dispatch::tools::{self as dispatch_tools, Tool}, i18n::Locale, util::Result};
 use serde_json::{Map, Value, json};
-
-pub const NAMES: &[&str] = &[
-    "zeno_status", "zeno_sync", "zeno_list_domains", "zeno_get_inbox",
-    "zeno_search_wechat", "zeno_get_message_context", "zeno_get_todos", "zeno_add_todo", "zeno_complete_todo",
-    "zeno_update_todo", "zeno_attach_artifact",
-    "zeno_propose_memory", "zeno_propose_skill", "zeno_get_memory",
-    "zeno_search_history", "zeno_search_notes", "zeno_read_note", "zeno_save_note",
-    "zeno_calendar_events", "zeno_draft_reply", "zeno_save_todo_draft", "zeno_prepare_worktree",
-    "zeno_get_decisions", "permission_prompt", "zeno_dispatch", "zeno_work_overview", "zeno_read_session", "zeno_show_html",
-    "zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source",
-];
 
 /// Patrol-only tools: hidden from (and refused for) Ask Zeno chat runs; every other actor sees the full list.
 pub const CHAT_HIDDEN_TOOLS: &[&str] = &["zeno_sync", "zeno_status"];

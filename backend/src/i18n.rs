@@ -1,24 +1,12 @@
 //! zh-CN / en catalog for user-visible backend text (API errors, desktop notifications, Feishu cards) and the
 //! fixed vocabulary of generated todo Markdown. The effective locale per data root comes from
-//! [`crate::runtime::locale`]. LLM prompts live in [`crate::prompts`]; model-written content is never translated.
+//! [`crate::locale::locale`]. LLM prompts live in [`crate::prompts`]; model-written content is never translated.
 //!
 //! Markdown is written in the root's locale but every parser accepts all spellings (see the alias helpers at
 //! the end), so years of existing zh-CN todos and files written after a locale switch keep working.
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Locale { ZhCn, En }
-
-impl Locale {
-    /// Accepts BCP-47 / POSIX spellings (`zh-CN`, `zh_CN.UTF-8`, `zh-Hans`, `en`, `en_US` …).
-    pub fn parse(raw: &str) -> Option<Self> {
-        let v = raw.trim().to_ascii_lowercase();
-        if v == "zh" || v.starts_with("zh-") || v.starts_with("zh_") || v.starts_with("zh.") { Some(Self::ZhCn) }
-        else if v == "en" || v.starts_with("en-") || v.starts_with("en_") || v.starts_with("en.") { Some(Self::En) }
-        else { None }
-    }
-    pub fn as_str(self) -> &'static str { match self { Self::ZhCn => "zh-CN", Self::En => "en" } }
-}
+pub use crate::locale::Locale;
 
 /// (key, zh-CN, en). An empty `en` falls back to zh-CN; keys double as stable machine codes where noted.
 const CATALOG: &[(&str, &str, &str)] = &[
@@ -197,8 +185,8 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("subagents.done.title", "{n} 件派出的任务已结束", "{n} dispatched items have ended"),
     ("subagents.done.why.interrupted", "原对话里的自动跟进被 Zeno 重启打断，结果改发到这里；请在各自的子话题里查看结果。", "The automatic follow-up in the original conversation was interrupted by a Zeno restart, so the results are posted here; see each result in its child thread."),
     ("subagents.done.why.followup_failed", "原对话里的自动跟进没能完成（{error}），请在各自的子话题里查看结果。", "The automatic follow-up in the original conversation failed ({error}); see each result in its child thread."),
-    // Health alerts (events/health.rs).
-    // Plugin packages (plugin_package.rs) and the WeChat collector plugin (sync/plugin.rs, config_api.rs, wechat_api.rs).
+    // Health alerts (health.rs).
+    // Plugin packages (plugin_package.rs) and the WeChat collector plugin (sync/plugin.rs, config_api/validate.rs, wechat_api.rs).
     ("plugin.not_installed", "还没有安装采集插件，请在「设置 → 数据源 → 微信 → 采集插件」安装插件包", "No collector plugin is installed; install a plugin package in Settings → Sources → WeChat → Collector plugin"),
     ("plugin.zip_too_large", "插件包过大（上限 64 MB），请确认选对了文件", "The plugin package is too large (limit 64 MB); check that you chose the right file"),
     ("plugin.not_zip", "这个文件不是有效的 zip 插件包，或者已经损坏，请重新下载后再试", "This file is not a valid zip package or is damaged; download it again"),
@@ -392,7 +380,7 @@ pub fn fill(template: &str, args: &[(&str, &str)]) -> String {
 }
 
 /// [`tr`] with the effective locale of `root`.
-pub fn t(root: &Path, key: &str, args: &[(&str, &str)]) -> String { tr(crate::runtime::locale(root), key, args) }
+pub fn t(root: &Path, key: &str, args: &[(&str, &str)]) -> String { tr(crate::locale::locale(root), key, args) }
 
 // ---------------------------------------------------------------------------
 // Markdown vocabulary shared by writers (locale-specific spelling) and parsers (every spelling).
@@ -411,13 +399,6 @@ pub fn has_child_prefix(line: &str, prefixes: &[&str]) -> bool { prefixes.iter()
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn locale_parse_accepts_common_spellings() {
-        for raw in ["zh-CN", "zh_CN.UTF-8", "zh-Hans", "ZH", "zh_TW"] { assert_eq!(Locale::parse(raw), Some(Locale::ZhCn), "{raw}"); }
-        for raw in ["en", "en-US", "en_GB.UTF-8"] { assert_eq!(Locale::parse(raw), Some(Locale::En), "{raw}"); }
-        for raw in ["", "fr", "C", "english"] { assert_eq!(Locale::parse(raw), None, "{raw}"); }
-    }
 
     #[test]
     fn tr_fills_args_and_falls_back_without_panicking() {

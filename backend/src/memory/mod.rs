@@ -1,7 +1,7 @@
 //! Memory layer (L2): domain-scoped facts, write policy, file IO, budgeted retrieval, proposal review (`review`), the
 //! deterministic checkup (`checkup`), nightly consolidation (`dream`, model injected by the caller) and offline
 //! evaluation building blocks (`eval`). Callers outside this module use only this facade; memory file paths are private
-//! to `files.rs`. Also hosts owner direct edits (W2) and the `/api/memory/*` handlers that need no proposals. Never
+//! to `files/`. Also hosts owner direct edits (W2) and the `/api/memory/*` handlers that need no proposals. Never
 //! imports brain / evolution / chat.
 pub mod checkup;
 mod config;

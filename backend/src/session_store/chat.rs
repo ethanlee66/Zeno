@@ -5,7 +5,7 @@
 //! and a compaction only moves that start. `ChatSession::archived_count` is `window_start - 1`, so message `i` of a
 //! loaded session always has `seq = archived_count + i + 1`. Other sessions have no history: all of them is live.
 use super::{chat_ids, from_text, read, sql_err, to_text};
-use crate::{chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, util::Result};
+use crate::{records::chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, util::Result};
 use rusqlite::{Connection, OptionalExtension, Params, params};
 use serde_json::Value;
 use std::{collections::HashSet, path::Path};
@@ -75,6 +75,7 @@ pub(crate) fn messages_after_on(c: &Connection, id: &str, after: i64, last: i64)
     numbered(c, "SELECT seq, payload FROM chat_messages WHERE session_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq", params![id, after, last])
 }
 
+/// The session with its live messages. `Err` when the store is unavailable: never the same as a missing session.
 pub(crate) fn load(root: &Path, id: &str) -> Result<Option<ChatSession>> { read(root, |c| load_on(c, id)) }
 
 pub(crate) fn exists(root: &Path, id: &str) -> Result<bool> {

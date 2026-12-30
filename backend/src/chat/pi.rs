@@ -1,7 +1,7 @@
 //! Pi owns the model loop. This host never accepts a tool outside the current turn's grant.
 use super::{
     HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, MAX_TOOL_TURNS, history::history_window_indexed, receipts, rewind,
-    runs::{SteerMode, steer_engine_text}, tools::{chat_tools, execute_chat_tool, record_chat_usage, tool_def},
+    tools::{chat_tools, execute_chat_tool, record_chat_usage, tool_def},
     turn::{
         TurnCtx, TurnError, TurnState, close_steers, deliver_steer, engine_owner_text, fast_document_blocks,
         fast_image_parts, fast_system_text, take_waiting_steers, upsert_tool_event,
@@ -9,7 +9,8 @@ use super::{
     },
 };
 use crate::{
-    brain::{fast, providers}, dispatch::{tools as dispatch_tools, turns}, events::redact, i18n::Locale, prompts,
+    brain::fast, chat_runs::SteerMode, chat_turns, dispatch::tools as dispatch_tools, events::redact, i18n::Locale,
+    prompts::{self, steer_engine_text},
     usage::TokenUsage, util::{self, first_str, s},
 };
 use serde_json::{Value, json};
@@ -21,7 +22,7 @@ use std::{
 fn dispatch(
     root: &Path,
     ctx: &TurnCtx,
-    spawn: Option<&turns::TurnGuard>,
+    spawn: Option<&chat_turns::TurnGuard>,
     st: &mut TurnState,
     emit: &mut dyn FnMut(&str, Value),
     tc: fast::ToolCall,
@@ -145,8 +146,8 @@ fn release(
 }
 
 /// The turn really sent work off, so its reply may say so. A report turn talks about what earlier turns sent.
-fn verified(ctx: &TurnCtx, spawn: Option<&turns::TurnGuard>) -> bool {
-    ctx.followup.is_some() || spawn.is_some_and(|g| !turns::frames(&g.nonce).is_empty())
+fn verified(ctx: &TurnCtx, spawn: Option<&chat_turns::TurnGuard>) -> bool {
+    ctx.followup.is_some() || spawn.is_some_and(|g| !chat_turns::frames(&g.nonce).is_empty())
 }
 
 /// A run that stops early keeps what was streamed: with text, the error is stored with it, like a failed CLI run.
@@ -191,7 +192,7 @@ fn failure_text(loc: Locale, raw: &str, key: &str) -> String {
     } else {
         raw.to_owned()
     };
-    let detail = redact(&providers::redact_secrets(&raw), 220);
+    let detail = redact(&util::redact_secrets(&raw), 220);
     let detail = detail.trim();
     if detail.is_empty() {
         return base.into();
@@ -249,7 +250,7 @@ fn pi_endpoint(provider: &str, base: &str) -> (&'static str, String) {
 pub(super) fn run(
     root: &Path,
     ctx: &TurnCtx,
-    spawn: Option<&turns::TurnGuard>,
+    spawn: Option<&chat_turns::TurnGuard>,
     st: &mut TurnState,
     emit: &mut dyn FnMut(&str, Value),
 ) -> std::result::Result<(), TurnError> {

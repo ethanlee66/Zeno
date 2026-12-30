@@ -7,7 +7,7 @@
 //! - One run per root: a new one cancels the one before it.
 use crate::{
     http::{Http, error, error_code},
-    brain::{self, oneshot::{self, Engine, Need}, providers},
+    brain::{self, oneshot::{self, Engine, Need}},
     config::{Domains, Pattern},
     config_api,
     i18n::Locale,
@@ -16,8 +16,8 @@ use crate::{
     todos::Todos,
     usage::{self, UsageRow},
     util::{self, Result, s},
-    wechat_api::{self, ChatJudge, NamedChat, named_chats, strictest},
-    wechat_policy::{Policy, is_filehelper, redact, stricter_mode},
+    wechat_api::{self, ChatJudge, NamedChat, named_chats},
+    wechat_policy::{Policy, is_filehelper, redact, stricter_mode, strictest},
 };
 use chrono::{Duration, Local};
 use serde::Serialize;
@@ -241,7 +241,7 @@ fn find_cleanup(draft: &Draft, chats: &[NamedChat], complete: bool, en: bool) ->
 
 /// Breaks up runs of `<<<` / `>>>`, so data cannot open or close a prompt fence.
 fn unfence(text: &str) -> String { text.replace("<<<", "< < < ").replace(">>>", "> > > ") }
-fn safe_text(text: &str, mode: &str) -> String { unfence(&providers::redact_secrets(&redact(text, mode))) }
+fn safe_text(text: &str, mode: &str) -> String { unfence(&util::redact_secrets(&redact(text, mode))) }
 
 fn is_within_days(last_at: Option<&str>, cutoff_micros: i64) -> bool {
     let Some(raw) = last_at.map(str::trim).filter(|s| !s.is_empty()) else { return true };
@@ -273,7 +273,7 @@ fn build_memory_block(root: &Path, reg: &Domains, saved: &Domains, locale: Local
             _ => 3,
         });
         let picked: Vec<String> = facts.into_iter().take(MEMORY_PER_WORKSPACE)
-            .map(|f| format!("  - {}", unfence(&util::clip(&util::clean(&providers::redact_secrets(&f.text)), 120))))
+            .map(|f| format!("  - {}", unfence(&util::clip(&util::clean(&util::redact_secrets(&f.text)), 120))))
             .collect();
         if !picked.is_empty() {
             lines.push(format!("### {} (`{}`)\n{}", d.label, d.id, picked.join("\n")));

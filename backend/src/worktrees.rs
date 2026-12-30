@@ -4,17 +4,14 @@
 //! latter with its object writes redirected into a throwaway directory. Directory sizes (`du -sk`) are
 //! computed off the request path by one background job and cached in `state/worktree_sizes.json`.
 //! Reclaim flags (`reclaimable` / `reclaim_blockers`), session directories, strays and prunable records come
-//! from [`crate::reclaim`], which owns every destructive step (design §10).
+//! from [`blockers`]; `crate::reclaim` owns every destructive step (design §10).
 use crate::{
-    http::Http,
-    merge_watch::{self, git_env, git_out, is_hex_oid},
-    proposals::{self, KIND_TASK_SESSION},
-    reclaim,
-    runtime,
+    card_store, git_tools::{self, git_env, git_out, is_hex_oid, parse_status_z}, http::Http,
+    merge_watch,
+    records::card::KIND_TASK_SESSION, runtime,
     todos::Todos,
     util::{self, Result, iso_now},
-    verify::git_snap::parse_status_z,
-};
+    };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -23,6 +20,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, atomic::{AtomicBool, Ordering}},
 };
+
+pub(crate) mod blockers;
 
 const SIZES_FILE: &str = "state/worktree_sizes.json";
 const SIZE_TTL_SECS: i64 = 6 * 3600;
@@ -101,11 +100,11 @@ pub struct Inventory {
     pub worktrees: Vec<Worktree>,
     pub missing: Vec<Missing>,
     pub errors: Vec<RepoError>,
-    pub session_dirs: Vec<reclaim::SessionDir>,
+    pub session_dirs: Vec<blockers::SessionDir>,
     /// Directories under the managed worktree roots no known repository has registered (all-domain scope only; never deleted).
-    pub strays: Vec<reclaim::Stray>,
+    pub strays: Vec<blockers::Stray>,
     /// Repositories with stale worktree records (`git worktree prune` candidates).
-    pub prunable: Vec<reclaim::PrunableRepo>,
+    pub prunable: Vec<blockers::PrunableRepo>,
     pub totals: Totals,
     pub sizes_pending: bool,
     pub generated_at: String,
@@ -160,7 +159,7 @@ fn dir_prefix_matches(dir_name: &str, branch: &str) -> bool {
 pub(crate) fn receipts(root: &Path, domains: &[String]) -> Result<Vec<Receipt>> {
     let mut out = vec![];
     for d in domains {
-        for p in proposals::read_domain_proposals(root, d) {
+        for p in card_store::read_domain_proposals(root, d) {
             if p.kind != KIND_TASK_SESSION || p.status != "executed" { continue; }
             let Some(r) = p.receipt.as_ref() else { continue };
             if r.workspace_reclaimed_at.is_some() { continue; } // reclaimed by Zeno: neither linked nor "missing"
@@ -204,11 +203,11 @@ pub(crate) fn receipts(root: &Path, domains: &[String]) -> Result<Vec<Receipt>> 
     }
     let mut domain_repo_lookup: Option<Vec<(String, Vec<PathBuf>)>> = None;
     for meta in crate::session_store::runner::metas(root)? {
-        if !crate::runners::valid_session_id(&meta.session_id) || !meta.is_chat() || meta.proposal_id.is_some() { continue; }
+        if !crate::records::runner::valid_session_id(&meta.session_id) || !meta.is_chat() || meta.proposal_id.is_some() { continue; }
         let attached = meta.all_attached_worktrees();
         if attached.is_empty() { continue; }
         let chat_sid = meta.resolved_chat_session_id().unwrap_or(&meta.session_id);
-        let idle = !crate::chat::session_running(chat_sid) && meta.state.is_terminal();
+        let idle = !crate::chat_runs::session_running(chat_sid) && meta.state.is_terminal();
         let title = if meta.title.trim().is_empty() {
             format!("问 Zeno ({chat_sid})")
         } else {
@@ -264,7 +263,7 @@ pub(crate) fn receipts(root: &Path, domains: &[String]) -> Result<Vec<Receipt>> 
 /// Merge target for the inventory: `merge_watch`'s remote target, else a local `main` / `master` (no remote).
 pub(crate) fn target(root: &Path, repo: &Path) -> Option<String> {
     merge_watch::target_branch(root, repo).or_else(|| {
-        ["main", "master"].into_iter().find(|b| merge_watch::rev_parse(root, repo, &format!("refs/heads/{b}")).is_some()).map(str::to_string)
+        ["main", "master"].into_iter().find(|b| git_tools::rev_parse(root, repo, &format!("refs/heads/{b}")).is_some()).map(str::to_string)
     })
 }
 
@@ -434,7 +433,7 @@ fn read_repos<'a>(root: &Path, repos: &'a BTreeSet<PathBuf>) -> Vec<(&'a PathBuf
         if !repo.is_dir() { return None; }
         let listed = list_entries(root, repo);
         let target = if listed.is_ok() { target(root, repo) } else { None };
-        let target_commit = target.as_deref().and_then(|t| merge_watch::rev_parse(root, repo, t));
+        let target_commit = target.as_deref().and_then(|t| git_tools::rev_parse(root, repo, t));
         Some(RepoState { listed, target, target_commit })
     };
     std::thread::scope(|s| {
@@ -479,7 +478,7 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
         let entries: Vec<Entry> = listed.into_iter().skip(1).filter(|e| !e.bare).collect();
         let paths: Vec<PathBuf> = entries.iter().map(|e| canonical(&e.path)).collect();
         let link = link_entries(&receipts, repo, &entries, &paths, &mut matched);
-        if let Some(p) = reclaim::prunable_repo(repo, &entries, &paths, &link, all_scope) { prunable.push(p); }
+        if let Some(p) = blockers::prunable_repo(repo, &entries, &paths, &link, all_scope) { prunable.push(p); }
         for (k, e) in entries.into_iter().enumerate() {
             let path = &paths[k];
             if link[k].is_none() && !(all_scope && under_managed(path)) { continue; }
@@ -509,18 +508,18 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
                 };
                 w.dirty = dirty(root, &path);
                 let in_root = wt_roots.iter().any(|r| path.starts_with(r) && path != r.as_path());
-                let mut b = reclaim::worktree_static_blockers(w, in_root);
-                if b.iter().all(|c| reclaim::SOFT.contains(c)) && let Some(r) = w.receipt.map(|i| &receipts[i]) {
-                    b.extend(reclaim::session_blockers(root, &reclaim::SessionRef::of(r), opts.live));
+                let mut b = blockers::worktree_static_blockers(w, in_root);
+                if b.iter().all(|c| blockers::SOFT.contains(c)) && let Some(r) = w.receipt.map(|i| &receipts[i]) {
+                    b.extend(blockers::session_blockers(root, &blockers::SessionRef::of(r), opts.live));
                 }
                 w.reclaimable = b.is_empty();
-                w.confirmable = !b.is_empty() && b.iter().all(|c| reclaim::SOFT.contains(c));
+                w.confirmable = !b.is_empty() && b.iter().all(|c| blockers::SOFT.contains(c));
                 w.reclaim_blockers = b;
             });
         }
     });
-    let mut session_dirs = reclaim::session_dirs(root, &domains, opts.live);
-    let mut strays = if all_scope { reclaim::strays(&wt_roots, &registered) } else { vec![] };
+    let mut session_dirs = blockers::session_dirs(root, &domains, opts.live);
+    let mut strays = if all_scope { blockers::strays(&wt_roots, &registered) } else { vec![] };
 
     let now = Utc::now();
     let cache = read_sizes(root);
@@ -569,7 +568,7 @@ pub fn api(root: &Path, domain: &str, refresh: bool) -> Result<Http> {
             None => return Ok(crate::http::error(400, format!("unknown domain: {raw}"))),
         },
     };
-    let opts = Options { worktree_roots: default_worktree_roots(root), refresh, spawn_sizes: true, live: reclaim::cached_live };
+    let opts = Options { worktree_roots: default_worktree_roots(root), refresh, spawn_sizes: true, live: blockers::cached_live };
     let inv = inventory(root, domain.as_deref(), &opts)?;
     let mut v = serde_json::to_value(inv).map_err(|e| e.to_string())?;
     v["ok"] = json!(true);
@@ -737,13 +736,13 @@ mod tests {
         }
         let inv = f.run(None);
         assert_eq!(find(&inv, "chat-wt-0123456789abcdef").unwrap().linked.as_ref().unwrap().proposal_id, "chat-s_1");
-        assert_eq!(reclaim::default_live(r, None, "chat-s_1"), Some(false));
+        assert_eq!(blockers::default_live(r, None, "chat-s_1"), Some(false));
 
         // `state` is no session state: the row cannot be read, so nobody may conclude that the worktree is free.
         crate::session_store::seed_runner(r, "chat-s_2", json!({"state": 7}), vec![], vec![]);
-        let opts = Options { worktree_roots: vec![f.base.path().join("managed-wt")], refresh: false, spawn_sizes: false, live: reclaim::default_live };
+        let opts = Options { worktree_roots: vec![f.base.path().join("managed-wt")], refresh: false, spawn_sizes: false, live: blockers::default_live };
         assert!(inventory(r, None, &opts).is_err() && receipts(r, &["work".into()]).is_err());
-        assert_eq!(reclaim::default_live(r, None, "chat-s_2"), Some(true));
+        assert_eq!(blockers::default_live(r, None, "chat-s_2"), Some(true));
         crate::runners::managed_cli::delete_chat_runner_session_if_clean(r, "s_2");
         crate::runners::managed_cli::delete_chat_runner_session_if_clean(r, "s_1");
         assert_eq!(crate::session_store::read(r, crate::session_store::runner_ids).unwrap(), ["chat-s_1", "chat-s_2", "rs-agy-1"]);

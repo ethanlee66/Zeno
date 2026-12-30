@@ -5,7 +5,7 @@ use super::{
     normalize::{self, Ctx, Names, Person, names_user, parent},
     state::{Conv, Kind, State, Thread, Ts, User, thread_key},
 };
-use crate::{chat_rows, sync::arr, util::{self, s}};
+use crate::{chat_rows, util::{self, arr, s}};
 use chrono::Duration as Days;
 use serde_json::Value;
 use std::{cmp::Reverse, collections::{BTreeMap, BTreeSet, HashMap, HashSet}, path::Path, time::{Duration, Instant}};

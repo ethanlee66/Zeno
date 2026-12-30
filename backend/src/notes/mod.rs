@@ -1,37 +1,19 @@
 //! Local Obsidian vault integration (per-domain Markdown notes):
-//! - `config`: `config/notes.json` validation
-//! - `fs`: frontmatter parsing/generation, safe reads, non-overwriting inbox writes, diffed approved edits
+//! - `fs`: frontmatter generation, safe reads, non-overwriting inbox writes, diffed approved edits
 //! - `export`: one-way read-only projection of Zeno's domain memory into `<vault>/_ZenoMemory/`
-pub mod config;
 pub mod export;
 pub mod fs;
 
-use crate::{http::Http, todos::Todos, util::{self, Result, s}};
+use crate::{http::Http, note_vaults::{self, NotesConfig, load as load_config}, todos::Todos, util::{self, Result, s}};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-pub use config::{DomainNotesConfig, NotesConfig, enabled_domains, for_domain, load as load_config, scoped_root_for_domain};
 pub use export::{sync_all_memory_views, sync_domain_memory_view};
 pub use fs::{
-    DEFAULT_READ_CHARS, FrontmatterMeta, NoteDocument, NoteEditPayload, SaveNoteRequest, SaveNoteResult,
-    NoteEditError, apply_approved_edit, compute_unified_diff, export_task_delivery, obsidian_uri, parse_frontmatter,
+    DEFAULT_READ_CHARS, NoteDocument, NoteEditPayload, SaveNoteRequest, SaveNoteResult,
+    NoteEditError, apply_approved_edit, compute_unified_diff, export_task_delivery, obsidian_uri,
     prepare_edit_payload, read_note, save_new_note, validate_rel_path,
 };
-
-/// Returns all indexable note files across enabled domains as `(abs_path, domain, rel_path)`.
-pub fn index_files(root: &Path) -> Vec<(PathBuf, String, String)> {
-    let mut out = vec![];
-    for (dom, cfg) in config::enabled_domains(root) {
-        if !cfg.index_for_search { continue; }
-        let Some(expanded) = cfg.expanded_root() else { continue; };
-        let Ok(canon) = crate::util::canonicalize(&expanded) else { continue; };
-        if !canon.is_dir() { continue; }
-        for (abs, rel, _, _) in fs::walk_vault_md(&canon, &cfg.exclude_dirs) {
-            out.push((abs, dom.clone(), rel));
-        }
-    }
-    out
-}
 
 /// Searches indexed notes in `search.db` (`channel = "notes"`) with obsidian URIs attached.
 pub fn search_notes(root: &Path, domain: &str, query: &str, tag: Option<&str>, limit: usize) -> Result<Vec<Value>> {
@@ -72,7 +54,7 @@ pub fn search_notes(root: &Path, domain: &str, query: &str, tag: Option<&str>, l
 /// `GET /api/notes/config`: returns per-domain Obsidian config plus runtime status (dir exists, note count, last memory export).
 pub fn config_get_api(root: &Path) -> Result<Http> {
     let cfg = load_config(root);
-    let discovered = config::discover_obsidian_vaults(root);
+    let discovered = note_vaults::discover_obsidian_vaults(root);
     let reg = Todos::new(root).registry()?;
     let exported = export::last_export_map(root);
     let mut status = serde_json::Map::new();
@@ -83,7 +65,7 @@ pub fn config_get_api(root: &Path) -> Result<Http> {
             let note_count = if c.enabled && exists {
                 expanded.as_ref()
                     .and_then(|p| crate::util::canonicalize(p).ok())
-                    .map(|canon| fs::walk_vault_md(&canon, &c.exclude_dirs).len())
+                    .map(|canon| note_vaults::walk_vault_md(&canon, &c.exclude_dirs).len())
                     .unwrap_or(0)
             } else { 0 };
             status.insert(d.id.clone(), json!({
@@ -109,7 +91,7 @@ pub fn config_save_api(root: &Path, body: &Value) -> Result<Http> {
         Ok(c) => c,
         Err(e) => return Ok(crate::http::error(400, format!("配置格式无效：{e}"))),
     };
-    let saved = match config::save(root, &parsed) {
+    let saved = match note_vaults::save(root, &parsed) {
         Ok(s) => s,
         Err(e) => return Ok(crate::http::error(400, e)),
     };
@@ -195,7 +177,7 @@ pub fn export_memory_api(root: &Path, body: &Value) -> Result<Http> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::root_with_domains;
+    use crate::{note_vaults::DomainNotesConfig, testkit::root_with_domains};
 
     fn two_domain_root() -> (tempfile::TempDir, tempfile::TempDir) {
         let zeno = root_with_domains(json!([
@@ -216,7 +198,7 @@ mod tests {
         cfg.domains.insert("personal".into(), DomainNotesConfig {
             enabled: true, root_dir: vaults.join("Personal").to_string_lossy().into(), vault_name: "Personal".into(), export_memory_view: true, ..Default::default()
         });
-        config::save(zeno, &cfg).unwrap();
+        note_vaults::save(zeno, &cfg).unwrap();
     }
 
     #[test]
@@ -227,17 +209,17 @@ mod tests {
         let mut overlap = NotesConfig::default();
         overlap.domains.insert("work".into(), DomainNotesConfig { enabled: true, root_dir: vaults.path().to_string_lossy().into(), ..Default::default() });
         overlap.domains.insert("personal".into(), DomainNotesConfig { enabled: true, root_dir: vaults.path().join("Personal").to_string_lossy().into(), ..Default::default() });
-        config::save(r, &overlap).unwrap();
-        assert_eq!(config::enabled_domains(r).len(), 2);
+        note_vaults::save(r, &overlap).unwrap();
+        assert_eq!(note_vaults::enabled_domains(r).len(), 2);
 
         // Pointing at Zeno data root is refused.
         let mut in_zeno = NotesConfig::default();
         in_zeno.domains.insert("personal".into(), DomainNotesConfig { enabled: true, root_dir: r.join("notes").to_string_lossy().into(), ..Default::default() });
-        assert!(config::save(r, &in_zeno).unwrap_err().contains("Zeno 数据目录"));
+        assert!(note_vaults::save(r, &in_zeno).unwrap_err().contains("Zeno 数据目录"));
 
         // Independent per-domain vaults succeed.
         enable_vaults(r, vaults.path());
-        assert_eq!(config::enabled_domains(r).len(), 2);
+        assert_eq!(note_vaults::enabled_domains(r).len(), 2);
     }
 
     #[test]
@@ -303,7 +285,7 @@ mod tests {
         let mem_md = util::read_text(&vaults.path().join("Personal/_ZenoMemory/Memory.md")).unwrap();
         assert!(mem_md.contains("周末喜欢去图书馆") && !mem_md.contains("mem:a1b2c3d4") && mem_md.contains("READ-ONLY MIRROR"), "{mem_md}");
         // Vault walker skips `_ZenoMemory` so search never double-indexes memory.
-        let walked = fs::walk_vault_md(&std::fs::canonicalize(vaults.path().join("Personal")).unwrap(), &[]);
+        let walked = note_vaults::walk_vault_md(&std::fs::canonicalize(vaults.path().join("Personal")).unwrap(), &[]);
         assert!(walked.is_empty(), "expected _ZenoMemory skipped, got {walked:?}");
     }
 
@@ -351,12 +333,12 @@ mod tests {
         let mut cfg = NotesConfig::default();
         cfg.domains.insert("personal".into(), vault(&main, true));
         cfg.domains.insert("family".into(), vault(&main, true));
-        config::save(r, &cfg).unwrap();
+        note_vaults::save(r, &cfg).unwrap();
         util::atomic_write(&r.join("memory/MEMORY.md"), "# 长期记忆\n\n## 偏好\n\n- 喜欢图书馆 `mem:a1b2c3d4` `kind:pref` `by:owner`\n".as_bytes()).unwrap();
         util::atomic_write(&r.join("memory/domains/family.md"), "# 家庭 记忆\n\n## 偏好\n\n- 周日家庭聚餐 `mem:b1b2c3d4` `kind:pref` `by:owner`\n".as_bytes()).unwrap();
         let sums = sync_all_memory_views(r);
         assert!(sums.iter().all(Result::is_ok), "{:?}", sums.iter().filter_map(|s| s.as_ref().err()).collect::<Vec<_>>());
-        let view = main.join(config::MEMORY_VIEW_DIR);
+        let view = main.join(note_vaults::MEMORY_VIEW_DIR);
         let (p, f) = (util::read_text(&view.join("personal/Memory.md")).unwrap(), util::read_text(&view.join("family/Memory.md")).unwrap());
         assert!(p.contains("喜欢图书馆") && !p.contains("周日家庭聚餐") && f.contains("周日家庭聚餐") && !f.contains("喜欢图书馆"));
         assert!(util::read_text(&view.join("family/README.md")).unwrap().contains("[[Personal/_ZenoMemory/family/Memory|Memory]]"));

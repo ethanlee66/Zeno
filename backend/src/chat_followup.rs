@@ -1,4 +1,6 @@
-//! Reporting dispatched work back in the chat it came from (`docs/design/zeno-dispatcher.md` §9).
+//! What follows a chat turn: the results of dispatched work are reported in the chat they came from
+//! (`docs/design/zeno-dispatcher.md` §9), then the owner's queued messages go out ([`queue`]). A chat turn (`crate::chat`)
+//! knows nothing of this, so everything that starts one goes through this module ([`turn_ended`]).
 //!
 //! A batch is the dispatch records (`crate::dispatch`) of one chat turn: same chat session, same run id. The stored
 //! records are the only state that counts, so pending reports survive a restart; this module only remembers clocks and the
@@ -15,7 +17,7 @@
 //! needs no report by itself.
 //!
 //! Follow-up channel, not the owner's message queue: a ready batch runs as a follow-up turn when its session has no
-//! running turn (checked at every turn end and on every tick), ahead of the owner's queued messages (`chat_queue` holds
+//! running turn (checked at every turn end and on every tick), ahead of the owner's queued messages ([`queue`] holds
 //! its dispatch while one is ready) and regardless of that queue's pause. It takes a chat permit (waiting while none is
 //! free). The owner's queue waits behind a ready report for 10 minutes at most (counted while the session is idle).
 //! `followup_at` is set on every reported record as soon as the turn has started; `reported` once the report landed. A
@@ -24,20 +26,28 @@
 //! main session. A follow-up turn cannot dispatch.
 //!
 //! `GET /api/chat/spawns?session_id=&run_id=` ([`spawns_api`]) lists a batch for the console.
+pub mod queue;
+
 use crate::{
-    http::Http,
-    chat::{self, FollowupDispatch, FollowupTurn},
-    dispatch::{self, Dispatch, State, store, views},
+    background, card_store, chat_log, chat_runlog::{RunLog, Subscriber}, chat_runs, http::Http,
+    chat::{self, ChatTicket, FollowupDispatch},
+    dispatch::{self, views}, dispatch_records as store,
     events, i18n, prompts,
-    proposals::{self, ActionProposal},
+    proposals,
+    records::{
+        card::ActionProposal,
+        chat::{CARD_RUN_PREFIX, ChatRecord, FollowupTurn, MAIN_SESSION_ID, ROLE_SUBAGENT_REPORT, SpawnItem, valid_session_id},
+        dispatch::{Dispatch, State}, runner, task::Verification,
+    },
     runners,
-    session_store::dispatch::Records,
+    sessions::settle,
+    session_store::{chat as store_chat, dispatch::Records},
     untrusted,
     util::{self, Result, clip},
-    verify::evidence::{self, Verification},
+    verify::evidence,
 };
 use chrono::{DateTime, Utc};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -58,8 +68,6 @@ pub const HOLD_MAX_MINUTES: i64 = 10;
 /// `system_event` kind of the main-session fallback notice (`ref_id` = run id + the first reported dispatch, plus
 /// `:restart` for a report lost to a restart).
 pub const FALLBACK_KIND: &str = "subagents_done";
-/// Batch / `run_id` prefix of a session that an older task card started.
-pub const CARD_RUN_PREFIX: &str = "card:";
 const DIGEST_MAX_CHARS: usize = 1_500;
 const REQUEST_MAX_CHARS: usize = 2_000;
 const LATEST_TEXT_CHARS: usize = 400;
@@ -75,8 +83,6 @@ struct Hold { since: Option<DateTime<Utc>>, expired: bool }
 
 #[derive(Default)]
 struct Memory {
-    /// Only zeno-server follows up (and tests that opt in): other processes leave the batches alone.
-    enabled: bool,
     holds: HashMap<BatchKey, Hold>,
     /// Latest runner text of running sessions (by proposal id), refreshed by the watcher.
     latest: HashMap<String, String>,
@@ -95,21 +101,31 @@ fn with_index<T>(root: &Path, f: impl FnOnce(&mut Memory) -> T) -> T {
     let mut g = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
     f(g.entry(root.to_path_buf()).or_default())
 }
-fn enabled(root: &Path) -> bool { with_index(root, |i| i.enabled) }
+/// Only zeno-server follows up (and tests that opt in): other processes leave the batches alone.
+fn enabled(root: &Path) -> bool { background::enabled(root) }
 
-/// Runs `f` on a thread of its own (synchronous in tests). Only in zeno-server: in a runner worker or a job the thread
-/// would end with the process, half-way through a start. What they leave is done by the server's next tick.
-pub(crate) fn in_background(root: &Path, f: fn(&Path)) {
-    if cfg!(test) { return f(root); }
-    if !enabled(root) { return; }
-    let r = root.to_path_buf();
-    std::thread::spawn(move || f(&r));
+/// `POST /api/chat/ask` (stream): the owner's turn, attached to `attach`, and what follows it.
+pub fn ask_attached(root: &Path, body: &Value, ticket: &ChatTicket, attach: Subscriber) {
+    if let Some(log) = chat::ask_attached(root, body, ticket, attach) { turn_ended(root, &log); }
+}
+
+/// A turn answered as a whole, and what follows it.
+pub fn ask_sync(root: &Path, body: &Value, ticket: &ChatTicket) -> Http {
+    let (answer, log) = chat::ask_sync_ticketed(root, body, ticket);
+    if let Some(log) = log { turn_ended(root, &log); }
+    answer
+}
+
+/// The run `log` has ended and released its session: ready reports go first, ahead of the owner's queue.
+pub(crate) fn turn_ended(root: &Path, log: &RunLog) {
+    queue::after_run(root, log);
+    after_run(root, &log.session_id);
 }
 
 /// Turns the follow-up channel on for `root` (server start): repairs the records, then settles the reports a restart
 /// cut off.
 pub fn enable(root: &Path) {
-    if with_index(root, |i| std::mem::replace(&mut i.enabled, true)) { return; }
+    if !background::enable(root) { return; }
     dispatch::queue::recover(root);
     let mut lost: BTreeMap<BatchKey, Vec<Dispatch>> = BTreeMap::new();
     for d in store::records(root, Records::Unreported).into_iter().filter(|d| d.followup_at.is_some()) {
@@ -120,19 +136,22 @@ pub fn enable(root: &Path) {
 
 /// Forgets the in-memory state (tests: a server restart).
 #[cfg(test)]
-pub(crate) fn forget(root: &Path) { MEMORY.lock().unwrap_or_else(|e| e.into_inner()).remove(root); }
+pub(crate) fn forget(root: &Path) {
+    background::disable(root);
+    MEMORY.lock().unwrap_or_else(|e| e.into_inner()).remove(root);
+}
 
 /// Records whose follow-up turn started before the restart. A report record in the chat that covers them means it
 /// landed (only the `reported` stamp was lost); otherwise the main session gets the fallback notice once. Either way
 /// they are stamped `reported`, so this never repeats.
 fn recover_lost_report(root: &Path, sid: &str, run_id: &str, records: Vec<Dispatch>) {
-    let sess = match chat::read_session(root, sid) {
+    let sess = match store_chat::load(root, sid) {
         Ok(sess) => sess,
         // Not settled: the next startup looks again.
         Err(e) => return events::log_error(root, &format!("Ask Zeno dispatch: interrupted follow-up not checked (session={sid}, run={run_id}): {e}")),
     };
     let landed: BTreeSet<String> = sess.map(|s| s.messages).unwrap_or_default().into_iter()
-        .filter(|m| m.role == chat::ROLE_SUBAGENT_REPORT && m.run_id.as_deref() == Some(run_id))
+        .filter(|m| m.role == ROLE_SUBAGENT_REPORT && m.run_id.as_deref() == Some(run_id))
         .flat_map(|m| m.spawns.into_iter().filter_map(|x| x.dispatch_id)).collect();
     let (covered, missing): (Vec<Dispatch>, Vec<Dispatch>) = records.into_iter().partition(|d| landed.contains(&d.id));
     settle(root, &covered);
@@ -188,7 +207,7 @@ fn ready_batches(root: &Path, session: Option<&str>, now: DateTime<Utc>) -> Vec<
     for (key, batch) in batches {
         match readiness(&batch, now) {
             Some(Ok(items)) => {
-                let idle = !chat::session_running(&key.0);
+                let idle = !chat_runs::session_running(&key.0);
                 with_index(root, |i| {
                     let h = i.holds.entry(key.clone()).or_default();
                     h.since = idle.then(|| h.since.unwrap_or(now));
@@ -208,7 +227,7 @@ fn ready_batches(root: &Path, session: Option<&str>, now: DateTime<Utc>) -> Vec<
 }
 
 /// A follow-up is ready for `sid` and the owner's queue waits behind it.
-pub fn pending_for(root: &Path, sid: &str) -> bool { holds_queue_at(root, sid, Utc::now()) }
+fn pending_for(root: &Path, sid: &str) -> bool { holds_queue_at(root, sid, Utc::now()) }
 
 /// [`pending_for`] at `now`: a ready follow-up holds the owner's queue for [`HOLD_MAX_MINUTES`] at most (so a
 /// follow-up that cannot be dispatched never blocks the owner's messages for good).
@@ -233,6 +252,10 @@ fn holds_queue_at(root: &Path, sid: &str, now: DateTime<Utc>) -> bool {
 pub fn start_watcher(root: PathBuf) {
     std::thread::spawn(move || {
         enable(&root);
+        let r = root.clone();
+        std::thread::spawn(move || while !crate::runtime::cancelled() {
+            if background::wait(&r, TICK) { background::run(&r, on_wake); }
+        });
         loop {
             std::thread::sleep(TICK);
             if crate::runtime::cancelled() { break; }
@@ -262,20 +285,20 @@ pub(crate) fn tick_at(root: &Path, now: DateTime<Utc>) {
         .filter(|d| d.state == State::Running && d.proposal_id.as_ref().is_some_and(|p| probe_due(d.sent_at.as_deref(), last.get(p).copied(), now)))
         .filter_map(|d| views::session(root, &d)).filter(|p| proposals::harvest_target(p).is_some()).collect();
     with_index(root, |i| for p in &running { i.probed.insert(p.id.clone(), now); });
-    let probed: Vec<(ActionProposal, runners::SessionSnapshot)> = std::thread::scope(|scope| {
+    let probed: Vec<(ActionProposal, runner::SessionSnapshot)> = std::thread::scope(|scope| {
         let handles: Vec<_> = running.into_iter().map(|p| scope.spawn(move || proposals::probe_session(root, &p).map(|s| (p, s)))).collect();
         handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
     });
     for (p, snap) in probed {
         if let Some(t) = runners::latest_assistant_text(&snap) {
-            with_index(root, |i| i.latest.insert(p.id.clone(), clip(&crate::brain::providers::redact_secrets(&t), LATEST_TEXT_CHARS)));
+            with_index(root, |i| i.latest.insert(p.id.clone(), clip(&crate::util::redact_secrets(&t), LATEST_TEXT_CHARS)));
         }
         // Terminal at the runner ⇒ harvested now, with the same hooks as the periodic harvest.
-        events::harvest_one_with_hooks(root, &p.domain, &p.id, Some(snap));
+        settle::harvest_one_with_hooks(root, &p.domain, &p.id, Some(snap));
     }
     dispatch::queue::recover(root);
     kick_ready(root, Some(now));
-    in_background(root, |r| {
+    background::run(root, |r| {
         dispatch::queue::drain_idle(r);
         dispatch::pump(r);
     });
@@ -286,14 +309,21 @@ fn kick_ready(root: &Path, now: Option<DateTime<Utc>>) {
     for sid in sessions { kick(root, &sid, now); }
 }
 
-/// A turn of `sid` ended (`chat::drive`): its ready follow-ups run now.
-pub fn after_run(root: &Path, sid: &str) {
+/// A turn of `sid` ended: its ready follow-ups run now.
+fn after_run(root: &Path, sid: &str) {
     if crate::runtime::cancelled() || !enabled(root) { return; }
     if !ready_batches(root, Some(sid), Utc::now()).is_empty() { kick(root, sid, None); }
 }
 
-/// Nudges the follow-up channel right after a harvest, so a finished batch does not wait for the next tick.
-pub fn poke(root: &Path) {
+/// A session has ended (`background::wake`), so a finished batch does not wait for the next tick. The report comes first:
+/// a start may take a minute (a new worktree).
+pub(crate) fn on_wake(root: &Path) {
+    poke(root);
+    dispatch::pump(root);
+}
+
+/// Runs the reports that are ready.
+fn poke(root: &Path) {
     if crate::runtime::cancelled() || !enabled(root) { return; }
     kick_ready(root, None);
 }
@@ -304,14 +334,14 @@ struct Inflight { root: PathBuf, sid: String }
 impl Drop for Inflight {
     fn drop(&mut self) {
         with_index(&self.root, |i| i.inflight.remove(&self.sid));
-        crate::chat_queue::kick(&self.root, &self.sid);
+        queue::kick(&self.root, &self.sid);
     }
 }
 
 /// Runs the ready follow-ups of `sid` unless a turn holds the session or they are already being run (`now`: the
 /// clock for partial follow-ups, tests). Synchronous under test.
 fn kick(root: &Path, sid: &str, now: Option<DateTime<Utc>>) {
-    if chat::session_running(sid) { return; }
+    if chat_runs::session_running(sid) { return; }
     if !with_index(root, |i| i.inflight.insert(sid.to_string())) { return; }
     let (r, s) = (root.to_path_buf(), sid.to_string());
     let run = move || {
@@ -329,14 +359,16 @@ fn run_followups(root: &Path, sid: &str, now: Option<DateTime<Utc>>) {
     let (start, mut delay) = (Instant::now(), Duration::from_millis(250));
     loop {
         let Some(ready) = ready_batches(root, Some(sid), now.unwrap_or_else(Utc::now)).into_iter().next() else { return };
-        if sid != chat::MAIN_SESSION_ID && !chat::session_exists(root, sid) {
+        if sid != MAIN_SESSION_ID && !chat_log::session_exists(root, sid) {
             // Deleted while the work ran: everything it was owed goes to the main session.
             dispatch::on_topic_deleted(root, sid);
-            return kick(root, chat::MAIN_SESSION_ID, now);
+            return kick(root, MAIN_SESSION_ID, now);
         }
         let turn = build_turn(root, sid, &ready);
         let (r, marked) = (root.to_path_buf(), ready.items.clone());
-        match chat::dispatch_followup(root, sid, turn, Box::new(move || mark_reported(&r, &marked))) {
+        let done = chat::dispatch_followup(root, sid, turn, Box::new(move || mark_reported(&r, &marked)));
+        if let FollowupDispatch::Ran { log, .. } = &done { turn_ended(root, log); }
+        match done {
             FollowupDispatch::NoPermit if start.elapsed() < PERMIT_WAIT => {
                 std::thread::sleep(delay);
                 delay = (delay * 2).min(Duration::from_secs(10));
@@ -348,12 +380,12 @@ fn run_followups(root: &Path, sid: &str, now: Option<DateTime<Utc>>) {
                 fallback(root, &ready, "", &i18n::t(root, "subagents.done.why.followup_failed", &[("error", &e)]));
                 settle(root, &ready.items);
             }
-            FollowupDispatch::Ran { error: Some(e) } => {
+            FollowupDispatch::Ran { error: Some(e), .. } => {
                 events::log_error(root, &format!("Dispatch report turn failed (session={sid}, run={}): {e}", ready.run_id));
                 fallback(root, &ready, "", &i18n::t(root, "subagents.done.why.followup_failed", &[("error", &e)]));
                 settle(root, &ready.items);
             }
-            FollowupDispatch::Ran { error: None } => {
+            FollowupDispatch::Ran { error: None, .. } => {
                 settle(root, &ready.items);
                 events::log(root, &format!("Dispatch report sent (session={sid}, run={}, items={}, open={})", ready.run_id, ready.items.len(), ready.still_open));
             }
@@ -371,7 +403,7 @@ fn mark_reported(root: &Path, items: &[Dispatch]) {
         });
         // An older card remembers it too: the record is cleaned up one day, and the card must not be followed again.
         if let Some(p) = views::session(root, d) && (p.spawn.is_some() || p.chat_followup.is_some()) {
-            proposals::update_proposal(root, &p.domain, &p.id, |p| {
+            card_store::update_proposal(root, &p.domain, &p.id, |p| {
                 let marks = [p.spawn.as_mut().map(|x| &mut x.followup_at), p.chat_followup.as_mut().map(|x| &mut x.followup_at)];
                 marks.into_iter().flatten().fold(false, |new, at| { let first = at.is_none(); at.get_or_insert_with(util::iso_now); new | first })
             });
@@ -402,12 +434,12 @@ fn state_label(loc: i18n::Locale, d: &Dispatch) -> String {
 
 /// The owner's message of the originating turn (`run_id` on its record; for a manual card batch `card:<id>`, the
 /// user message right before the assistant message that proposed `<id>`).
-fn originating_user_record<'a>(msgs: &'a [chat::ChatRecord], run_id: &str) -> Option<&'a chat::ChatRecord> {
+fn originating_user_record<'a>(msgs: &'a [ChatRecord], run_id: &str) -> Option<&'a ChatRecord> {
     if let Some(card_id) = run_id.strip_prefix(CARD_RUN_PREFIX) {
         let at = msgs.iter().position(|m| m.role == "assistant" && m.proposal_ids.iter().any(|p| p == card_id))?;
         return msgs[..at].iter().rev().find(|m| m.role == "user" && !m.steer);
     }
-    let mine = |m: &chat::ChatRecord| m.run_id.as_deref() == Some(run_id);
+    let mine = |m: &ChatRecord| m.run_id.as_deref() == Some(run_id);
     msgs.iter().find(|m| m.role == "user" && !m.steer && mine(m)).or_else(|| {
         let at = msgs.iter().position(|m| m.role == "assistant" && mine(m))?;
         msgs[..at].iter().rev().find(|m| m.role == "user" && !m.steer)
@@ -415,7 +447,7 @@ fn originating_user_record<'a>(msgs: &'a [chat::ChatRecord], run_id: &str) -> Op
 }
 
 fn original_request(root: &Path, sid: &str, run_id: &str) -> Option<String> {
-    let msgs = chat::read_session(root, sid).ok().flatten()?.messages;
+    let msgs = store_chat::load(root, sid).ok().flatten()?.messages;
     let found = originating_user_record(&msgs, run_id)?;
     Some(found.content.clone()).filter(|t| !t.trim().is_empty())
 }
@@ -423,8 +455,8 @@ fn original_request(root: &Path, sid: &str, run_id: &str) -> Option<String> {
 /// The follow-up turn's domain: the chat session's own (fixed per session); in the main session the originating
 /// turn's focused domain, else `all`.
 fn turn_domain(root: &Path, sid: &str, run_id: &str) -> String {
-    let sess = chat::read_session(root, sid).ok().flatten();
-    if sid != chat::MAIN_SESSION_ID { return sess.map(|s| s.domain).filter(|d| !d.is_empty()).unwrap_or_else(|| "all".into()); }
+    let sess = store_chat::load(root, sid).ok().flatten();
+    if sid != MAIN_SESSION_ID { return sess.map(|s| s.domain).filter(|d| !d.is_empty()).unwrap_or_else(|| "all".into()); }
     sess.and_then(|s| originating_user_record(&s.messages, run_id).and_then(|m| m.event_domain.clone())).unwrap_or_else(|| "all".into())
 }
 
@@ -550,12 +582,12 @@ fn build_turn(root: &Path, sid: &str, ready: &Ready) -> FollowupTurn {
 /// dedup key, see [`FALLBACK_KIND`].
 fn fallback(root: &Path, ready: &Ready, suffix: &str, why: &str) {
     let title = i18n::t(root, "subagents.done.title", &[("n", &ready.items.len().to_string())]);
-    let topics: Vec<chat::SpawnItem> = ready.items.iter().map(|d| views::spawn_item(root, d)).collect();
+    let topics: Vec<SpawnItem> = ready.items.iter().map(|d| views::spawn_item(root, d)).collect();
     let domains: BTreeSet<&str> = topics.iter().map(|t| t.domain.as_str()).collect();
     let domain = domains.iter().next().map(|d| d.to_string()).filter(|_| domains.len() == 1);
     let body = format!("{}\n{why}", digest(root, &ready.items));
     let ref_id = format!("{}:{}{suffix}", ready.run_id, ready.items.first().map(|d| d.id.as_str()).unwrap_or_default());
-    let ok = chat::append_main_event(root, chat::MainEventInput {
+    let ok = chat_log::append_main_event(root, chat_log::MainEventInput {
         kind: FALLBACK_KIND.into(), domain, ref_id: Some(ref_id), title: title.clone(), body: body.clone(),
         proposal_ids: topics.iter().filter_map(|t| t.proposal_id.clone()).collect(),
     });
@@ -572,7 +604,7 @@ pub fn valid_run_id(id: &str) -> bool { util::is_match(r"^r_[0-9a-f]{16}$", id) 
 /// `GET /api/chat/spawns?session_id=&run_id=` → `{ok, session_id, run_id, children: [SpawnRow]}` in dispatch order.
 pub fn spawns_api(root: &Path, session_id: &str, run_id: &str) -> Result<Http> {
     let (sid, rid) = (session_id.trim(), run_id.trim());
-    if !chat::valid_session_id(sid) { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])); }
+    if !valid_session_id(sid) { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])); }
     if !valid_run_id(rid) { return Ok(crate::http::error_code(400, "invalid_run_id", "run_id 格式无效")); }
     let latest = with_index(root, |i| i.latest.clone());
     Ok((200, json!({"ok": true, "session_id": sid, "run_id": rid, "children": views::spawn_rows(root, sid, rid, |pid| latest.get(pid).cloned())})))

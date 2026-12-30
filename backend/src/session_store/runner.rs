@@ -6,7 +6,7 @@
 //! another one stored. Its closure must not touch files, processes or the store ([`super`]).
 use super::{from_text, read, sql_err, to_text, write, write_events};
 use crate::{
-    runners::{SessionMessage, events::SessionEvent, managed_cli::ManagedSessionMeta},
+    records::runner::{ManagedSessionMeta, SessionEvent, SessionMessage},
     util::Result,
 };
 use rusqlite::{Connection, OptionalExtension, params};

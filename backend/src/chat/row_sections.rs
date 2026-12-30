@@ -1,5 +1,5 @@
 //! Recent messages of `chat_rows::KINDS` in the chat's focus prompt.
-use super::text::{cap_lines, one_line};
+use crate::chat_log::text::{cap_lines, one_line};
 use crate::{chat_rows::{self, KINDS}, i18n::Locale, prompts, util::s};
 use std::path::Path;
 

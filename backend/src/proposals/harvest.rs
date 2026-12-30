@@ -1,12 +1,12 @@
 //! What a finished session leaves behind: status, artifacts, notices and follow-up work.
 use super::{
-    ActionProposal, CREATED_BY_TODO_ADE, KIND_TASK_SESSION, SESSION_LIVE_WINDOW_DAYS, SessionExecutionReceipt,
-    design_plan_path, is_recent, model::ParsedSessionResult, prompt::{DESIGN_PLAN_MAX, write_session_summary},
-    proposal_lock, read_domain_proposals, read_proposal, records::{non_empty_str, runner_opt, with_locked_proposal},
+    ActionProposal, CREATED_BY_TODO_ADE, KIND_TASK_SESSION, SessionExecutionReceipt,
+    model::ParsedSessionResult, prompt::DESIGN_PLAN_MAX, proposal_lock, read_proposal, records::{non_empty_str, runner_opt},
     save_proposal,
 };
 use crate::{
-    artifacts, brain::providers, events, i18n::Locale, projects, runners::{self, SessionSnapshot, SessionState},
+    artifacts, card_store::{design_plan_path, with_locked_proposal, write_session_summary}, dispatch_records, events, i18n::Locale, projects,
+    records::runner::{self, SessionSnapshot, SessionState}, runners,
     task_session, todos::Todos, util::{self, Result, clip, iso_now},
 };
 use serde_json::{Value, json};
@@ -201,7 +201,7 @@ fn parse_finished_snapshot(snap: &SessionSnapshot, executed_at: &str) -> Option<
     external_refs.truncate(10);
     let latest_text = assistant_text.or_else(|| {
         (snap.state == SessionState::Failed)
-            .then(|| snap.error.as_deref().map(|e| providers::redact_secrets(e).trim().to_string()).filter(|e| !e.is_empty()))
+            .then(|| snap.error.as_deref().map(|e| util::redact_secrets(e).trim().to_string()).filter(|e| !e.is_empty()))
             .flatten()
     });
     Some(ParsedSessionResult {
@@ -218,15 +218,15 @@ fn parse_finished_snapshot(snap: &SessionSnapshot, executed_at: &str) -> Option<
 }
 
 /// Best-effort: pins the session branch tip (and its fork point when unknown: the commit the branch was created at,
-/// see [`crate::merge_watch::branch_fork_point`]); git failures are ignored. A base pinned at approval is corrected
+/// see [`crate::git_tools::branch_fork_point`]); git failures are ignored. A base pinned at approval is corrected
 /// by the first verification round (`verify::process`), never here.
 fn pin_session_shas(root: &Path, r: &mut SessionExecutionReceipt) {
     let repo = PathBuf::from(&r.repo_path);
     if r.head_sha.is_none() && let Some(b) = non_empty_str(r.branch.as_deref()) {
-        r.head_sha = crate::merge_watch::rev_parse(root, &repo, &format!("refs/heads/{b}"));
+        r.head_sha = crate::git_tools::rev_parse(root, &repo, &format!("refs/heads/{b}"));
     }
     if r.base_sha.is_none() && r.head_sha.is_some() && let Some(b) = non_empty_str(r.branch.as_deref()) {
-        r.base_sha = crate::merge_watch::branch_fork_point(root, &repo, b, non_empty_str(r.worktree.as_deref()));
+        r.base_sha = crate::git_tools::branch_fork_point(root, &repo, b, non_empty_str(r.worktree.as_deref()));
     }
 }
 
@@ -269,7 +269,7 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, turn: u32, parsed: &Pars
         && parsed.latest_text.as_deref().is_some_and(|t| !t.trim().is_empty());
     if design_ready {
         r.design_phase = Some("design_ready".into());
-        let plan = parsed.latest_text.as_deref().map(|t| clip(&providers::redact_secrets(t), DESIGN_PLAN_MAX)).unwrap_or_default();
+        let plan = parsed.latest_text.as_deref().map(|t| clip(&util::redact_secrets(t), DESIGN_PLAN_MAX)).unwrap_or_default();
         let _ = util::atomic_write(&design_plan_path(root, domain, id), plan.as_bytes());
     } else {
         write_session_summary(root, domain, id, parsed.latest_text.as_deref());
@@ -314,21 +314,22 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, turn: u32, parsed: &Pars
     // Design plans always notify ("方案待审"); otherwise the coding loop keeps the harvest silent (§8 decision 4).
     // Session-directory deliveries stay silent only while an automatic non-code review follows (the verdict notifies).
     // A turn Zeno dispatched is reported in the topic that dispatched it, never by a notice of its own.
-    if notify_owner && !crate::dispatch::owns_turn(root, &doc) {
+    if notify_owner && !dispatch_records::hooks::owns_turn(root, &doc) {
         notify_session_finished(root, &doc, parsed.latest_text.as_deref());
     }
-    crate::sessions::on_proposal_harvested(root, &doc, &parsed.normalized_status, parsed.latest_text.as_deref());
+    // Before the session's queue goes on: the next turn overwrites the session's saved result.
+    dispatch_records::hooks::on_harvested(root, &doc, parsed.latest_text.as_deref());
     Ok(Some(doc))
 }
 
-/// Writes a finished session's chat notice where it was started ([`crate::chat::result_route`]); a chat that is busy or
+/// Writes a finished session's chat notice where it was started ([`crate::chat_log::result_route`]); a chat that is busy or
 /// gone falls back to the main session.
-pub(super) fn post_finished_event(root: &Path, doc: &ActionProposal, input: crate::chat::MainEventInput) {
-    match crate::chat::result_route(doc.session_id.as_deref(), doc.todo_id.as_deref()) {
-        crate::chat::ResultRoute::Nowhere => {}
-        crate::chat::ResultRoute::Session(sid) if crate::chat::session_exists(root, sid)
-            && crate::chat::append_session_event(root, sid, input.clone()).unwrap_or(false) => {}
-        _ => { let _ = crate::chat::append_main_event(root, input); }
+pub(super) fn post_finished_event(root: &Path, doc: &ActionProposal, input: crate::chat_log::MainEventInput) {
+    match crate::chat_log::result_route(doc.session_id.as_deref(), doc.todo_id.as_deref()) {
+        crate::chat_log::ResultRoute::Nowhere => {}
+        crate::chat_log::ResultRoute::Session(sid) if crate::chat_log::session_exists(root, sid)
+            && crate::chat_log::append_session_event(root, sid, input.clone()).unwrap_or(false) => {}
+        _ => { let _ = crate::chat_log::append_main_event(root, input); }
     }
 }
 
@@ -357,40 +358,16 @@ pub fn notify_session_finished(root: &Path, doc: &ActionProposal, full_summary: 
     events::notify(root, &format!("[{label}] {}（{st_label}）{snip}", clip(&util::clean(&receipt.title), 50)), &crate::i18n::t(root, title_key, &[]), &format!("{label} · {st_label}"));
     let body = if final_summary.trim().is_empty() { clip(&util::clean(&receipt.title), 140) }
         else { format!("{}\n{}", clip(&util::clean(&receipt.title), 100), clip(final_summary, 420)) };
-    post_finished_event(root, doc, crate::chat::MainEventInput {
+    post_finished_event(root, doc, crate::chat_log::MainEventInput {
         kind: "session_finished".into(), domain: Some(domain.into()), ref_id: Some(doc.id.clone()),
         title: format!("任务会话已结束 · {}（{st_label}）", doc.payload.repo_name), body, proposal_ids: vec![doc.id.clone()],
     });
     crate::bot::push_session_finished(root, doc, &label, st_label, final_summary);
 }
 
-/// Polls recently executed, unharvested task sessions across all domains and persists completion metadata.
-pub fn harvest_finished_sessions(root: &Path, dry: bool) -> Result<Value> {
-    let cutoff = chrono::Utc::now() - chrono::Duration::days(SESSION_LIVE_WINDOW_DAYS);
-    let mut targets = vec![];
-    for d in &Todos::new(root).registry()?.domains {
-        for p in read_domain_proposals(root, &d.id) {
-            if harvest_target(&p).is_some_and(|r| is_recent(&r.executed_at, &p.updated_at, cutoff)) { targets.push(p); }
-        }
-    }
-    if targets.is_empty() { return Ok(json!({"ok": true, "checked": 0, "harvested": []})); }
-
-    let probed: Vec<(usize, SessionSnapshot)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = targets.iter().enumerate()
-            .map(|(idx, p)| scope.spawn(move || probe_session(root, p).map(|d| (idx, d))))
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
-    });
-    let mut harvested = vec![];
-    for (idx, snap) in probed {
-        if let Some(row) = harvest_probed(root, &targets[idx], &snap, dry) { harvested.push(row); }
-    }
-    Ok(json!({"ok": true, "checked": targets.len(), "harvested": harvested}))
-}
-
 /// The receipt of a task-session card the harvest still has to look at (executed, not harvested, valid session).
 pub(crate) fn harvest_target(p: &ActionProposal) -> Option<&SessionExecutionReceipt> {
-    p.receipt.as_ref().filter(|r| p.kind == KIND_TASK_SESSION && p.status == "executed" && r.harvested_at.is_none() && runners::valid_session_id(&r.session_id))
+    p.receipt.as_ref().filter(|r| p.kind == KIND_TASK_SESSION && p.status == "executed" && r.harvested_at.is_none() && runner::valid_session_id(&r.session_id))
 }
 
 /// Runner snapshot of a [`harvest_target`] card (`None`: not a target, or the runner could not be reached).
@@ -399,18 +376,21 @@ pub(crate) fn probe_session(root: &Path, p: &ActionProposal) -> Option<SessionSn
     runners::poll_status(root, runner_opt(&r.runner_id), &r.session_id, if r.pending_nonce.is_some() { 20 } else { 6 }, 6.0).ok()
 }
 
+/// What [`harvest_probed`] found out: its row, and the card as it is stored now (`None` in a dry run).
+pub(crate) struct Harvested { pub row: Value, pub card: Option<ActionProposal> }
+
 /// One card of the harvest (`p` as read before probing, `snap` its runner snapshot): when the session finished,
 /// persists the result (notifying the owner, see [`persist_harvest`]) and returns the harvest row `{domain,
 /// proposal_id, todo_id, session_id, session_status, design_ready, session_failed, delivery_*}` that drives the
-/// post-harvest hooks (`events::after_harvest`). `None` when still running or already harvested by someone else.
-pub(crate) fn harvest_probed(root: &Path, p: &ActionProposal, snap: &SessionSnapshot, dry: bool) -> Option<Value> {
+/// post-harvest hooks (`crate::sessions::settle`). `None` when still running or already harvested by someone else.
+pub(crate) fn harvest_probed(root: &Path, p: &ActionProposal, snap: &SessionSnapshot, dry: bool) -> Option<Harvested> {
     let r = harvest_target(p)?;
     // `snap` may predate `p`: a follow-up sent in between runs now, and the old answer is not its result.
     if runners::managed_cli::read_meta(root, &r.session_id).ok().flatten().is_some_and(|m| m.state == SessionState::Running) { return None; }
     let parsed = finished_after(snap, &r.executed_at, r.pending_nonce.as_deref(), r.nonce_sent_at.as_deref())?;
     let (domain, sid) = (p.domain.as_str(), r.session_id.clone());
     let row = |id: &str, todo: &Option<String>| json!({"domain": domain, "proposal_id": id, "todo_id": todo, "session_id": sid, "session_status": parsed.normalized_status});
-    if dry { return Some(row(&p.id, &p.todo_id)); }
+    if dry { return Some(Harvested { row: row(&p.id, &p.todo_id), card: None }); }
     let doc = persist_harvest(root, domain, &p.id, r.turn, &parsed, true).ok().flatten()?;
     let mut r = row(&doc.id, &doc.todo_id);
     let design_ready = doc.receipt.as_ref().is_some_and(SessionExecutionReceipt::is_design_ready);
@@ -418,30 +398,5 @@ pub(crate) fn harvest_probed(root: &Path, p: &ActionProposal, snap: &SessionSnap
     let failed = doc.receipt.as_ref().is_some_and(SessionExecutionReceipt::session_failed);
     r["session_failed"] = json!(failed);
     if let Some(d) = doc.receipt.as_ref().and_then(|r| r.delivery.as_ref()) { r["delivery_files"] = json!(d.files.len()); r["delivery_md"] = json!(d.delivery_md); }
-    Some(r)
-}
-
-pub(super) fn run_post_harvest_hooks(root: &Path, doc: &mut ActionProposal, row: &Value) {
-    crate::events::after_harvest(root, std::slice::from_ref(row));
-    if let Ok(Some(fresh)) = read_proposal(root, &doc.domain, &doc.id) {
-        *doc = fresh;
-    }
-    crate::chat_followup::in_background(root, |r| {
-        // The report first: a start may take a minute (a new worktree).
-        crate::chat_followup::poke(r);
-        crate::dispatch::pump(r);
-    });
-}
-
-/// Immediately harvests an executed task-session proposal when an SSE stream (`stream_session_events`) observes a
-/// terminal/idle snapshot, settling `receipt.harvested_at`, `todos/<domain>.md` conclusion notes, `summary.md`, and
-/// delivery manifests before the client receives `done`.
-pub fn harvest_stream_completion(root: &Path, domain: &str, id: &str, snap: &SessionSnapshot) -> bool {
-    let Ok(Some(mut doc)) = read_proposal(root, domain, id) else { return false };
-    if harvest_target(&doc).is_none() { return false; }
-    if let Some(row) = harvest_probed(root, &doc, snap, false) {
-        run_post_harvest_hooks(root, &mut doc, &row);
-        return true;
-    }
-    false
+    Some(Harvested { row: r, card: Some(doc) })
 }

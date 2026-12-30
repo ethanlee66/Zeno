@@ -3,7 +3,7 @@
 > **English summary:** Decouples Zeno's task-session orchestration (approval cards, per-session workspaces, task groups, verification-first coding loop, worktree inventory & reclaim) from any single coding agent. Introduces a narrow `TaskRunner` trait with explicit capability negotiation, a Zeno-managed `WorktreeManager` + `ManagedCliHost` for standalone CLI agents, built-in adapters for **Codex CLI (`codex`)**, **OpenCode (`opencode`)**, and **Antigravity CLI (`agy`)** (using strictly official CLI flags & session-scoped sandbox settings), plus a language-agnostic **External Runner Protocol (`zeno-runner-v1`)** so users can plug in any custom agent or orchestrator without recompiling Zeno. The document below is in Chinese.
 
 > 状态：设计稿（2026-12-12），按 Phase 1 → Phase 4 实施。
-> 依据：现有实现 `backend/src/proposals.rs`、`backend/src/task_session.rs`、`backend/src/verify/`、`backend/src/worktrees.rs`、`backend/src/reclaim.rs`、`backend/src/brain/providers.rs`；关联设计 [task-sessions.md](task-sessions.md)、[coding-loop.md](coding-loop.md)。
+> 依据：现有实现 `backend/src/proposals.rs`、`backend/src/task_session.rs`、`backend/src/verify/`、`backend/src/worktrees.rs`、`backend/src/reclaim.rs`、`backend/src/brain/providers/`；关联设计 [task-sessions.md](task-sessions.md)、[coding-loop.md](coding-loop.md)。
 > 本文件不含凭据或个人数据；示例均为占位。
 
 ---
@@ -86,7 +86,7 @@ flowchart TB
 backend/src/runners/
 ├── mod.rs           # Trait、统一模型（StartSessionRequest / SessionSnapshot / ModelCatalog）、token 校验
 ├── registry.rs      # RunnerRegistry：加载内置 + external 插件，按 runner_id 解析与路由
-├── worktree_mgr.rs  # Zeno 自管 git worktree（create / locate / root）
+├── worktree_mgr.rs  # Zeno 自管 git worktree（create / rollback；目录定位在 backend/src/git_tools.rs）
 ├── managed_cli.rs   # 通用异步进程托管器（detached worker、PID 存活检测、session JSON 持久化、日志）
 ├── codex.rs         # Codex CLI 适配器
 ├── opencode.rs      # OpenCode CLI 适配器
@@ -207,7 +207,7 @@ pub trait TaskRunner: Send + Sync {
 - **存放根路径**：`<Zeno state dir>/worktrees/`（测试中在 `<root>/worktrees/`），目录结构 `<worktree_root>/<repo-slug>/<branch-slug>-<short-id>/`。
 - **创建流程**：
   1. 校验 `base_ref` 与 `branch`（均过 `valid_git_ref`）；未指定 `branch` 时按标题生成安全分支名 `zeno/<slug>-<short-id>`；
-  2. 执行 `git -C <repo_path> worktree add -b <branch> <target_dir> <base_ref>`（复用 `merge_watch::git_env` 安全环境，防止触发恶意 git hook/pager）；
+  2. 执行 `git -C <repo_path> worktree add -b <branch> <target_dir> <base_ref>`（复用 `git_tools::git_env` 安全环境，防止触发恶意 git hook/pager）；
   3. 创建成功即把 `worktree_path`、`branch`、`base_ref` 写入 `StartSessionResult` 与回执。
 - **盘点与回收**：
   - `backend/src/worktrees.rs` 与 `backend/src/reclaim.rs` 不再硬编码单一路径，而是从 `RunnerRegistry::all_worktree_roots(root)` 收集所有托管根目录（始终包含 Zeno 自管目录，以及任何声明了 `worktree_root` 的外部插件目录）。
@@ -246,7 +246,7 @@ pub trait TaskRunner: Send + Sync {
     -s <read-only | workspace-write>
     [--approve-for-me]                     # 非 design_only 且工作区执行模式时启用 workspace-write 自动审批
     [-m <model>]
-    [-c model_reasoning_effort=<effort>]   # effort 映射与 brain/providers.rs 一致（max -> xhigh）
+    [-c model_reasoning_effort=<effort>]   # effort 映射与 brain/providers/invoke.rs 一致（max -> xhigh）
     [--skip-git-repo-check]                # workspace_kind == "session_dir" 时必须附加
     -
   ```
@@ -293,7 +293,7 @@ pub trait TaskRunner: Send + Sync {
 | `supports_model_catalog` | `true`（优先调用官方 `agy models` 带缓存；未登录或不可用时平滑回退到静态已知目录 + `runtime.json` 配置） |
 | `supports_open_external` | `false` |
 
-- **首次启动命令**（复用 `brain/providers.rs` 已验证的官方 `stream-json` 协议，Prompt 以单行 NDJSON `{"event":"user","message":{"content":...}}` 经 stdin 送入）：
+- **首次启动命令**（复用 `brain/providers/invoke.rs` 已验证的官方 `stream-json` 协议，Prompt 以单行 NDJSON `{"event":"user","message":{"content":...}}` 经 stdin 送入）：
   ```text
   agy
     --input-format stream-json

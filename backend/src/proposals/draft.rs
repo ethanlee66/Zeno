@@ -3,7 +3,7 @@ use super::{
     ActionProposal, CREATED_BY_TODO_ADE, CreateSessionProposalInput, create_session_proposal, records::non_empty_str,
 };
 use crate::{
-    artifacts, context::Context, events, i18n::Locale, prompts, task_session::InputRef, todos::Todos, untrusted,
+    artifacts, context::Context, events, i18n::Locale, prompts, records::task::InputRef, todos::Todos, untrusted,
     util::{self, Result, s},
 };
 use serde_json::Value;

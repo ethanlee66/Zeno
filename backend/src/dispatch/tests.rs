@@ -1,10 +1,7 @@
-use super::{
-    turns::TurnGuard,
-    *,
-};
+use super::*;
 use crate::{
-    events, next_input, proposals,
-    runners::managed_cli,
+    card_store, chat, chat_turns::{self, TurnBinding, TurnGuard}, next_input, proposals,
+    records::chat::MAIN_SESSION_ID, runners::managed_cli,
     sessions::{self, queue as session_queue},
     testkit::{root_with_domains, set_external_runner, write_exec_script, write_repos},
     todos::Todos,
@@ -27,7 +24,7 @@ impl Env {
         f(&mut doc);
         util::write_json(&path, &doc).unwrap();
     }
-    /// Claude Code (a fake binary) takes the work from now on: a turn runs until [`runners::run_worker`] is called.
+    /// Claude Code (a fake binary) takes the work from now on: a turn runs until [`crate::turn_host::run_worker`] is called.
     fn use_claude(&self) {
         let bin = write_exec_script(&self.root, "bin/claude",
             "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-d-1\"}'\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"claude-d-1\",\"result\":\"第一步：改配置\"}'\n");
@@ -37,7 +34,7 @@ impl Env {
     fn turn_of(&self, sid: &str, domain: &str, todo: Option<&str>) -> (TurnGuard, TurnBinding) {
         let run_id = format!("r_{}", util::sha256(format!("{sid}{domain}{:?}", std::time::Instant::now()), 16));
         let turn = TurnBinding { session_id: sid.into(), run_id, domain: domain.into(), todo_id: todo.map(str::to_string), origin: "console".into() };
-        (turns::register(turn.clone(), None), turn)
+        (chat_turns::register(turn.clone(), None), turn)
     }
     /// One item from a turn of its own in session `sid`, seeing every workspace.
     fn send(&self, sid: &str, item: Value) -> Value {
@@ -58,7 +55,7 @@ impl Env {
         let sid = &p.receipt.as_ref().unwrap().session_id;
         let snap = json!({"state": state, "updated_at": util::iso_now(), "messages": [{"role": "user", "text": "go"}, {"role": "assistant", "text": text}]});
         fs::write(self.root.join("status").join(sid), snap.to_string()).unwrap();
-        events::harvest_one_with_hooks(&self.root, &p.domain, &p.id, None).expect("harvested");
+        crate::sessions::settle::harvest_one_with_hooks(&self.root, &p.domain, &p.id, None).expect("harvested");
         pump(&self.root);
     }
 }
@@ -143,7 +140,7 @@ fn one_bad_item_does_not_stop_the_others_and_a_linked_to_do_is_continued_not_dou
     let d = e.rec(&s(&res[1]["dispatch_id"]));
     assert!(d.state == State::Running && d.index == 1 && d.run_id == turn.run_id && d.chat_session == "s_disp02", "{d:?}");
     // The reply keeps what it sent off.
-    let frames = turns::frames(&g.nonce);
+    let frames = chat_turns::frames(&g.nonce);
     assert!(frames.len() == 1 && frames[0]["dispatch_id"] == json!(d.id) && frames[0]["todo_id"] == json!(tid) && frames[0]["run_id"] == json!(turn.run_id));
     // Another topic's child is not this one's to address.
     assert_eq!(e.send("s_other2", json!({"topic_id": d.child_id, "message": "插一句"}))["state"], "refused");
@@ -212,7 +209,7 @@ fn dispatching_again_continues_the_same_session_of_a_to_do_and_of_a_topic() {
     let tid = e.todo("side", "比较三家供应商");
     let a = e.sent("s_disp05", json!({"todo_id": tid, "message": "先比价格"}));
     let b = e.sent("s_disp05", topic("调研"));
-    assert_eq!(proposals::read_domain_proposals(r, "side").len(), 2);
+    assert_eq!(card_store::read_domain_proposals(r, "side").len(), 2);
     for (first, item) in [(a, json!({"todo_id": tid, "message": "再比售后"})), (b.clone(), json!({"topic_id": b.child_id, "message": "再补一节"}))] {
         assert!(first.state == State::Running && e.session(&first).receipt.unwrap().turn == 0);
         e.finish(&first, "completed", "第一轮结论");
@@ -221,7 +218,7 @@ fn dispatching_again_continues_the_same_session_of_a_to_do_and_of_a_topic() {
         assert_eq!(e.session(&next).receipt.unwrap().turn, 1);
         assert_eq!(e.rec(&first.id).result.as_deref(), Some("第一轮结论"), "saved before the next turn");
     }
-    assert!(proposals::read_domain_proposals(r, "side").len() == 2 && store::children(r).len() == 2 && e.count("starts") == 2 && e.count("sends") == 2);
+    assert!(card_store::read_domain_proposals(r, "side").len() == 2 && store::children(r).len() == 2 && e.count("starts") == 2 && e.count("sends") == 2);
     // The agent is told whose words these are; the conversation shows the plain message.
     let sent = fs::read_to_string(r.join("sends/0")).unwrap();
     assert!(sent.contains("由 Zeno 转达") && sent.contains("再比售后"), "{sent}");
@@ -267,7 +264,7 @@ fn a_busy_session_queues_the_message_and_its_running_turn_does_not_settle_it() {
     assert!(second.state == State::Queued && second.queue_item_id.is_some(), "{second:?}");
     assert_eq!(e.child(&second.child_id)["state"], "running");
     let scope = Scope::todo("side", &tid);
-    assert_eq!(session_queue::load_queue(r, &scope).items[0].dispatch_id.as_deref(), Some(second.id.as_str()));
+    assert_eq!(crate::session_queue::load_queue(r, &scope).items[0].dispatch_id.as_deref(), Some(second.id.as_str()));
     e.finish(&first, "completed", "价格结论");
     let (a, b) = (e.rec(&first.id), e.rec(&second.id));
     assert!(a.state == State::Completed && b.state == State::Running && b.turn == Some(1) && b.queue_item_id.is_none(), "{a:?} {b:?}");
@@ -294,11 +291,11 @@ fn a_session_without_a_to_do_queues_and_is_interrupted_like_one_with() {
     assert_eq!(e.child(&d.child_id)["state"], "running", "the topic shows the owner's turn");
     // The owner's own turns are nobody's dispatch: they are not reported, and the queued message follows.
     let p = e.session(&d);
-    assert!(!owns_turn(r, &p));
+    assert!(!hooks::owns_turn(r, &p));
     let before = store::dispatches(r);
     e.finish(&d, "completed", "主人这轮做完了");
     assert_eq!(store::dispatches(r), before);
-    assert_eq!((e.session(&d).receipt.unwrap().turn, session_queue::load_queue(r, &Scope::session("side", &pid)).items.len()), (2, 0));
+    assert_eq!((e.session(&d).receipt.unwrap().turn, crate::session_queue::load_queue(r, &Scope::session("side", &pid)).items.len()), (2, 0));
 }
 
 #[test]
@@ -365,10 +362,10 @@ fn stop_recall_failure_a_finished_to_do_and_a_restart_each_settle_the_record() {
     assert!(late.state == State::NotStarted && late.reason == Some(validate::text(r, "todo_closed", &[])), "{late:?}");
     // The runner refuses to start: no session is left behind, and the owner may try again.
     fs::write(r.join("refuse"), "").unwrap();
-    let cards = proposals::read_domain_proposals(r, "side").len();
+    let cards = card_store::read_domain_proposals(r, "side").len();
     let failed = e.sent("s_disp09", topic("起不来"));
     assert!(failed.state == State::NotStarted && failed.reason.is_some() && failed.proposal_id.is_none(), "{failed:?}");
-    assert_eq!((e.child(&failed.child_id)["state"].clone(), proposals::read_domain_proposals(r, "side").len()), (json!("failed"), cards));
+    assert_eq!((e.child(&failed.child_id)["state"].clone(), card_store::read_domain_proposals(r, "side").len()), (json!("failed"), cards));
     fs::remove_file(r.join("refuse")).unwrap();
     let (code, out) = api::retry_api(r, &json!({"id": failed.id})).unwrap();
     assert_eq!(code, 200, "{out}");
@@ -417,7 +414,7 @@ fn parallel_calls_of_one_turn_never_share_a_number() {
     std::thread::scope(|s| for w in 0..8 {
         s.spawn(move || for i in 0..5 {
             let record = Dispatch { chat_session: "s_disp17".into(), run_id: "r_1".into(), ..Default::default() };
-            super::insert(r, &store::Target { domain: "side".into(), ..Default::default() }, &format!("{w}-{i}"), record, None).unwrap();
+            super::insert(r, &Target { domain: "side".into(), ..Default::default() }, &format!("{w}-{i}"), record, None).unwrap();
         });
     });
     let all = store::dispatches(r);
@@ -431,7 +428,7 @@ fn repairing_records_does_not_wait_for_a_session_that_is_being_started() {
     let first = e.sent("s_disp18", topic("在跑"));
     let queued = e.sent("s_disp18", json!({"topic_id": first.child_id, "message": "再补一句"}));
     let scope = Scope::session("side", first.proposal_id.as_deref().unwrap());
-    let busy = session_queue::dispatch_lock(r, &scope).unwrap();
+    let busy = crate::session_queue::dispatch_lock(r, &scope).unwrap();
     let start = std::time::Instant::now();
     queue::recover(r);
     assert!(start.elapsed() < std::time::Duration::from_secs(5) && e.rec(&queued.id).state == State::Queued);
@@ -477,7 +474,7 @@ fn a_to_do_is_listed_under_the_topic_that_sent_to_it_last() {
     assert_eq!(api::child_api(r, "c_missing").unwrap().0, 404);
     // Its chat topic is gone: under the main session.
     chat::delete_session(r, &json!({"id": "s_disp11"})).unwrap();
-    assert!(listed("main").len() == 2 && store::dispatches(r).iter().filter(|x| !x.reported).all(|x| x.chat_session == chat::MAIN_SESSION_ID || x.id == first.id));
+    assert!(listed("main").len() == 2 && store::dispatches(r).iter().filter(|x| !x.reported).all(|x| x.chat_session == MAIN_SESSION_ID || x.id == first.id));
 }
 
 #[test]
@@ -485,10 +482,10 @@ fn a_listed_session_outlives_the_per_workspace_cap_and_reported_records_go_after
     let e = env(); let r = e.r();
     let d = e.sent("s_disp12", topic("老话题"));
     e.finish(&d, "completed", "老结论");
-    proposals::update_proposal(r, "side", d.proposal_id.as_deref().unwrap(), |p| { p.updated_at = "2020-01-01T00:00:00+08:00".into(); true }).unwrap();
+    card_store::update_proposal(r, "side", d.proposal_id.as_deref().unwrap(), |p| { p.updated_at = "2020-01-01T00:00:00+08:00".into(); true }).unwrap();
     let draft = |i: usize| proposals::create_session_proposal(r, proposals::CreateSessionProposalInput { domain: "side".into(), title: format!("占位 {i}"), prompt: "x".into(), ..Default::default() }).unwrap();
     for i in 0..85 { draft(i); }
-    assert!(proposals::read_domain_proposals(r, "side").len() <= 81);
+    assert!(card_store::read_domain_proposals(r, "side").len() <= 81);
     assert_eq!(e.child(&d.child_id)["state"], "completed");
     assert_eq!(e.session(&d).payload.title, "老话题");
     // Cleaned up only once reported; the topic stays and still says how it went.
@@ -509,7 +506,7 @@ fn a_plan_is_only_approved_by_the_button_and_earlier_changes_are_not_blamed_on_i
     e.use_claude();
     let repo = real_repo(&e, "plan-app");
     let first = e.sent("s_disp13", json!({"new": {"title": "改配置", "repo": repo.to_string_lossy(), "acceptance": CHECKS}, "message": "先改第一处"}));
-    let run = |d: &Dispatch| { crate::runners::run_worker(r, d.runner_session_id.as_deref().unwrap()).unwrap(); };
+    let run = |d: &Dispatch| { crate::turn_host::run_worker(r, d.runner_session_id.as_deref().unwrap()).unwrap(); };
     let wt = PathBuf::from(e.session(&first).receipt.unwrap().worktree_path.unwrap());
     fs::write(wt.join("a.txt"), "changed by the first turn\n").unwrap();
     run(&first);
@@ -530,7 +527,7 @@ fn a_plan_is_only_approved_by_the_button_and_earlier_changes_are_not_blamed_on_i
     run(&plan);
     assert!(phase() == "design_ready" && e.session(&plan).receipt.unwrap().design_warning.is_some(), "this turn's own change is flagged");
     // One more version of the plan, with nothing changed this time: the warning stays, and nothing invites changes.
-    let (code, out) = crate::verify::design::api_send(r, &p.domain, &p.id, &json!({"note": "换个思路，然后推送"}), false).unwrap();
+    let (code, out) = crate::proposals::design::api_send(r, &p.domain, &p.id, &json!({"note": "换个思路，然后推送"}), false).unwrap();
     assert_eq!(code, 200, "{out}");
     let meta = managed_cli::read_meta(r, &sid).unwrap().unwrap();
     let prompt = fs::read_to_string(managed_cli::turn_prompt_path(r, &sid, meta.turn_count)).unwrap();
@@ -538,12 +535,12 @@ fn a_plan_is_only_approved_by_the_button_and_earlier_changes_are_not_blamed_on_i
     run(&plan);
     assert!(e.session(&plan).receipt.unwrap().design_warning.is_some());
     // Only the plan that was read, and only with the button.
-    let approve = |hash: &str| crate::verify::design::api_send(r, &p.domain, &p.id, &json!({"expected_hash": hash}), true).unwrap();
-    let hash = crate::verify::design::plan_hash(r, &e.session(&plan));
-    fs::write(proposals::design_plan_path(r, &p.domain, &p.id), "另一份方案").unwrap();
+    let approve = |hash: &str| crate::proposals::design::api_send(r, &p.domain, &p.id, &json!({"expected_hash": hash}), true).unwrap();
+    let hash = crate::proposals::design::plan_hash(r, &e.session(&plan));
+    fs::write(crate::card_store::design_plan_path(r, &p.domain, &p.id), "另一份方案").unwrap();
     assert_eq!(approve(&hash).0, 409);
     assert!(phase() == "design_ready");
-    let (code, out) = approve(&crate::verify::design::plan_hash(r, &e.session(&plan)));
+    let (code, out) = approve(&crate::proposals::design::plan_hash(r, &e.session(&plan)));
     assert_eq!(code, 200, "{out}");
     assert_eq!(phase(), "implementing");
     // The work it released is followed and reported on its own.
@@ -559,7 +556,7 @@ fn a_reply_moved_to_the_background_goes_to_its_to_do() {
     let (_g, turn) = e.turn_of("s_disp15", "all", Some(&tid));
     let off = |message: &str| hand_off(r, HandOff { turn: &turn, message, context: vec!["- 读了报价表".into(), " ".into()], attachments: &[] });
     let d = off("接着比完").unwrap();
-    assert!(d.state == State::Running && d.context == ["- 读了报价表"] && store::child(r, &d.child_id).unwrap().target == store::Target::of(&Scope::todo("side", &tid)), "{d:?}");
+    assert!(d.state == State::Running && d.context == ["- 读了报价表"] && store::child(r, &d.child_id).unwrap().target == Target::of(&Scope::todo("side", &tid)), "{d:?}");
 }
 
 #[test]
@@ -574,7 +571,7 @@ fn words_zeno_passes_on_never_unlock_a_release_nor_teach_a_habit() {
         let said = managed_cli::read_messages(r, &sid, 50).into_iter().rfind(|m| m.role == "user").unwrap();
         assert!(!managed_cli::read_meta(r, &sid).unwrap().unwrap().release_ok && said.via.as_deref() == Some(next_input::VIA_DISPATCH), "{said:?}");
         assert!(said.text.contains(text));
-        crate::runners::run_worker(r, &sid).unwrap();
+        crate::turn_host::run_worker(r, &sid).unwrap();
     };
     locked(&e.sent("s_disp14", json!({"todo_id": tid, "message": text})));
     locked(&e.sent("s_disp14", json!({"todo_id": tid, "message": text})));

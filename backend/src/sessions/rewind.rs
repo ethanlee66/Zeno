@@ -1,7 +1,7 @@
 //! `rewind_turn` of [`super::send_api`]: the owner changes a message that was already sent. Its turn and everything
 //! after it are removed, and the session goes on with the new message. The first message starts the to-do over.
-use super::{Scope, queue, send_now, speaker_of};
-use crate::{http::{self, Http}, proposals, util::Result};
+use super::{Scope, send_now, speaker_of};
+use crate::{http::{self, Http}, proposals, session_queue, util::Result};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -15,7 +15,7 @@ pub(super) fn send(root: &Path, scope: &Scope, body: &Value) -> Result<Http> {
     if body["proposal_id"].as_str().is_some_and(|id| !id.trim().is_empty() && id.trim() != p.id) { return refuse("rewind_conflict"); }
     if let Some(code) = proposals::rewind_refusal(root, &p, turn)? { return refuse(code); }
     let (code, mut out) = send_now(root, scope, body, speaker_of(root, scope, body))?;
-    if let Some(o) = out.as_object_mut() { o.insert("queue".into(), json!(queue::load_queue(root, scope))); }
+    if let Some(o) = out.as_object_mut() { o.insert("queue".into(), json!(session_queue::load_queue(root, scope))); }
     Ok((code, out))
 }
 
@@ -24,7 +24,8 @@ mod tests {
     use super::super::{queue, send_api};
     use super::*;
     use crate::{
-        artifacts, runners::{self, events::SessionTail, managed_cli}, session_store::runner as store, testkit::{root_with_domains, write_exec_script},
+        artifacts, card_store, runners::{self, events::SessionTail, managed_cli}, session_store::runner as store,
+        testkit::{root_with_domains, write_exec_script},
         todos::Todos, util::{self, s},
     };
     use std::{fs, path::PathBuf};
@@ -54,10 +55,10 @@ mod tests {
         fn turn(&self, extra: Value) -> (Value, String) {
             let (code, out) = self.send(extra);
             assert_eq!(code, 200, "{out}");
-            assert_eq!(runners::run_worker(self.r(), &s(&out["proposal"]["receipt"]["session_id"])).unwrap()["ok"], true);
+            assert_eq!(crate::turn_host::run_worker(self.r(), &s(&out["proposal"]["receipt"]["session_id"])).unwrap()["ok"], true);
             (out["proposal"].clone(), fs::read_to_string(&self.log).unwrap())
         }
-        fn view(&self, pid: &Value) -> Value { proposals::session_events_api(self.r(), "work", pid.as_str().unwrap(), 0, 1000).unwrap().1 }
+        fn view(&self, pid: &Value) -> Value { super::super::settle::session_events_api(self.r(), "work", pid.as_str().unwrap(), 0, 1000).unwrap().1 }
         fn listed(&self) -> Vec<String> {
             proposals::list(self.r(), Some("work"), Some(&self.tid), None).unwrap()["proposals"].as_array().unwrap().iter().map(|p| s(&p["id"])).collect()
         }
@@ -99,7 +100,7 @@ mod tests {
         assert!(cut.from_turn == Some(2) && cut.seq == last + 1, "{cut:?}");
         assert_eq!(read.snapshot.messages.iter().map(|m| (m.turn.unwrap(), m.text.as_str())).collect::<Vec<_>>(), [(1, "第一轮：查原因"), (1, "答1"), (4, "第二轮：换个方向")]);
 
-        assert_eq!(runners::run_worker(r, &sid).unwrap()["ok"], true);
+        assert_eq!(crate::turn_host::run_worker(r, &sid).unwrap()["ok"], true);
         let log = fs::read_to_string(&e.log).unwrap();
         assert!(!log.contains("--resume") && !log.contains("错的方向") && !log.contains("接着错"), "{log}");
         assert!(log.contains("第一轮：查原因") && log.contains("答1") && log.contains("换个方向"), "{log}");
@@ -142,8 +143,8 @@ mod tests {
         e.turn(json!({"message": "先出方案", "inputs": inputs}));
         let go = crate::prompts::tr(crate::i18n::Locale::ZhCn, "design.approved", &[("nonce", "n1")]);
         managed_cli::send_followup_with_meta(r, &sid, &go, runners::FollowupMeta { via: Some(crate::next_input::VIA_ZENO), ..Default::default() }).unwrap();
-        runners::run_worker(r, &sid).unwrap();
-        proposals::update_proposal(r, "work", &pid, |p| { p.receipt.as_mut().unwrap().design_phase = Some("implementing".into()); true });
+        crate::turn_host::run_worker(r, &sid).unwrap();
+        card_store::update_proposal(r, "work", &pid, |p| { p.receipt.as_mut().unwrap().design_phase = Some("implementing".into()); true });
         assert_eq!(e.send(json!({"message": "改", "rewind_turn": 3})).1["code"], "rewind_unsupported", "the approval is not the owner's text");
         let (p, log) = e.turn(json!({"message": "先出另一个方案", "inputs": inputs, "rewind_turn": 2}));
         assert_eq!(p["receipt"]["design_phase"], "design");
@@ -169,7 +170,7 @@ mod tests {
         assert_eq!(e.listed().len(), 2);
         // The new one goes on, also when it began in the second the old one ended.
         for (id, created) in [(&p["id"], "2026-12-01T10:00:00+09:00"), (&out["proposal"]["id"], "2026-12-01T10:05:00+09:00")] {
-            proposals::update_proposal(r, "work", id.as_str().unwrap(), |p| { (p.created_at, p.updated_at) = (created.into(), "2026-12-01T10:05:00+09:00".into()); true }).unwrap();
+            card_store::update_proposal(r, "work", id.as_str().unwrap(), |p| { (p.created_at, p.updated_at) = (created.into(), "2026-12-01T10:05:00+09:00".into()); true }).unwrap();
         }
         assert_eq!(Scope::todo("work", &e.tid).current_session(r).unwrap().unwrap().id, s(&out["proposal"]["id"]));
         // The new session keeps its own conversation: nothing there can be replaced.
@@ -195,7 +196,7 @@ mod tests {
         let sid = s(&out["proposal"]["receipt"]["session_id"]);
         for text in ["甲", "乙", "丙"] { assert_eq!(e.send(json!({"message": text, "model": "haiku", "provider": "claude"})).1["mode"], "queued"); }
         let scope = Scope::todo("work", &e.tid);
-        let items = || queue::load_queue(r, &scope).items;
+        let items = || crate::session_queue::load_queue(r, &scope).items;
         let texts = || items().into_iter().map(|i| i.text).collect::<Vec<_>>();
         let ids: Vec<String> = items().into_iter().map(|i| i.id).collect();
         let call = |f: fn(&Path, &Value) -> Result<Http>, id: &str, extra: Value| {
@@ -219,7 +220,7 @@ mod tests {
         assert_eq!((texts(), managed_cli::read_messages(r, &sid, 1)[0].text.as_str()), (vec!["丙".to_string(), "甲".into()], "乙二"));
         // The stopped turn reports its end late: the queue still goes on after the new one.
         queue::on_turn_settled(r, &scope, "cancelled");
-        assert!(!queue::load_queue(r, &scope).paused);
+        assert!(!crate::session_queue::load_queue(r, &scope).paused);
         // A message that cannot be sent stays where it was.
         let queue_file = r.join(format!("state/sessions/queues/todo__work__{}.json", e.tid));
         let mut stored = util::read_json(&queue_file);

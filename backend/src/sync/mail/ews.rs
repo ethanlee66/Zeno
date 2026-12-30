@@ -456,8 +456,8 @@ impl EwsProvider {
 impl EwsProvider {
     /// Attachments of one oversized item, one `GetAttachment` each: ≤ 10, ≤ 20 MB (by the listed size and the
     /// decoded content); failures are listed by name. Throttling stops attachment reads for the rest of the run.
-    fn fetch_attachments(&mut self, it: &Item) -> Vec<crate::attachments::Part> {
-        use crate::attachments::{MAX_FILE_BYTES, MAX_PER_MESSAGE, Part, REASON_NOT_FOUND, REASON_OVER_LIMIT, REASON_TOO_LARGE};
+    fn fetch_attachments(&mut self, it: &Item) -> Vec<crate::attachment_store::Part> {
+        use crate::attachment_store::{MAX_FILE_BYTES, MAX_PER_MESSAGE, Part, REASON_NOT_FOUND, REASON_OVER_LIMIT, REASON_TOO_LARGE};
         let mut out = vec![];
         for (i, (name, size)) in it.attachments.iter().take(super::normalize::MAX_ATTACHMENTS).enumerate() {
             let name = if name.is_empty() { "未命名附件" } else { name.as_str() };
@@ -904,7 +904,7 @@ mod tests {
         assert!(b.messages[0].attachments.is_empty(), "off by default");
         p.set_attachment_fetch(true);
         let b = p.fetch_new(&inbox, &Value::Null, day, 10).unwrap();
-        use crate::attachments::Part;
+        use crate::attachment_store::Part;
         assert_eq!(b.messages[0].attachments, vec![
             Part::fetched("deck.pdf", b"%PDF-1.4\n".to_vec()), Part::fetched("Fwd", b"Subject: fwd\r\n\r\nx".to_vec()), Part::missing("video.mp4", 30_000_000, "too_large"),
         ]);

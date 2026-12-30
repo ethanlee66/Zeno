@@ -3,7 +3,7 @@
 use super::{trim_opt, valid_git_ref};
 use crate::{
     events::redact,
-    merge_watch::{git_env, git_out},
+    git_tools::{default_worktree_root, git_env, git_out, session_worktree_slot},
     runtime,
     util::Result,
 };
@@ -26,77 +26,6 @@ fn worktree_add_env() -> BTreeMap<String, String> {
     let mut env = git_env();
     env.remove("GIT_NO_LAZY_FETCH");
     env
-}
-
-/// Root directory for Zeno-managed task-session git worktrees.
-pub fn default_worktree_root(root: &Path) -> PathBuf {
-    if cfg!(test) {
-        root.join("worktrees")
-    } else {
-        crate::mcp::binding::state_dir().join("worktrees")
-    }
-}
-
-/// Per-session pre-authorized directory `<default_worktree_root>/<session_id>` where `zeno_prepare_worktree`
-/// checks out branches on demand without restarting the running CLI process.
-pub fn session_worktree_slot(root: &Path, session_id: &str) -> PathBuf {
-    default_worktree_root(root).join(session_id)
-}
-
-/// External Git metadata dirs referenced by a git worktree's `.git` file (`commondir`, plus its
-/// per-worktree `gitdir` if not nested inside `commondir`). Skips dirs inside `workspace` and
-/// (when `workspace` is outside `root`) dirs inside Zeno's data root. Empty for normal repos and plain dirs.
-pub fn worktree_git_dirs(root: &Path, workspace: &Path) -> Vec<PathBuf> {
-    let dot_git = workspace.join(".git");
-    if !dot_git.is_file() { return vec![]; }
-    let Ok(raw) = fs::read_to_string(&dot_git) else { return vec![]; };
-    let Some(target_raw) = raw.trim().strip_prefix("gitdir:").map(str::trim).filter(|s| !s.is_empty()) else {
-        return vec![];
-    };
-    let git_dir_raw = {
-        let p = PathBuf::from(target_raw);
-        if p.is_absolute() { p } else { workspace.join(p) }
-    };
-    let git_dir = crate::util::canonicalize(&git_dir_raw).unwrap_or(git_dir_raw);
-    let common_dir = fs::read_to_string(git_dir.join("commondir")).ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            let p = PathBuf::from(s);
-            let joined = if p.is_absolute() { p } else { git_dir.join(p) };
-            crate::util::canonicalize(&joined).unwrap_or(joined)
-        });
-    let root_canon = crate::util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let ws_canon = crate::util::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-    let fence_root = !ws_canon.starts_with(&root_canon);
-    let mut dirs: Vec<PathBuf> = vec![];
-    let mut push_ext = |p: PathBuf| {
-        if !p.is_dir() || p.starts_with(&ws_canon) { return; }
-        if fence_root && p.starts_with(&root_canon) { return; }
-        if dirs.iter().any(|d| p.starts_with(d)) { return; }
-        dirs.push(p);
-    };
-    if let Some(common) = common_dir {
-        push_ext(common);
-    }
-    push_ext(git_dir);
-    dirs
-}
-
-/// Git metadata directories (`.git` directory or linked `commondir` + `gitdir`) of `repo_path`,
-/// fenced against exposing `root` when `repo_path` lives outside `root`.
-pub fn repo_git_dirs(root: &Path, repo_path: &Path) -> Vec<PathBuf> {
-    let dot_git = repo_path.join(".git");
-    if dot_git.is_dir() {
-        let root_canon = crate::util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let repo_canon = crate::util::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
-        let git_canon = crate::util::canonicalize(&dot_git).unwrap_or(dot_git);
-        if !repo_canon.starts_with(&root_canon) && git_canon.starts_with(&root_canon) {
-            return vec![];
-        }
-        return vec![git_canon];
-    }
-    worktree_git_dirs(root, repo_path)
 }
 
 fn slug(raw: &str, max_len: usize) -> String {

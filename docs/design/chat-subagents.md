@@ -75,7 +75,7 @@ Zeno 现在的任务会话与之相比有三处差距：
 聊天 MCP 工具跑在独立的 `zeno-mcp` 进程，`McpActor.session` 是自报的。现有权限通道（`chat.rs:2375-2378`）只在「审查」模式 + claude 引擎下建立，不能直接复用。新增**子任务登记表**（服务端内存）：
 
 1. 每个交互回合开始时（任意引擎、任意权限模式）登记 `nonce → {session_id, run_id, domain, todo_id, origin, spawned: 0}`，回合结束注销。
-2. `spawn_url` + `nonce` 通过 MCP 配置的环境变量传给 `zeno-mcp`；agy 通过已有的继承环境变量方式传入（`brain/providers.rs:1286-1289`）。
+2. `spawn_url` + `nonce` 通过 MCP 配置的环境变量传给 `zeno-mcp`；agy 通过已有的继承环境变量方式传入（`brain/providers/chat.rs`）。
 3. `zeno_spawn_agent` 把参数 POST 到 `spawn_url` 带上 `nonce`；服务端按 `nonce` 找登记项，找不到（回合已结束、伪造）即拒绝。会话、回合、域、待办全部取自登记项。
 4. 跟进回合（§3.3）不登记，因此不能派子任务（§2.4）。
 
@@ -185,7 +185,7 @@ Zeno 现在的任务会话与之相比有三处差距：
 
 ### 5.1 与引擎自带子智能体的分工
 
-对话引擎本身也有子智能体：agy 的 `invoke_subagent`（Zeno 已把它的 `subagent_info` 显示为工具步骤，`brain/providers.rs:789`、`:845`）以及 `/swarm`、`run_workflow`、后台任务；Claude Code 的 Agent 工具。两者不是一回事：
+对话引擎本身也有子智能体：agy 的 `invoke_subagent`（Zeno 已把它的 `subagent_info` 显示为工具步骤，`brain/providers/parse.rs`）以及 `/swarm`、`run_workflow`、后台任务；Claude Code 的 Agent 工具。两者不是一回事：
 
 | | 引擎自带子智能体 | Zeno 子任务（`zeno_spawn_agent`） |
 |---|---|---|
@@ -205,7 +205,7 @@ Zeno 现在的任务会话与之相比有三处差距：
 
 | 里程碑 | 内容 | 主要文件 |
 |---|---|---|
-| M1 派出 | 子任务登记表与 `spawn_url`、`zeno_spawn_agent`（MCP + Fast Brain）、域判定、上限与每日计数、建卡 + 队列 `spawn` 条目 + `approve_spawn`、runner `allow_spawn`、`spawn` 帧、`session_pending` 排除 | `chat.rs`、`brain/providers.rs`、`mcp/*`、`proposals.rs`、`auto_mode.rs`、`runners/*`、`chat_queue.rs` |
+| M1 派出 | 子任务登记表与 `spawn_url`、`zeno_spawn_agent`（MCP + Fast Brain）、域判定、上限与每日计数、建卡 + 队列 `spawn` 条目 + `approve_spawn`、runner `allow_spawn`、`spawn` 帧、`session_pending` 排除 | `chat.rs`、`brain/providers/`、`mcp/*`、`proposals.rs`、`auto_mode.rs`、`runners/*`、`chat_queue.rs` |
 | M2 跟进 | `harvest_one_with_hooks`、服务端监视、批次汇合与超时、跟进通道、跟进回合模板与运行参数、`subagent_report` 记录 | 新 `chat_spawns.rs`、`proposals.rs`、`events/mod.rs`、`chat.rs` |
 | M3 控制台 | 内嵌分组、`/api/chat/spawns`、抽屉打开卡片、跟进气泡、设置里的 `allow_spawn` 开关、i18n | `web/src/components/ask/*`、设置页、`api.ts`、`types.ts`、`i18n` |
 | M4 提示词与文档 | §5 规则、快照、`docs/ask-zeno.md`（中英）、`CHANGELOG.md` | `scripts/prompts/*`、`backend/src/prompts.rs` |

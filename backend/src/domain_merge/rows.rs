@@ -1,5 +1,5 @@
 //! Message files of `chat_rows::KINDS` that both spaces of a merge have.
-use super::*;
+use super::{*, steps::archive_path};
 
 /// Where a file of a chat source (`chat_rows::KINDS`) goes when the target has one of that name: readers look at every
 /// directory below `<inbox>/<kind>`, so both days stay readable without rewriting the target's.

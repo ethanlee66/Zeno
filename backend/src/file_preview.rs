@@ -135,7 +135,7 @@ fn resolve_target_meta(root: &Path, params: &[(String, String)]) -> std::result:
         "chat_attachment" => {
             let session = param(params, "session");
             let id = param(params, "id");
-            if !crate::chat::valid_session_id(session) || !chat_attachments::valid_id(id) {
+            if !crate::records::chat::valid_session_id(session) || !chat_attachments::valid_id(id) {
                 return Err((400, "invalid chat_attachment parameters"));
             }
             let stored = chat_attachments::lookup(root, session, id)
@@ -194,7 +194,7 @@ fn read_magic_head(path: &Path) -> std::result::Result<Vec<u8>, (u16, &'static s
 }
 
 fn load_target_from_meta(meta: ResolvedTarget) -> std::result::Result<LoadedFile, (u16, &'static str)> {
-    let bytes = attachments::read_regular(&meta.path, meta.max_bytes)
+    let bytes = crate::attachment_store::read_regular(&meta.path, meta.max_bytes)
         .map_err(|_| (404u16, "file not found"))?;
     if bytes.len() as u64 != meta.size {
         return Err((404, "attachment content mismatch"));
@@ -220,7 +220,7 @@ fn load_target(root: &Path, params: &[(String, String)]) -> std::result::Result<
 pub fn serve_raw(root: &Path, params: &[(String, String)]) -> std::result::Result<RawServed, (u16, &'static str)> {
     let loaded = load_target(root, params)?;
     let want_inline = flag(params, "inline");
-    if let Some(img_mime) = chat_attachments::sniff_mime(&loaded.bytes) {
+    if let Some(img_mime) = util::sniff_mime(&loaded.bytes) {
         return Ok(RawServed {
             mime: img_mime,
             bytes: loaded.bytes,
@@ -395,7 +395,7 @@ pub fn preview_api(root: &Path, params: &[(String, String)]) -> util::Result<Htt
     let ext = meta.ext.clone();
 
     // 1. Magic-byte raster image: O(1) 32-byte header inspection (avoids reading & hashing 20 MB twice!).
-    if let Some(img_mime) = chat_attachments::sniff_mime(&head) {
+    if let Some(img_mime) = util::sniff_mime(&head) {
         return Ok((
             200,
             json!({

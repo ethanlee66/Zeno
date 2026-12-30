@@ -4,8 +4,8 @@ use crate::{
     http::{Http, error},
     brain::fast,
     runtime,
-    sync::{dingtalk, feishu, git, mail, slack, wecom, wecom_ws},
-    util::{self, Result, s},
+    sources, sync::{dingtalk, feishu, git, mail, slack, wecom, wecom_ws},
+    util::{self, Result, s, trim_or},
 };
 use serde_json::{Value, json};
 use std::{
@@ -31,11 +31,6 @@ struct CliInitSession {
 static CLI_INIT_SESSIONS: LazyLock<Mutex<HashMap<String, CliInitSession>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn trim_or(v: &Value, default: &str) -> String {
-    let t = s(v);
-    let t = t.trim();
-    if t.is_empty() { default.into() } else { t.into() }
-}
 fn parse_json_either(a: &str, b: &str) -> Option<Value> {
     serde_json::from_str(a.trim()).or_else(|_| serde_json::from_str(b.trim())).ok()
 }
@@ -88,14 +83,6 @@ fn lark_profiles(root: &Path, installed: bool) -> Vec<Value> {
     out
 }
 
-/// Whether the `lark-cli` app of this profile is on Lark, the overseas edition of Feishu.
-pub(crate) fn is_lark(profile: &str) -> bool {
-    let doc = util::read_json(&util::home_dir().join(".lark-cli/config.json"));
-    let apps = doc["apps"].as_array().map_or(&[][..], Vec::as_slice);
-    let named = |app: &&Value| trim_or(&app["name"], "default") == if profile.trim().is_empty() { "default" } else { profile.trim() };
-    apps.iter().find(named).or_else(|| apps.first().filter(|_| apps.len() == 1)).is_some_and(|app| s(&app["brand"]).eq_ignore_ascii_case("lark"))
-}
-
 fn git_credential_fill(root: &Path, raw_host: &str) -> Option<String> {
     let t = raw_host.trim();
     if t.is_empty() { return None; }
@@ -128,7 +115,7 @@ fn discover_git_remotes(root: &Path) -> Value {
     let mut scan_roots = vec![];
     let sdoc = util::read_json(&root.join("config/sources.json"));
     for e in crate::sources::raw_entries(&sdoc) {
-        for r in git::roots(&e.config) { push_unique(&mut scan_roots, r, usize::MAX); }
+        for r in sources::roots(&e.config) { push_unique(&mut scan_roots, r, usize::MAX); }
     }
     if let Ok(by_domain) = crate::projects::list_all_by_domain(root) {
         for item in by_domain.values().flatten() {
@@ -159,7 +146,7 @@ fn discover_git_remotes(root: &Path) -> Value {
 }
 
 fn has_keychain_entry(root: &Path, service: &str) -> bool {
-    crate::platform::credential_store_supported() && fast::is_valid_keychain_service(service) && util::keychain_get(root, service).is_ok()
+    crate::credentials::credential_store_supported() && fast::is_valid_keychain_service(service) && crate::credentials::keychain_get(root, service).is_ok()
 }
 
 pub fn probe_lark_cli(root: &Path) -> (bool, Vec<Value>) {
@@ -175,7 +162,7 @@ pub fn probe_wecom_cli(root: &Path) -> (bool, Vec<Value>) {
 }
 
 pub fn discover(root: &Path, services_csv: &str) -> Result<Http> {
-    let keychain_supported = crate::platform::credential_store_supported();
+    let keychain_supported = crate::credentials::credential_store_supported();
     let (lark, wecom_res, gh, git_creds, git_remotes, keychain) = std::thread::scope(|scope| {
         let t_lark = scope.spawn(|| probe_lark_cli(root));
         let t_wecom = scope.spawn(|| probe_wecom_cli(root));
@@ -353,7 +340,7 @@ pub fn test_collector(root: &Path, body: &Value) -> Result<Http> {
                 let (ok, _, user, err) = probe_git_user(root, cfg, "cnb", &host, &tok)?;
                 return Ok(if ok { ok_connected("CNB", &user) } else { error(400, format!("CNB 连接失败：{err}")) });
             }
-            let n = git::scan(root, &git::roots(cfg), 72).len();
+            let n = git::scan(root, &sources::roots(cfg), 72).len();
             if n > 0 { Ok((200, json!({"ok": true, "message": format!("未配置 CNB Token，已扫描到 {n} 个本地活跃仓库")}))) }
             else { Ok(error(400, "未检测到 CNB Token（请存入钥匙串、配置环境变量或指定本地仓库）")) }
         }

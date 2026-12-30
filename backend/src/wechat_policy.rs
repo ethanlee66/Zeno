@@ -2,7 +2,7 @@
 //! WeChat source. It lives in `config/wechat_policy.json`; [`migration`] moves it there from its former place.
 pub mod migration;
 
-use crate::{config::Pattern, util::{self, Result, s}};
+use crate::{chat_pattern::Pattern, util::{self, Result, s}};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
@@ -186,6 +186,12 @@ pub fn merge_policy(current: &Value, patch: &Value) -> std::result::Result<Value
         }
     }
     Ok(out)
+}
+
+/// `(denied, mention_only)` of several verdicts together: mention-only needs every denying one to say so.
+pub(crate) fn strictest(verdicts: &[(bool, bool)]) -> (bool, bool) {
+    let denied = verdicts.iter().any(|(d, _)| *d);
+    (denied, denied && verdicts.iter().all(|(d, m)| !d || *m))
 }
 
 #[cfg(test)]

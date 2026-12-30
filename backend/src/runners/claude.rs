@@ -8,16 +8,15 @@ use super::{
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
     RUNNER_STRIP_ENV, RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     events::SessionEventRecorder,
-    managed_cli::{self, ManagedSessionMeta, TurnOutput},
-    model_cache::{CliModel, ModelList, locked, saved_default_models},
-    trim_opt, valid_model_token, valid_option_token, worktree_mgr,
+    managed_cli::{self, TurnOutput},
+    model_cache::saved_default_models,
+    trim_opt, turn_steers::TurnSteers, valid_model_token, valid_option_token,
 };
 use crate::{
-    brain::providers,
+    brain::providers::{self, claude::{find_binary, runner_cfg}, model_list::{CliModel, ModelList, locked}},
     events::redact,
-    runtime,
-    sessions::steer::TurnSteers,
-    util::{self, Result, expand, first_str, s},
+    git_tools, records::runner::ManagedSessionMeta, runtime,
+    util::{self, Result, first_str, s},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -139,21 +138,6 @@ fn probe_init_models(root: &Path, bin: &Path, timeout: f64) -> Vec<CliModel> {
     if probe.ok == Some(true) { std::mem::take(&mut probe.models) } else { vec![] }
 }
 
-fn runner_cfg(root: &Path) -> Value {
-    runtime::config(root)["task_runner"]["runners"]["claude"].clone()
-}
-
-pub fn find_binary(root: &Path) -> Result<PathBuf> {
-    let cfg = runner_cfg(root);
-    let configured = s(&cfg["binary"]);
-    if let Some(raw) = trim_opt(Some(&configured)) {
-        return providers::resolve_binary(root, raw)
-            .ok_or_else(|| format!("config/runtime.json 配置的 claude binary 不存在：{}", expand(raw).display()));
-    }
-    providers::resolve_binary(root, "claude")
-        .ok_or_else(|| "未找到 claude CLI（已检查 PATH 与常用目录），请先安装 Claude Code CLI，或在「设置 → 常规 → 网络与快捷键」补充额外 PATH，或在 config/runtime.json 配置 task_runner.runners.claude.binary".into())
-}
-
 /// Efforts offered while a model's own list is unknown.
 fn effort_option() -> ModelOptionDesc {
     ModelOptionDesc {
@@ -241,10 +225,10 @@ pub(crate) fn build_turn_args(
         ].join(",");
         args.extend(["--allowedTools".into(), allowed]);
     }
-    let mut add_dirs: Vec<PathBuf> = worktree_mgr::worktree_git_dirs(root, Path::new(&meta.workspace_path));
+    let mut add_dirs: Vec<PathBuf> = git_tools::worktree_git_dirs(root, Path::new(&meta.workspace_path));
     if let Some(wt) = trim_opt(meta.worktree_path.as_deref()).map(Path::new).filter(|p| p.is_dir()) {
         if !add_dirs.iter().any(|d| d == wt) { add_dirs.push(wt.to_path_buf()); }
-        for gd in worktree_mgr::worktree_git_dirs(root, wt) {
+        for gd in git_tools::worktree_git_dirs(root, wt) {
             if !add_dirs.contains(&gd) { add_dirs.push(gd); }
         }
     }
@@ -501,7 +485,7 @@ impl TaskRunner for ClaudeRunner {
             supports_model_catalog: true,
             supports_open_external: false,
             supports_read_only: false,
-            worktree_root: Some(worktree_mgr::default_worktree_root(root)),
+            worktree_root: Some(git_tools::default_worktree_root(root)),
         }
     }
 
@@ -587,7 +571,7 @@ echo 'not json'
 echo '{"type":"system","subtype":"init"}'
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"other","response":{"models":[]}}}'
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"zeno_init","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-6","displayName":"Default (recommended)","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus 5.6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable 5.2","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"claude-opus-4-6","resolvedModel":"claude-opus-4-6","displayName":"Opus 4.6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},{"value":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001","displayName":"Haiku 4.5"},{"value":"my-gw-model","displayName":"Gateway Pro","supportsEffort":false,"supportedEffortLevels":["high"]}]}}}'
-while :; do sleep 0.1; done
+exec sleep 120
 "#;
 
     fn model(id: &str, label: &str, efforts: &[&str]) -> CliModel {

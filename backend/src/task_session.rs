@@ -5,14 +5,13 @@
 //! Cards drafted before task sessions (`task_session_version == 0`) keep their baked prompt and the legacy shared
 //! scratch directory; everything here only applies to version ≥ 1.
 use crate::{
-    brain::providers,
     chat_attachments,
     i18n::{self, Locale},
     prompts,
+    records::task::{AttachmentNote, Candidate, DeliveryFile, INPUT_CHAT, INPUT_LOCAL, INPUT_SOURCE, InputRef, SESSION_DIR, TaskDelivery},
     untrusted::{self, BEGIN, END},
     util::{self, Result, clip},
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -21,12 +20,6 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-
-pub const WORKTREE: &str = "worktree";
-pub const REPO: &str = "repo";
-pub const SESSION_DIR: &str = "session_dir";
-/// Payload version written by this module (0 = drafted before task sessions).
-pub const VERSION: u32 = 1;
 
 pub const MAX_ACCEPTANCE: usize = 7;
 const ACCEPTANCE_CHARS: usize = 199;
@@ -45,149 +38,18 @@ const ARCHIVE_DIR: &str = "state/deliverables";
 /// Accepted spellings of the reply-draft section heading in `DELIVERY.md` (both locales, case-insensitive).
 const REPLY_HEADINGS: &[&str] = &["回复草稿", "reply draft"];
 
-pub const INPUT_CHAT: &str = "chat_attachment";
-pub const INPUT_LOCAL: &str = "local_file";
-/// A collected attachment of a source message (`state/attachments/<card domain>/…`, design §11).
-pub const INPUT_SOURCE: &str = "source_attachment";
-/// A file of another card of the same task group. Only on the review cards of old groups; never resolved any more.
-pub const INPUT_GROUP: &str = "group_deliverable";
-
-/// One input material of a card: an Ask Zeno upload (`session` + `id`), a file on the owner's machine (`path`) or
-/// a collected source-message attachment (`source_id` + `attachment_id`).
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct InputRef {
-    /// `chat_attachment` | `local_file`
-    pub kind: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub session: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub id: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub path: String,
-    /// Display name (also the base of the file name under `inputs/`).
-    pub name: String,
-    pub size: u64,
-    /// `source_attachment`: the message id (`mail:` / `om_` / `wx3:` / `wx4:`) and the file's sha256.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub source_id: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub attachment_id: String,
-    /// `source_attachment`: `mail` | `feishu` | `wechat` (derived from `source_id`).
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub source_kind: String,
-    /// Added automatically from the todo's source messages (owner can remove it).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub auto: bool,
-    /// Third-party file from a message (always true for `source_attachment`); shown separately at approval.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub third_party: bool,
-    /// `group_deliverable`: the task group, the child card whose archive holds the file and its manifest index
-    /// (`attachment_id` then carries the manifest sha256, verified again when copied).
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub group: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub proposal: String,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub index: usize,
-    /// `group_deliverable` from a child card of another domain of the same group (design §14): shown as a badge at
-    /// approval; `source_domain` is that child's domain.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub cross_domain: bool,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub source_domain: String,
-}
-fn is_zero(n: &usize) -> bool { *n == 0 }
-
-impl InputRef {
-    pub fn same_source(&self, o: &InputRef) -> bool {
-        if self.kind == INPUT_GROUP { return o.kind == INPUT_GROUP && self.group == o.group && self.proposal == o.proposal && self.index == o.index; }
-        self.kind == o.kind && self.session == o.session && self.id == o.id && self.path == o.path && self.source_id == o.source_id && self.attachment_id == o.attachment_id
-    }
-    pub fn source_attachment(source_id: &str, attachment_id: &str) -> Self {
-        Self { kind: INPUT_SOURCE.into(), source_id: source_id.trim().into(), attachment_id: attachment_id.trim().into(), ..Default::default() }
-    }
-}
-
-/// A source-message attachment of a card that is not an input (yet): `pending_pick` (ambiguous match: the owner
-/// picks one candidate at approval) or `unavailable` (with a reason). Display only; never copied.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct AttachmentNote {
-    /// Stable key (approval picks reference it).
-    pub key: String,
-    pub source_id: String,
-    pub source_kind: String,
-    pub name: String,
-    pub size: u64,
-    /// `pending_pick` | `unavailable`
-    pub status: String,
-    /// Unavailable: `too_large` | `over_limit` | `not_found` | `unsupported` | `redaction_mode` | `expired`.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub reason: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub candidates: Vec<crate::attachments::Candidate>,
-}
 pub const NOTE_PENDING: &str = "pending_pick";
 pub const NOTE_UNAVAILABLE: &str = "unavailable";
 
-/// One archived (or listed-only) file of a session's `deliverables/`.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct DeliveryFile {
-    /// 1-based position in the manifest; the download API only accepts this.
-    pub index: usize,
-    /// Path relative to `deliverables/`.
-    pub name: String,
-    pub size: u64,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub sha256: String,
-    /// `false` ⇒ over the file / size cap: listed, not copied (not downloadable).
-    pub stored: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub suspected_secret: bool,
-}
-
-/// Harvest result of a session-directory card, stored on the receipt (`receipt.delivery`).
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct TaskDelivery {
-    /// Whether the session wrote `DELIVERY.md` (missing ⇒ "not delivered as agreed").
-    pub delivery_md: bool,
-    pub files: Vec<DeliveryFile>,
-    pub stored_bytes: u64,
-    /// Files listed but not archived (over 50 files or the size cap).
-    pub overflow: usize,
-    /// Symlinks, devices, hidden and other non-regular entries that were skipped.
-    pub ignored: usize,
-    pub archived_at: String,
-    /// Manifest version: 0 = first harvest, +1 per re-archive after a rework round. Files are replaced; earlier
-    /// manifests stay in the archive as `manifest.r<N>.json` for audit.
-    pub round: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_draft_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_draft_error: Option<String>,
-}
-
-/// `config/events.json` → `coding_loop.general` size caps (parsed by `verify::config`; the section may be absent).
+/// `config/events.json` → `coding_loop.general` size caps (parsed by `records::coding_loop`; the section may be absent).
 #[derive(Clone, Copy, Debug)]
 pub struct Limits { pub max_delivery_mb: u64 }
 impl Limits {
     pub fn delivery_bytes(&self) -> u64 { self.max_delivery_mb * 1024 * 1024 }
 }
 pub fn limits(root: &Path) -> Limits {
-    let g = crate::verify::config::load(root).general;
+    let g = crate::records::coding_loop::load(root).general;
     Limits { max_delivery_mb: g.max_delivery_mb }
-}
-
-pub fn normalize_kind(raw: &str) -> Option<&'static str> {
-    match raw.trim() { "worktree" => Some(WORKTREE), "repo" => Some(REPO), "session_dir" => Some(SESSION_DIR), _ => None }
-}
-
-/// Kind of a card that has no stored `workspace_kind` (design §1: `repo.is_git && use_worktree`).
-pub fn derive_kind(repo_path: &str, use_worktree: bool) -> &'static str {
-    if use_worktree { WORKTREE } else if !repo_path.trim().is_empty() && Path::new(repo_path).join(".git").exists() { REPO } else { SESSION_DIR }
 }
 
 fn strip_bullet(s: &str) -> &str {
@@ -213,7 +75,7 @@ pub fn clean_acceptance_list(raw: &[String]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for item in raw {
         let flat = util::clean(item);
-        let t = untrusted::line(&providers::redact_secrets(strip_bullet(&flat)), ACCEPTANCE_CHARS);
+        let t = untrusted::line(&util::redact_secrets(strip_bullet(&flat)), ACCEPTANCE_CHARS);
         if t.is_empty() || out.contains(&t) { continue; }
         out.push(t);
         if out.len() >= MAX_ACCEPTANCE { break; }
@@ -267,7 +129,7 @@ pub fn chat_refs(root: &Path, session: &str, wanted: &[String]) -> Result<Vec<In
 }
 
 fn resolve_chat(root: &Path, session: &str, id: &str) -> Result<(InputRef, PathBuf)> {
-    if !crate::chat::session_exists(root, session) { return Err("附件所属会话不存在".into()); }
+    if !crate::chat_log::session_exists(root, session) { return Err("附件所属会话不存在".into()); }
     let att = chat_attachments::lookup(root, session, id).ok_or("附件不存在或已过期，请重新上传")?;
     if att.meta.size > INPUT_FILE_MAX_BYTES { return Err(format!("附件「{}」超过 20 MB 上限", att.meta.name)); }
     Ok((InputRef { kind: INPUT_CHAT.into(), session: session.into(), id: id.into(), name: att.meta.name, size: att.meta.size, ..Default::default() }, att.path))
@@ -362,9 +224,9 @@ pub fn source_attachment_inputs(
             // The collector's candidate order (closest first) wins over storage order.
             let order = members[0].matched.candidates.iter().map(|c| c.attachment_id.clone()).collect::<Vec<_>>();
             members.sort_by_key(|m| order.iter().position(|id| *id == m.sha256).unwrap_or(usize::MAX));
-            let candidates: Vec<att::Candidate> = members.iter().map(|m| {
+            let candidates: Vec<Candidate> = members.iter().map(|m| {
                 let time = m.matched.candidates.iter().find(|c| c.attachment_id == m.sha256).map(|c| c.time.clone()).unwrap_or_else(|| m.collected_at.clone());
-                att::Candidate { attachment_id: m.sha256.clone(), name: m.original_name.clone(), size: m.size, time }
+                Candidate { attachment_id: m.sha256.clone(), name: m.original_name.clone(), size: m.size, time }
             }).collect();
             let first = members[0];
             notes.push(AttachmentNote {
@@ -556,7 +418,7 @@ pub fn prepare_workspace(root: &Path, domain: &str, dir: &Path, refs: &[InputRef
 /// (keeping the persisted `proposal.json` redacted).
 pub fn unredact_ade_lead(loc: Locale, domain: &str, todo_id: Option<&str>, stored: &str, raw_owner: Option<&str>) -> String {
     let (Some(tid), Some(raw)) = (todo_id, raw_owner) else { return stored.to_string(); };
-    let red = providers::redact_secrets(raw);
+    let red = util::redact_secrets(raw);
     if raw == red { return stored.to_string(); }
     ["session.ade.lead", "session.ade.lead_dispatch"].into_iter().find_map(|key| {
         let lead = |text: &str| prompts::tr(loc, key, &[("domain", domain), ("todo_id", tid), ("instruction", text)]);
@@ -579,7 +441,7 @@ pub fn session_body(loc: Locale, task: &str, background: &[String]) -> String {
 
 /// A quoted-context chunk for the background block (chat `context` argument).
 pub fn context_chunk(loc: Locale, raw: &str) -> Option<String> {
-    let t = untrusted::text(&providers::redact_secrets(raw.trim()));
+    let t = untrusted::text(&util::redact_secrets(raw.trim()));
     (!t.trim().is_empty()).then(|| prompts::tr(loc, "session.bg.context", &[("text", t.trim())]))
 }
 
@@ -598,7 +460,7 @@ pub fn reference_section(loc: Locale, memory: &str, skills: &str, local: &[&crat
         parts.push(hint);
     }
     if parts.is_empty() { return String::new(); }
-    let body = untrusted::text(&providers::redact_secrets(&parts.join("\n\n"))).trim().to_string();
+    let body = untrusted::text(&util::redact_secrets(&parts.join("\n\n"))).trim().to_string();
     format!("{}{body}\n{END}\n", prompts::tr(loc, "session.reference", &[("notice", prompts::text(loc, "session.reference_notice")), ("begin", BEGIN)]))
 }
 
@@ -738,7 +600,7 @@ pub fn read_delivery_md(dir: &Path) -> Option<String> {
     if !crate::platform::file_identity_matches(&md, &f.metadata().ok()?) { return None; }
     let mut bytes = vec![];
     Read::by_ref(&mut f).take(DELIVERY_MD_MAX_BYTES).read_to_end(&mut bytes).ok()?;
-    let text = providers::redact_secrets(String::from_utf8_lossy(&bytes).trim());
+    let text = util::redact_secrets(String::from_utf8_lossy(&bytes).trim());
     (!text.is_empty()).then_some(text)
 }
 
@@ -850,7 +712,7 @@ pub(crate) fn reply_target(root: &Path, domain: &str, source_ids: &[String]) -> 
 /// rewriting it in the owner's voice follows in the background. Returns (draft id, error).
 pub fn draft_reply(root: &Path, domain: &str, todo_id: Option<&str>, source_ids: &[String], md: &str) -> (Option<String>, Option<String>) {
     let Some(text) = reply_section(md) else { return (None, None) };
-    if !crate::verify::config::load(root).auto_draft_reply { return (None, None); }
+    if !crate::records::coding_loop::load(root).auto_draft_reply { return (None, None); }
     let Some(tid) = todo_id.filter(|t| !t.trim().is_empty()) else { return (None, Some("未关联待办，不生成对外回复草稿".into())) };
     // A message newer than the last search is not indexed yet.
     let _ = crate::search::sync_index(root);
@@ -883,11 +745,11 @@ pub fn inspect_deliverable(
     index: &str,
 ) -> std::result::Result<(String, u64, String, PathBuf), u16> {
     let reg = crate::todos::Todos::new(root).registry().map_err(|_| 404u16)?;
-    if !reg.domains.iter().any(|d| d.id == domain) || !crate::proposals::valid_proposal_id(proposal_id) {
+    if !reg.domains.iter().any(|d| d.id == domain) || !crate::records::card::valid_proposal_id(proposal_id) {
         return Err(404);
     }
     let idx: usize = index.parse().map_err(|_| 404u16)?;
-    let doc = crate::proposals::read_proposal(root, domain, proposal_id).ok().flatten().ok_or(404u16)?;
+    let doc = crate::card_store::read_proposal(root, domain, proposal_id).ok().flatten().ok_or(404u16)?;
     if doc.domain != domain {
         return Err(404);
     }

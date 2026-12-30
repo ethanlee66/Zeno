@@ -7,15 +7,13 @@
 //! The workspace a repository is listed under is never a guess: it is where its remote or its neighbours already belong, and only without either the one workspace it was used in
 //! (more than once when it has no remote: one task in a local folder may have been an experiment or a copy).
 use crate::{
-    brain::providers::redact_secrets,
-    config::Domains,
+    card_store, config::Domains,
     events::log,
-    merge_watch::git_out,
-    projects::{self, RepoEntry},
-    prompts, proposals, runners, task_session,
+    git_tools::git_out, projects::{self, RepoEntry},
+    prompts, records::task, runners,
     todos::Todos,
     untrusted,
-    util::{self, Lock, Result, s},
+    util::{self, Lock, Result, redact_secrets, s},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -55,14 +53,14 @@ struct Use { domain: String, path: PathBuf, title: String, at: String }
 
 /// Newest first. A to-do counts once, with the repository it ended up in: the owner may have corrected the first one.
 fn uses(root: &Path, reg: &Domains) -> Vec<Use> {
-    let mut cards: Vec<_> = reg.domains.iter().flat_map(|d| proposals::read_domain_proposals(root, &d.id))
+    let mut cards: Vec<_> = reg.domains.iter().flat_map(|d| card_store::read_domain_proposals(root, &d.id))
         .filter(|p| p.receipt.as_ref().is_some_and(|r| !r.session_id.is_empty())).collect();
     cards.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     let mut todos = HashSet::new();
     cards.retain(|p| p.todo_id.as_ref().is_none_or(|t| todos.insert((p.domain.clone(), t.clone()))));
     let mut out = vec![];
     for p in cards {
-        let main = (p.payload.kind() != task_session::SESSION_DIR).then(|| p.payload.repo_path.clone());
+        let main = (p.payload.kind() != task::SESSION_DIR).then(|| p.payload.repo_path.clone());
         let attached = p.receipt.iter().flat_map(|r| &r.attached_worktrees).map(|w| w.repo_path.clone());
         let paths: BTreeSet<PathBuf> = main.into_iter().chain(attached).filter(|x| !x.trim().is_empty()).map(|x| projects::canonical_path(&x)).collect();
         out.extend(paths.into_iter().map(|path| Use { domain: p.domain.clone(), path, title: p.payload.title.clone(), at: p.created_at.clone() }));

@@ -112,7 +112,7 @@ fn commit_pairs(root: &Path, evt: &str, pairs: Vec<(String, String)>, t: DateTim
     }
     let n = triaged.len();
     // Triage finished with these messages: start the 24-hour clock of their cached mail attachments.
-    crate::attachments::mark_triaged(root, &triaged);
+    crate::attachment_store::mark_triaged(root, &triaged);
     if always_receipt || !commits.contains_key(evt) { commits.insert(evt.into(), json!({"at": iso(t), "count": n})); }
     prune_map(&mut items, t - Duration::days(RETENTION_DAYS), Some(MAX_ITEMS), true);
     prune_map(&mut commits, t - Duration::hours(JOURNAL_TTL_HOURS), Some(64), false);

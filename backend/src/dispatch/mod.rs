@@ -5,40 +5,32 @@
 //! **dispatch record** follows one message until the turn it caused has ended and was reported. The sessions
 //! themselves stay ordinary task sessions (`crate::proposals`), sent to through `crate::sessions`.
 //!
-//! - [`turns`]: which chat turns may dispatch. - [`validate`]: what is refused, and the workspace of a new topic.
-//! - [`queue`]: starting within `max_running`, and repair after a restart. - [`hooks`]: state changes.
+//! - `crate::chat_turns`: which chat turns may dispatch. - [`validate`]: what is refused, and the workspace of a new topic.
+//! - [`queue`]: starting within `max_running`, and repair after a restart. - `crate::dispatch_records`: the records and what
+//!   changes them.
 //! - [`tools`]: the chat tools. - [`views`]: what the console and the phone read. - [`api`]: the HTTP endpoints.
 //!
 //! There is no approval step, so the limits are elsewhere: only an owner's chat turn can dispatch, a message Zeno words
 //! never unlocks `git push`, and code is only touched in a worktree. `crate::chat_followup` reports the results.
 pub mod api;
-pub(crate) mod hooks;
 pub mod queue;
-pub mod store;
 pub mod tools;
-pub mod turns;
 mod validate;
 pub mod views;
 
-pub(crate) use hooks::{on_design_sent, on_harvested, on_interrupted, on_edited, on_queued, on_recalled, on_stopped};
-pub use hooks::owns_turn;
 pub use queue::pump;
-pub(crate) use queue::{send_kept, send_queued};
-pub use store::{Dispatch, State, listed_targets};
+pub(crate) use queue::harvest_and_pump;
 pub use validate::{ACCEPTANCE_RANGE, MESSAGE_MAX_CHARS};
 
 use crate::{
-    chat, i18n,
-    proposals::ActionProposal,
+    chat_log, chat_turns::{self, TurnBinding}, dispatch_records::{self as store, Checks, Refused, hooks, refusal_text}, i18n,
+    sessions::dispatched::target_refusal,
+    records::{card::ActionProposal, chat::MAIN_SESSION_ID, dispatch::{Dispatch, State, Target}, scope::Scope, task::InputRef},
     session_store::dispatch::Records,
-    sessions::Scope,
-    task_session::InputRef,
     util::{Result, clip, s},
 };
 use serde_json::{Value, json};
 use std::path::Path;
-use store::{Checks, Refused};
-use turns::TurnBinding;
 
 /// One item's answer and, when it was accepted, the `spawn` frame for the run log.
 pub struct Outcome { pub result: Value, pub frame: Option<Value> }
@@ -46,14 +38,14 @@ pub struct Outcome { pub result: Value, pub frame: Option<Value> }
 /// `zeno_dispatch` for the registered turn `nonce`: every item is judged on its own. `Err`: the turn may not dispatch
 /// at all (`(code, owner-facing reason)`). Returns at once: accepted items are `waiting` and start off this call.
 pub fn dispatch(root: &Path, nonce: &str, items: &[Value]) -> std::result::Result<Vec<Outcome>, (&'static str, String)> {
-    let Some(turn) = turns::binding(nonce) else { return Err(("unknown_run", validate::text(root, "unknown_run", &[]))) };
+    let Some(turn) = chat_turns::binding(nonce) else { return Err(("unknown_run", validate::text(root, "unknown_run", &[]))) };
     if queue::settings(root).paused { return Err(("paused", validate::text(root, "paused", &[]))); }
     if items.is_empty() { return Err(("invalid_items", validate::text(root, "empty", &[]))); }
     let mut out = vec![];
     for item in items {
         let one = accept(root, &turn, item);
         // On the turn at once: a parallel call has to see it for the numbering.
-        if let Some(f) = &one.frame { turns::push_frame(nonce, f.clone()); }
+        if let Some(f) = &one.frame { chat_turns::push_frame(nonce, f.clone()); }
         out.push(one);
     }
     queue::pump_async(root);
@@ -72,7 +64,7 @@ fn accept(root: &Path, turn: &TurnBinding, item: &Value) -> Outcome {
     match insert(root, &ok.target, &ok.title, record, None) {
         Ok(d) => {
             let item = views::spawn_item(root, &d);
-            chat::record_chat_action(root, &turn.session_id, &item.domain, item.todo_id.as_deref().unwrap_or(""), &item.title, "spawn", "zeno_dispatch");
+            chat_log::record_chat_action(root, &turn.session_id, &item.domain, item.todo_id.as_deref().unwrap_or(""), &item.title, "spawn", "zeno_dispatch");
             let mut frame = json!(item);
             frame["run_id"] = json!(turn.run_id);
             Outcome { result: json!({"child_id": d.child_id, "dispatch_id": d.id, "title": item.title, "domain": item.domain, "state": d.state}), frame: Some(frame) }
@@ -81,17 +73,8 @@ fn accept(root: &Path, turn: &TurnBinding, item: &Value) -> Outcome {
     }
 }
 
-fn refusal_text(root: &Path, why: Refused) -> String {
-    match why {
-        Refused::AlreadyWaiting => validate::text(root, "already_waiting", &[]),
-        Refused::NotRetryable => i18n::t(root, "err.dispatch_not_retryable", &[]),
-        Refused::AlreadyRetried => i18n::t(root, "err.dispatch_retried", &[]),
-        Refused::Failed(e) => e,
-    }
-}
-
 /// Stores a waiting record, unless its target already has one waiting; `retry_of`: the record it repeats.
-fn insert(root: &Path, target: &store::Target, title: &str, d: Dispatch, retry_of: Option<&str>) -> std::result::Result<Dispatch, Refused> {
+fn insert(root: &Path, target: &Target, title: &str, d: Dispatch, retry_of: Option<&str>) -> std::result::Result<Dispatch, Refused> {
     let (_, d) = store::insert(root, target, title, d, Checks { one_waiting: true, retry_of })?;
     crate::events::log(root, &format!("Dispatched (dispatch_id={}, child_id={}, session={}, run={})", d.id, d.child_id, d.chat_session, d.run_id));
     Ok(d)
@@ -110,7 +93,7 @@ pub struct HandOff<'a> {
 /// Why a hand-off could not run now; checked before the reply is stopped.
 pub fn hand_off_refusal(root: &Path, turn: &TurnBinding) -> Option<String> {
     if queue::settings(root).paused { return Some(validate::text(root, "paused", &[])); }
-    validate::target_refusal(root, hand_off_scope(root, turn).as_ref())
+    target_refusal(root, hand_off_scope(root, turn).as_ref())
 }
 
 /// The turn's to-do while it is open.
@@ -124,16 +107,16 @@ fn hand_off_scope(root: &Path, turn: &TurnBinding) -> Option<Scope> {
 /// Dispatches the hand-off to the turn's to-do, else to a new child topic. The owner's click is the authorisation, so
 /// there is no checklist to ask for.
 pub fn hand_off(root: &Path, h: HandOff) -> Result<Dispatch> {
-    let request = crate::brain::providers::redact_secrets(h.message.trim());
+    let request = crate::util::redact_secrets(h.message.trim());
     let scope = hand_off_scope(root, h.turn);
     let (target, title) = match &scope {
-        Some(sc) => (store::Target::of(sc), String::new()),
+        Some(sc) => (Target::of(sc), String::new()),
         None => {
             let domain = match h.turn.domain.as_str() {
                 "all" | "" => crate::domain_pick::infer(root, None, "", &[&[request.as_str()]])?.domain,
                 d => d.to_string(),
             };
-            (store::Target { domain, ..Default::default() }, clip(&crate::util::clean(&request), validate::TITLE_MAX_CHARS - 1))
+            (Target { domain, ..Default::default() }, clip(&crate::util::clean(&request), validate::TITLE_MAX_CHARS - 1))
         }
     };
     let context: Vec<String> = h.context.into_iter().filter(|c| !c.trim().is_empty()).collect();
@@ -161,7 +144,7 @@ pub fn adopt(root: &Path, p: &ActionProposal) -> Option<Dispatch> {
         ..Default::default()
     };
     let title = clip(&crate::util::clean(&p.payload.title), validate::TITLE_MAX_CHARS);
-    store::insert(root, &store::Target::of(&Scope::of(p)), &title, record, Checks::default()).ok().map(|(_, d)| d)
+    store::insert(root, &Target::of(&Scope::of(p)), &title, record, Checks::default()).ok().map(|(_, d)| d)
 }
 
 /// `(chat session, run)` an older card still owes its result to; `None` when it never started, was reported or already
@@ -169,7 +152,7 @@ pub fn adopt(root: &Path, p: &ActionProposal) -> Option<Dispatch> {
 pub(crate) fn unreported(root: &Path, p: &ActionProposal) -> Option<(String, String)> {
     let (chat_session, run_id, done) = match (&p.spawn, &p.chat_followup) {
         (Some(sp), _) if !sp.run_id.is_empty() => (sp.chat_session.clone(), sp.run_id.clone(), sp.followup_at.is_some()),
-        (_, Some(cf)) if p.group_id.is_none() => (cf.chat_session.clone(), format!("{}{}", crate::chat_followup::CARD_RUN_PREFIX, p.id), cf.followup_at.is_some()),
+        (_, Some(cf)) if p.group_id.is_none() => (cf.chat_session.clone(), format!("{}{}", crate::records::chat::CARD_RUN_PREFIX, p.id), cf.followup_at.is_some()),
         _ => return None,
     };
     let started = p.status == "executed" && p.receipt.as_ref().is_some_and(|r| !r.session_id.is_empty());
@@ -177,7 +160,7 @@ pub(crate) fn unreported(root: &Path, p: &ActionProposal) -> Option<(String, Str
 }
 
 /// A chat topic was deleted: its children move to the main session, which also hears about what is still running.
-pub fn on_topic_deleted(root: &Path, session: &str) { store::reparent(root, session, chat::MAIN_SESSION_ID); }
+pub fn on_topic_deleted(root: &Path, session: &str) { store::reparent(root, session, MAIN_SESSION_ID); }
 
 #[cfg(test)]
 mod tests;

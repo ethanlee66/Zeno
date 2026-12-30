@@ -1,11 +1,11 @@
 use crate::dispatch::tools as dispatch_tools;
 use crate::{
-    actions, api::{Api, choice}, chat_rows, domain_map,
+    actions, api_context::Api, chat_rows, domain_map,
     events::{array, date, message_domain, object},
     external_refs::ExternalTracker,
-    overview, rules, sources,
+    inbox_rows, overview, rules, sources,
     todos::{normalize_external_ref, parse_tags, valid_tag},
-    util::{self, Result, s},
+    util::{self, Result, choice, s},
     wechat_policy::Policy,
 };
 use chrono::{Duration, Local};
@@ -269,7 +269,7 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
             // MCP server inherits); the session's recent user turns are attached as evidence by code, never by the model.
             let session = api.mcp_actor.session.trim().to_string();
             let workbench = is_workbench_run(api);
-            let by = if workbench { crate::proposals::CREATED_BY_TODO_ADE } else if api.mcp_actor.is_chat() || !session.is_empty() { "chat" } else { actor };
+            let by = if workbench { crate::records::card::CREATED_BY_TODO_ADE } else if api.mcp_actor.is_chat() || !session.is_empty() { "chat" } else { actor };
             Ok(propose_reply(crate::evolution::propose_memory(&api.root, crate::evolution::ProposeMemoryInput {
                 scope: s(&args["scope"]), target: s_or(args, "target", "memory"), section: s(&args["section"]), title: s(&args["title"]),
                 content: s(&args["content"]), reason: s(&args["reason"]), created_by: by.into(),
@@ -372,14 +372,14 @@ fn save_todo_draft(api: &Api, args: &Value) -> Result<Value> {
 
 /// Ask Zeno topic a `zeno_prepare_worktree` call belongs to: its chat session id plus the topic's current focus (the
 /// stored session's domain, else the in-flight turn's; `all` for the overview).
-fn chat_topic(api: &Api, session_id: &str) -> Option<(String, Option<crate::chat::ChatSession>, String)> {
+fn chat_topic(api: &Api, session_id: &str) -> Option<(String, Option<crate::records::chat::ChatSession>, String)> {
     let sid = if api.mcp_actor.is_chat() && !api.mcp_actor.session.trim().is_empty() {
         api.mcp_actor.session.trim().to_string()
     } else {
         session_id.strip_prefix("chat-").map(str::trim).filter(|s| !s.is_empty())?.to_string()
     };
     // Unreadable: `chat_session_meta` then gives the in-flight turn's workspace, or `?`, which allows none.
-    let stored = crate::chat::read_session(&api.root, &sid).ok().flatten();
+    let stored = crate::session_store::chat::load(&api.root, &sid).ok().flatten();
     let focus = stored.as_ref().map(|s| s.domain.trim().to_string()).filter(|d| !d.is_empty() && d != "all")
         .or_else(|| crate::evidence::chat_session_meta(&api.root, &sid).map(|m| m.domain))
         .unwrap_or_else(|| "all".into());
@@ -398,7 +398,7 @@ fn prepare_worktree(api: &Api, args: &Value) -> Result<Value> {
     let Some(session_id) = api.mcp_binding.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(error("zeno_prepare_worktree 仅限已绑定会话（ZENO_BIND_SESSION_ID）的工作台或任务会话内调用。"));
     };
-    if !crate::runners::valid_session_id(session_id) {
+    if !crate::records::runner::valid_session_id(session_id) {
         return Ok(error("绑定的 session_id 格式无效。"));
     }
     let repo_hint = s(&args["repo"]);
@@ -749,7 +749,7 @@ fn audit_chat_write(api: &Api, name: &str, domain: &str, args: &Value, out: &Val
     let pick = |vs: &[&Value]| vs.iter().map(|v| s(v)).find(|v| !v.trim().is_empty()).unwrap_or_default();
     let tid = pick(&[&out["todo"]["id"], &out["id"], &out["path"], &args["id"], &args["todo_id"]]);
     let title = pick(&[&out["todo"]["text"], &out["title"], &args["title"], &args["match_text"]]);
-    crate::chat::record_chat_action(&api.root, &api.mcp_actor.session, domain, &tid, &title, action, "mcp");
+    crate::chat_log::record_chat_action(&api.root, &api.mcp_actor.session, domain, &tid, &title, action, "mcp");
 }
 
 fn select_recent_completed(list: &[crate::todos::Todo], summaries: &BTreeMap<String, Value>, recent_days: usize, compact: bool) -> Vec<Value> {
@@ -816,7 +816,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
         let base = api.root.join(col.out_rel());
         match col.kind.as_str() {
             "feishu" => {
-                let latest = overview::feishu(&api.root, &d.inbox, 2);
+                let latest = inbox_rows::feishu(&api.root, &d.inbox, 2);
                 let mut rows = array(&latest["window_messages"]).to_vec();
                 rows.reverse();
                 let (msgs, rem) = filter(rows, "feishu");
@@ -880,7 +880,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
             _ => {}
         }
     }
-    let wechat = overview::wechat_rows(&api.root, hours as i64, 1000).into_iter()
+    let wechat = inbox_rows::wechat_rows(&api.root, hours as i64, 1000).into_iter()
         .filter(|r| message_domain(&reg, &r["domain"]).is_some_and(|dom| dom == domain))
         .map(|mut r| { r.as_object_mut().map(|o| o.remove("attachment")); r }).collect();
     let (wechat_messages, wechat_remaining) = filter(wechat, "wechat");
@@ -889,7 +889,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
     let domain_cols: Vec<_> = cols.iter().filter(|c| c.domain == domain && c.enabled()).collect();
     if is_background_run(api) && !api.mcp_actor.is_chat() && !api.mcp_binding.is_todo_ade() {
         let history = domain_cols.iter().filter(|c| c.kind == "feishu")
-            .flat_map(|col| crate::sync::feishu::history::pending(&api.root, col, &all_todos))
+            .flat_map(|col| crate::proposals::feishu_replies::pending(&api.root, col, &all_todos))
             .filter(|c| !reviewed.contains(&c.key) && !converted.contains(&s(&c.row["id"])));
         for c in history.take(limit.min(20)) {
             let Some(todo) = open_todos.iter_mut().find(|t| t["id"] == c.todo_id) else { continue };

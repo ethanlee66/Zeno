@@ -1,5 +1,6 @@
 //! Feishu ids and names that collected data is read with, and the caches the collector keeps for them.
-use crate::util::{self, s};
+use crate::util::{self, s, trim_or};
+use serde_json::Value;
 use std::{collections::{HashMap, HashSet}, path::Path};
 
 pub(crate) const SELF_CACHE: &str = "state/feishu_self.json";
@@ -40,4 +41,12 @@ pub fn cached_p2p_peers(root: &Path) -> HashMap<String, String> {
             (!k.trim().is_empty() && is_human_peer_name(&name)).then(|| (k.trim().to_string(), name))
         })
         .collect()
+}
+
+/// Whether the `lark-cli` app of this profile is on Lark, the overseas edition of Feishu.
+pub(crate) fn is_lark(profile: &str) -> bool {
+    let doc = util::read_json(&util::home_dir().join(".lark-cli/config.json"));
+    let apps = doc["apps"].as_array().map_or(&[][..], Vec::as_slice);
+    let named = |app: &&Value| trim_or(&app["name"], "default") == if profile.trim().is_empty() { "default" } else { profile.trim() };
+    apps.iter().find(named).or_else(|| apps.first().filter(|_| apps.len() == 1)).is_some_and(|app| s(&app["brand"]).eq_ignore_ascii_case("lark"))
 }

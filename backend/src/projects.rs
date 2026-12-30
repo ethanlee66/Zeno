@@ -1,7 +1,7 @@
 //! Single-domain local repository registry (`config/repos.json` + `sources.json` git roots).
 //! `resolve_allowed_repo` enforces the per-domain whitelist (merge watch); task session cards use
 //! `resolve_any_repo` (any local directory, owner approval is the gate) or `scratch_workspace`.
-use crate::{config::Domains, sources, sync::git, todos::Todos, util::{self, Result, expand}};
+use crate::{config::Domains, sources, todos::Todos, util::{self, Result, expand}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, fs, path::{Path, PathBuf}};
@@ -248,7 +248,7 @@ fn list_in(entries: &[RepoEntry], cols: Option<&[sources::Collector]>, dom_id: &
         by_path.insert(repo.path.clone(), repos.len());
         repos.push(repo);
     }
-    let roots: Vec<_> = cols.into_iter().flatten().filter(|c| c.domain == dom_id && c.enabled()).flat_map(|c| git::roots(&c.config)).collect();
+    let roots: Vec<_> = cols.into_iter().flatten().filter(|c| c.domain == dom_id && c.enabled()).flat_map(|c| sources::roots(&c.config)).collect();
     for dir in scan_git_roots(&roots) {
         let repo = build_repo_entry(String::new(), &dir.to_string_lossy(), vec![], None, "sources_scan");
         if let Some(&idx) = by_path.get(&repo.path) {
@@ -325,7 +325,7 @@ fn workspace_dir(root: &Path, dom_id: &str) -> PathBuf { workspace_root(root).jo
 
 /// `<Zeno state dir>/session-workspaces` (under `root` in tests): parent of every domain's session directories.
 pub fn workspace_root(root: &Path) -> PathBuf {
-    if cfg!(test) { root.join("session-workspaces") } else { crate::mcp::binding::state_dir().join("session-workspaces") }
+    if cfg!(test) { root.join("session-workspaces") } else { crate::mcp_binding::state_dir().join("session-workspaces") }
 }
 
 /// Legacy non-git shared scratch directory (`<Zeno state dir>/session-workspaces/<domain>/`): only cards drafted before
@@ -439,7 +439,7 @@ pub fn owned_paths(root: &Path, reg: &Domains) -> Result<Vec<(String, Vec<PathBu
     let (_, cols) = sources::load(root, reg)?;
     Ok(reg.domains.iter().map(|d| {
         let mut paths: Vec<PathBuf> = entries.iter().filter(|e| e.workspace == d.id).map(|e| expand(&e.path)).collect();
-        let roots: Vec<String> = cols.iter().filter(|c| c.domain == d.id).flat_map(|c| git::roots(&c.config)).collect();
+        let roots: Vec<String> = cols.iter().filter(|c| c.domain == d.id).flat_map(|c| sources::roots(&c.config)).collect();
         paths.extend(roots.iter().map(|r| expand(r)));
         paths.extend(scan_git_roots(&roots));
         paths.retain(|p| !p.as_os_str().is_empty());

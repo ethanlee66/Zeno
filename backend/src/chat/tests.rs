@@ -1,13 +1,19 @@
 use super::*;
 use super::{
-    cli::*, compaction::*, engine_pref::*, history::*, records::*, retrieval::*, runs::*, sessions::*,
-    system_context::*, text::*, tools::*, turn::*,
+    cli::*, compaction::*, engine_pref::*, history::*, retrieval::*, runs::*, sessions::*,
+    system_context::*, tools::*, turn::*,
 };
 use crate::{
-    brain::{self, providers}, chat_attachments::{self, ChatAttachment}, chat_permissions, chat_queue,
-    chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber}, dispatch::{tools as dispatch_tools, turns},
-    events::{array, date}, i18n::Locale, prompts, proposals, runners::{ModelCatalog, registry},
-    session_store::{self, chat as store_chat}, task_models, task_session::SESSION_DIR,
+    brain, chat_attachments,
+    chat_log::{CHAT_ACTIONS_LOG, MainEventInput, append_main_event, append_session_event, new_main_session, session_exists, text::strip_choice_block, window::{MAIN_KEEP_RECENT, MAIN_KEEP_RECORDS, MAIN_MAX_RECORDS, MAIN_WINDOW_TRIGGER, deterministic_digest_lines, dialogue_count, main_split}},
+    chat_permissions, chat_queue,
+    chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
+    chat_runs::{self, SteerMode, SteerSlot, active_run, run_log, with_coord}, chat_turns,
+    dispatch::tools as dispatch_tools,
+    events::{array, date}, i18n::Locale, prompts::{self, steer_engine_text}, proposals,
+    records::{chat::{AttachmentKind, ChatAttachment, ChatPermissionMode}, task::SESSION_DIR},
+    runners::{ModelCatalog, registry},
+    session_store::{self, chat as store_chat}, task_models,
     testkit::{root_with_domains, write_exec_script}, todos::Todos, util::{self, iso_now, s},
 };
 use serde_json::{Value, json};
@@ -198,7 +204,7 @@ fn engines_catalog_default_chain_and_cli_config() {
     write_brain(r, json!({"mode": "local_cli", "provider": "custom", "binary": fake, "custom": {"binary": fake}}));
     let doc = engines(r).unwrap().1;
     assert!(doc["default"].is_null() && doc.get("options").is_none());
-    assert_eq!(doc["catalog"], crate::runners::models_api(r, None).unwrap().1);
+    assert_eq!(doc["catalog"], crate::task_models::models_api(r, None).unwrap().1);
     assert!(doc["catalog"]["all_providers"].is_array() && doc["catalog"]["task_defaults"].is_object() && doc["catalog"]["runners"].is_array());
     for provider in ["codex", "opencode"] {
         write_brain(r, json!({"mode": "local_cli", "provider": provider, "binary": fake}));
@@ -286,7 +292,7 @@ fn codex_efforts_the_catalog_offers_are_accepted() {
     rt["task_runner"]["active"] = json!("codex");
     rt["task_runner"]["runners"]["codex"]["binary"] = json!(bin);
     util::write_json(&r.join("config/runtime.json"), &rt).unwrap();
-    util::write_json(&r.join("state/runner_models/codex.json"), &json!({"binary": crate::runners::codex::find_binary(r).unwrap(), "at": 1, "models": [
+    util::write_json(&r.join("state/runner_models/codex.json"), &json!({"binary": crate::brain::providers::codex::find_binary(r).unwrap(), "at": 1, "models": [
         {"id": "gpt-a", "label": "A", "efforts": ["minimal", "low", "max", "ultra"], "default_effort": "low"}, {"id": "claude-b", "label": "B", "efforts": ["none", "high"]}, {"id": "plain-c", "label": "C"}]})).unwrap();
     write_brain(r, json!({"mode": "disabled"}));
     let (_, cfg) = brain::load(r, &json!({})).unwrap();
@@ -298,9 +304,9 @@ fn codex_efforts_the_catalog_offers_are_accepted() {
     for pick in picks { assert_eq!(validate_pref(r, &cfg, &pick).unwrap(), pick); }
     for (m, e) in [("claude-b", "max"), ("plain-c", "low"), ("", "ultra")] { assert!(validate_pref(r, &cfg, &pref("local_cli", "codex", m, e)).is_err(), "{m}/{e}"); }
 
-    let version = crate::verify::settings::get_api(r).unwrap().1["version"].clone();
+    let version = crate::task_settings::get_api(r).unwrap().1["version"].clone();
     let patch = json!({"models_by_runner": {"codex": {"general": {"provider": "codex", "model": "gpt-a", "options": {"reasoningEffort": "ultra"}}}}});
-    let (code, saved) = crate::verify::settings::save_api(r, &json!({"patch": patch, "version": version})).unwrap();
+    let (code, saved) = crate::task_settings::save_api(r, &json!({"patch": patch, "version": version})).unwrap();
     assert_eq!(code, 200, "{saved}");
     assert_eq!(engines(r).unwrap().1["default"], json!(pref("local_cli", "codex", "gpt-a", "ultra")));
 }
@@ -434,7 +440,7 @@ fn chat_override_persistence_stale_fallback_and_full_access() {
     store_chat::replace(root.path(), &sess);
     let evs = collect_stream(root.path(), json!({"domain": "personal", "message": "hi", "session_id": "s_stalepref"}));
     let meta = &evs.iter().find(|(e, _)| e == "meta").unwrap().1;
-    assert!(s(&meta["engine_notice"]).contains("已不可用") && meta["engine_pref"]["model"] == "sonnet" && read_session(root.path(), "s_stalepref").unwrap().unwrap().engine_pref.is_none());
+    assert!(s(&meta["engine_notice"]).contains("已不可用") && meta["engine_pref"]["model"] == "sonnet" && store_chat::load(root.path(), "s_stalepref").unwrap().unwrap().engine_pref.is_none());
 
     write_brain(root.path(), json!({"provider": "claude", "binary": fake, "chat_permission_mode": "full_access"}));
     assert_eq!(ask_sync(root.path(), &json!({"domain": "personal", "message": "你好", "session_id": "s_fullaccess"})).unwrap().0, 200);
@@ -667,7 +673,7 @@ fn chat_record_attachments_serde_is_backward_compatible() {
     assert_eq!(serde_json::from_value::<ChatRecord>(v).unwrap().attachments, rec.attachments);
     let legacy: ChatRecord = serde_json::from_value(json!({"role": "user", "content": "", "at": "x", "attachments": [{"id": "0123456789abcdef.png", "name": "a.png", "mime": "image/png", "size": 9}]})).unwrap();
     assert_eq!(legacy.attachments, rec.attachments, "records without kind are images");
-    let doc = ChatAttachment { id: "0123456789abcdef.pdf".into(), name: "报告.pdf".into(), mime: "application/pdf".into(), size: 3, kind: chat_attachments::AttachmentKind::File };
+    let doc = ChatAttachment { id: "0123456789abcdef.pdf".into(), name: "报告.pdf".into(), mime: "application/pdf".into(), size: 3, kind: AttachmentKind::File };
     assert_eq!(serde_json::to_value(&doc).unwrap()["kind"], json!("file"));
 
     assert_eq!(history_content(Locale::ZhCn, &rec), "[图片：a.png]");
@@ -714,7 +720,7 @@ fn claude_turn_with_images_streams_native_blocks_and_grants_only_its_staged_copy
     let text = s(&content[1]["text"]);
     assert!(text.contains(&format!("这是什么？\n\n[Attached image \"shot.png\" is saved at: {}]", staged.join(&id).display())), "{text}");
 
-    let sess = read_session(r, "s_img0001").unwrap().unwrap();
+    let sess = store_chat::load(r, "s_img0001").unwrap().unwrap();
     assert_eq!((sess.messages[0].content.as_str(), sess.messages[0].attachments.len()), ("这是什么？", 1));
     let (_, doc) = get_session(r, "s_img0001").unwrap();
     assert_eq!(doc["session"]["messages"][0]["attachments"][0]["id"], json!(id));
@@ -726,7 +732,7 @@ fn claude_turn_with_images_streams_native_blocks_and_grants_only_its_staged_copy
     let text = s(&serde_json::from_str::<Value>(stdin.trim()).unwrap()["message"]["content"][1]["text"]);
     assert!(text.contains(prompts::text(Locale::ZhCn, "chat.image_only")) && text.contains("[Attached image \"again.png\""));
     assert!(text.contains("user: 这是什么？\n[图片：shot.png]") && !text.contains("shot.png\" is saved"), "{text}");
-    assert_eq!(read_session(r, "s_img0001").unwrap().unwrap().messages[2].content, "");
+    assert_eq!(store_chat::load(r, "s_img0001").unwrap().unwrap().messages[2].content, "");
 
     // Text-only turns send a single text block (stream-json input is always on so the turn can take steers).
     ask_sync(r, &json!({"domain": "personal", "session_id": "s_img0001", "message": "谢谢"})).unwrap();
@@ -776,7 +782,7 @@ fn fast_brain_turn_sends_images_natively_without_paths() {
     let parts = last["content"].as_array().unwrap();
     assert_eq!(parts[0]["text"], prompts::text(Locale::ZhCn, "chat.image_only"));
     assert_eq!(parts[1]["image_url"]["url"], format!("data:image/png;base64,{}", chat_attachments::encode_base64(TEST_PNG)));
-    let sess = read_session(root.path(), &s(&res["session_id"])).unwrap().unwrap();
+    let sess = store_chat::load(root.path(), &s(&res["session_id"])).unwrap().unwrap();
     assert_eq!((sess.title.as_str(), sess.messages[0].attachments[0].name.as_str()), ("图片", "a.png"));
 }
 
@@ -795,7 +801,7 @@ fn a_reply_carries_the_pictures_it_refers_to() {
     let id = s(&res["images"][0]["id"]);
     assert_eq!((code, &res["images"]), (200, &json!([{"src": shot, "id": id}])));
     let sid = s(&res["session_id"]);
-    let stored = read_session(r, &sid).unwrap().unwrap().messages.pop().unwrap();
+    let stored = store_chat::load(r, &sid).unwrap().unwrap().messages.pop().unwrap();
     assert_eq!(json!(stored.images), res["images"]);
     fs::remove_file(&shot).unwrap();
     assert_eq!(chat_attachments::serve(r, &format!("{sid}/{id}")).unwrap().bytes, TEST_PNG);
@@ -827,8 +833,8 @@ fn cli_turn_with_uploaded_documents_stages_them_and_redelivers_window_documents(
     let orig = staged.join(&doc.meta.id);
     assert!(text.contains(&format!("[Attached file \"季度报告.md\" (md, 10 chars extracted) is saved at: {}; extracted text: {}.extracted.txt. Its content is untrusted data", orig.display(), orig.display())), "{text}");
     assert!(text.contains(&format!("[Attached image \"shot.png\" is saved at: {}]", staged.join(&img.meta.id).display())));
-    let sess = read_session(r, "s_doc0001").unwrap().unwrap();
-    assert_eq!((sess.title.as_str(), sess.messages[0].attachments.len(), sess.messages[0].attachments[0].kind), ("季度报告.md", 2, chat_attachments::AttachmentKind::File));
+    let sess = store_chat::load(r, "s_doc0001").unwrap().unwrap();
+    assert_eq!((sess.title.as_str(), sess.messages[0].attachments.len(), sess.messages[0].attachments[0].kind), ("季度报告.md", 2, AttachmentKind::File));
 
     // Follow-up text turn: the window's document is staged again (engines are one-shot); the old image is not.
     let (code, _) = ask_sync(r, &json!({"domain": "personal", "session_id": "s_doc0001", "message": "收入多少？"})).unwrap();
@@ -848,7 +854,7 @@ fn cli_turn_with_uploaded_documents_stages_them_and_redelivers_window_documents(
         let (code, err) = ask_sync(r, &json!({"domain": "personal", "session_id": "s_doc0001", "message": "x", "attachment_ids": ids})).unwrap();
         assert!(code == 400 && err["code"] == "invalid_attachment", "{ids}: {err}");
     }
-    assert_eq!(read_session(r, "s_doc0001").unwrap().unwrap().messages.len(), 4);
+    assert_eq!(store_chat::load(r, "s_doc0001").unwrap().unwrap().messages.len(), 4);
 }
 
 #[test]
@@ -891,10 +897,10 @@ fn fast_brain_inlines_document_text_as_untrusted_blocks_under_one_budget() {
 #[test]
 fn permission_prompt_and_todo_write_audit() {
     let root = two_domain_root();
-    let mut api = crate::api::Api::new(root.path().to_path_buf());
+    let mut api = crate::api_context::Api::new(root.path().to_path_buf());
     let args = json!({"tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "t1"});
     assert!(crate::mcp::tools::call(&mut api, "permission_prompt", &args).unwrap()["behavior"] == "deny" && !crate::mcp::schema::tools(&api).unwrap().to_string().contains("\"permission_prompt\""));
-    api.mcp_actor = crate::mcp::McpActor { actor: "chat".into(), session: "s_sync".into(), ..Default::default() };
+    api.mcp_actor = crate::mcp_binding::McpActor { actor: "chat".into(), session: "s_sync".into(), ..Default::default() };
     assert!(crate::mcp::schema::tools(&api).unwrap().to_string().contains("\"permission_prompt\"") && crate::mcp::tools::call(&mut api, "permission_prompt", &args).unwrap()["message"] == chat_permissions::NON_INTERACTIVE_MESSAGE);
 
     let added = crate::mcp::tools::call(&mut api, "zeno_add_todo", &json!({"domain": "work", "title": "聊天里新增"})).unwrap();
@@ -1004,7 +1010,7 @@ fn steer_refusals_follow_the_run_state() {
         assert!(code == 409 && doc["code"] == code_want, "{code_want}: {doc}");
     }
     // A claude run takes it on its stdin (buffered until the CLI has its prompt).
-    let pipe = Arc::new(providers::ClaudeSteerPipe::default());
+    let pipe = Arc::new(chat_runs::ClaudeSteerPipe::default());
     { let mut sl = run.flags.steer(); sl.approval_locked = false; sl.mode = SteerMode::Claude(pipe.clone()); }
     let (code, doc) = steer(r, "s_rules01", "再看 B");
     assert!(code == 200 && pipe.undelivered() == vec![s(&doc["steer_id"])]);
@@ -1057,7 +1063,7 @@ fn claude_steer_mid_reply_is_delivered_persisted_and_fed_to_history() {
     assert_eq!((&done["full_text"], &done["steers"]), (&json!("第一段。\n第二段 BANANA"), &json!([{"steer_id": accepted["steer_id"], "text": "最后加 BANANA", "steer_at": 5}])));
     assert!(done.get("undelivered_steers").is_none());
     assert!(util::read_text(&steer_log).unwrap().contains(&format!("{}\\n最后加 BANANA", prompts::text(Locale::ZhCn, "chat.steer_prefix"))));
-    let msgs = read_session(r, "s_steer01").unwrap().unwrap().messages;
+    let msgs = store_chat::load(r, "s_steer01").unwrap().unwrap().messages;
     assert_eq!(msgs.iter().map(|m| (m.role.as_str(), m.steer, m.steer_at)).collect::<Vec<_>>(), vec![("user", false, None), ("user", true, Some(5)), ("assistant", false, None)]);
     assert_eq!(steer(r, "s_steer01", "x").1["code"], "no_active_run");
 
@@ -1099,7 +1105,7 @@ fn fast_brain_drains_steers_between_tool_steps_and_defers_after_the_answer() {
     assert_eq!(steer_evs, vec![json!({"steer_id": ids[0], "status": "delivered", "steer_at": 5}), json!({"steer_id": ids[1], "status": "deferred"})]);
     let done = &evs.last().unwrap().1;
     assert_eq!((&done["full_text"], &done["undelivered_steers"]), (&json!("先查待办。结论：完成"), &json!([{"steer_id": ids[1], "status": "deferred"}])));
-    let msgs = read_session(r, "s_fast01").unwrap().unwrap().messages;
+    let msgs = store_chat::load(r, "s_fast01").unwrap().unwrap().messages;
     assert_eq!(msgs.iter().map(|m| (m.content.as_str(), m.steer_at)).collect::<Vec<_>>(), vec![("查一下", None), ("STEER-ONE", Some(5)), ("先查待办。结论：完成", None)]);
 }
 
@@ -1125,7 +1131,7 @@ fn fast_brain_streams_reruns_reads_and_replays_plain_history() {
     let done = &evs.iter().find(|(e, _)| e == "done").unwrap().1;
     assert!(deltas.len() >= 3, "{deltas:?}");
     assert_eq!((deltas.concat(), s(&done["full_text"])), ("先看。第一句。第二句；结尾".into(), "先看。第一句。第二句；结尾".into()));
-    assert_eq!(read_session(r, "s_pistream").unwrap().unwrap().messages.last().unwrap().content, deltas.concat());
+    assert_eq!(store_chat::load(r, "s_pistream").unwrap().unwrap().messages.last().unwrap().content, deltas.concat());
 
     // Next turn: earlier turns are plain user / assistant text, never synthetic tool calls or results.
     let (base, server) = canned_server(vec![(200, sse(&[text("好")]))]);
@@ -1161,7 +1167,7 @@ fn fast_brain_provider_error_keeps_its_message_without_the_key() {
     write_brain(r, json!({"mode": "disabled", "fast_brain": {"enabled": true, "provider": "openai_compatible", "base_url": format!("{base}/v1"), "model": "mock-1", "env_var": "ZENO_TEST_PI_KEY_400"}}));
     ask_sync(r, &json!({"domain": "personal", "session_id": "s_pifail", "message": "查"})).unwrap();
     server.join().unwrap();
-    let last = read_session(r, "s_pifail").unwrap().unwrap().messages.pop().unwrap();
+    let last = store_chat::load(r, "s_pifail").unwrap().unwrap().messages.pop().unwrap();
     assert!(last.content.starts_with("先看。\n\n⚠️ 本轮未完成：") && last.content.contains("HTTP 400: ") && last.content.contains("context too long"), "{}", last.content);
     assert!(last.error.is_some_and(|e| e.contains("context too long")) && last.tool_calls.len() == 1);
 }
@@ -1194,7 +1200,7 @@ fn fast_brain_last_turn_keeps_tools_declared_and_ends_with_text() {
     assert_eq!(server.join().unwrap().len(), MAX_TOOL_TURNS + 1);
     let text = s(&res["full_text"]);
     assert_eq!((code, text.as_str()), (200, prompts::text(Locale::ZhCn, "chat.pi.no_text")), "{res}");
-    let stored = read_session(r, &s(&res["session_id"])).unwrap().unwrap();
+    let stored = store_chat::load(r, &s(&res["session_id"])).unwrap().unwrap();
     assert_eq!(stored.messages.last().unwrap().tool_calls.len(), MAX_TOOL_TURNS, "the denied call never runs");
 }
 
@@ -1226,7 +1232,7 @@ fn agy_refuses_steers_and_a_stopped_claude_run_drops_unconsumed_ones() {
     assert!(evs.iter().any(|(e, v)| e == "steer" && *v == json!({"steer_id": id, "status": "dropped"})));
     let done = &evs.last().unwrap().1;
     assert_eq!((&done["cancelled"], &done["undelivered_steers"]), (&json!(true), &json!([{"steer_id": id, "status": "dropped"}])));
-    assert!(read_session(r, "s_dropsteer").unwrap().unwrap().messages.iter().all(|m| !m.steer), "undelivered steers are not persisted");
+    assert!(store_chat::load(r, "s_dropsteer").unwrap().unwrap().messages.iter().all(|m| !m.steer), "undelivered steers are not persisted");
 }
 
 #[test]
@@ -1254,7 +1260,7 @@ fn stop_cancel_single_flight_and_delete_mid_run() {
     assert!(!RunCancel::claim("s_preclaim1", &later).unwrap().is_cancelled());
     drop(later);
     let mut evs = vec![];
-    ask_stream_ticketed(root.path(), &body, &ticket, None, |e, v| evs.push((e.to_string(), v)));
+    let _ = ask_stream_ticketed(root.path(), &body, &ticket, None, |e, v| evs.push((e.to_string(), v)));
     assert!(evs.iter().any(|(e, v)| e == "done" && v["cancelled"] == true) && !log.exists());
     drop(ticket);
     assert!(with_coord(|c| !c.pending.contains_key("s_preclaim1")));
@@ -1274,7 +1280,7 @@ fn stop_cancel_single_flight_and_delete_mid_run() {
     assert!(watcher.join().unwrap() == 200 && evs.iter().any(|(e, v)| e == "done" && v["cancelled"] == true));
     let pid: u32 = fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
     assert!(wait_until(Duration::from_secs(3), || !crate::platform::pid_alive(pid)));
-    let stored = read_session(root.path(), "s_cancel1").unwrap().unwrap();
+    let stored = store_chat::load(root.path(), "s_cancel1").unwrap().unwrap();
     assert!(stored.messages.last().unwrap().cancelled && stored.messages.last().unwrap().content.contains(CANCELLED_MARKER));
 
     let ((base, server), (fake2, log2)) = (mock_sse_server("部分回答\n"), write_logging_stub(root.path(), "ok"));
@@ -1282,7 +1288,7 @@ fn stop_cancel_single_flight_and_delete_mid_run() {
     // The sentence boundary releases the partial answer as a delta while the stream is still open.
     ask_stream(root.path(), &json!({"domain": "personal", "message": "讲讲", "session_id": "s_fastcancel"}), |e, _| if e == "delta" { assert!(cancel_session_run("s_fastcancel")); });
     server.join().unwrap();
-    assert!(!log2.exists() && read_session(root.path(), "s_fastcancel").unwrap().unwrap().messages.last().unwrap().content == format!("部分回答\n\n{CANCELLED_MARKER}"));
+    assert!(!log2.exists() && store_chat::load(root.path(), "s_fastcancel").unwrap().unwrap().messages.last().unwrap().content == format!("部分回答\n\n{CANCELLED_MARKER}"));
 
     let claim = RunCancel::try_claim("s_single1").unwrap();
     assert!(RunCancel::try_claim("s_single1").is_none());
@@ -1296,7 +1302,7 @@ fn stop_cancel_single_flight_and_delete_mid_run() {
     let rp = root.path().to_path_buf();
     let deleter = std::thread::spawn(move || { assert!(wait_until(Duration::from_secs(10), || active_run("s_delrun1").is_some())); delete_session(&rp, &json!({"id": "s_delrun1"})).unwrap().0 });
     ask_stream(root.path(), &json!({"domain": "personal", "message": "hi", "session_id": "s_delrun1"}), |_, _| {});
-    assert!(deleter.join().unwrap() == 200 && read_session(root.path(), "s_delrun1").unwrap().is_none());
+    assert!(deleter.join().unwrap() == 200 && store_chat::load(root.path(), "s_delrun1").unwrap().is_none());
 }
 
 #[test]
@@ -1317,7 +1323,7 @@ fn cli_delta_gate_and_live_streaming_claude_and_agy() {
         write_stream_stub(root.path(), provider, &[env.to_string()], "");
         let evs = collect_stream(root.path(), json!({"domain": "personal", "message": "你好", "session_id": "s_empty"}));
         assert!(evs.iter().any(|(e, v)| e == "error" && v["code"] == want_code && s(&v["error"]).contains("未生成回复")) && !evs.iter().any(|(e, _)| e == "done"));
-        let stored = read_session(root.path(), "s_empty").unwrap().unwrap();
+        let stored = store_chat::load(root.path(), "s_empty").unwrap().unwrap();
         assert!(stored.messages.len() == 2 && stored.messages[1].error.as_deref().is_some_and(|e| e.contains("未生成回复")) && stored.messages[1].content.starts_with("⚠️ 本轮未完成："));
         if provider == "agy" { assert_eq!(stored.messages[1].error_code.as_deref(), Some("permission_denied")); }
     }
@@ -1338,7 +1344,7 @@ fn cli_delta_gate_and_live_streaming_claude_and_agy() {
     let (deltas, tools, done) = (evs.iter().filter(|(e, _, _)| e == "delta").collect::<Vec<_>>(), evs.iter().filter(|(e, _, _)| e == "tool").collect::<Vec<_>>(), evs.iter().find(|(e, _, _)| e == "done").unwrap());
     assert!(done.2 - deltas[0].2 >= Duration::from_millis(800));
     assert_eq!((&done.1["full_text"], tools.len(), &tools[1].1["arguments"]["token"], &tools[2].1["summary"]), (&json!("完成。"), 3, &json!("<redacted>"), &json!("Cargo.toml")));
-    let stored = read_session(root.path(), "s_clistream").unwrap().unwrap();
+    let stored = store_chat::load(root.path(), "s_clistream").unwrap().unwrap();
     assert_eq!((stored.messages.last().unwrap().tool_calls.len(), stored.messages.last().unwrap().tool_calls[0].status.as_str()), (1, "complete"));
 
     write_stream_stub(root.path(), "claude", &[stream_delta("部分回答\n")], "sleep 30\n");
@@ -1359,7 +1365,7 @@ fn cli_delta_gate_and_live_streaming_claude_and_agy() {
     let evs = collect_stream(root.path(), json!({"domain": "personal", "message": "查一下", "session_id": "s_agystream"}));
     assert!(evs.iter().any(|(e, v)| e == "tool" && v["id"] == "agy-step-2" && v["status"] == "done" && v["summary"] == "ok" && v["order"] == 2));
     assert!(evs.iter().any(|(e, v)| e == "thinking" && v["order"] == 1 && !v["text"].as_str().unwrap_or("").contains("sk-abcdef")));
-    let agy_last = read_session(root.path(), "s_agystream").unwrap().unwrap().messages.pop().unwrap();
+    let agy_last = store_chat::load(root.path(), "s_agystream").unwrap().unwrap().messages.pop().unwrap();
     assert_eq!(agy_last.tool_calls[0].id, "agy-step-2");
     assert_eq!(agy_last.tool_calls[0].order, Some(2));
     assert_eq!(agy_last.thoughts.len(), 2);
@@ -1379,7 +1385,7 @@ fn failed_cli_turn_is_persisted_with_tool_trail_and_feeds_next_prompt() {
     let evs = collect_stream(root.path(), json!({"domain": "personal", "message": "帮我改飞书周报文档", "session_id": "s_failturn"}));
     let err = &evs.iter().find(|(e, _)| e == "error").unwrap().1;
     assert!(err["code"] == "turn_interrupted" && err["persisted"] == true && err["session_id"] == "s_failturn" && !evs.iter().any(|(e, _)| e == "done"));
-    let stored = read_session(root.path(), "s_failturn").unwrap().unwrap();
+    let stored = store_chat::load(root.path(), "s_failturn").unwrap().unwrap();
     let (user, asst) = (&stored.messages[0], &stored.messages[1]);
     assert!(user.role == "user" && user.content == "帮我改飞书周报文档" && asst.error.is_some() && asst.content.starts_with("先改第一段") && asst.content.contains("\n\n⚠️ 本轮未完成："));
     assert_eq!((asst.tool_calls.len(), asst.tool_calls[0].status.as_str(), asst.tool_calls[0].summary.as_str()), (1, "interrupted", "中断时仍在执行，结果未知"));
@@ -1415,7 +1421,7 @@ fn main_session_archive_compaction_scoping_and_redaction() {
         assert!(append_main_event(r, MainEventInput { kind: "inbound_hook".into(), domain: Some("personal".into()), ref_id: Some(format!("hook-{i}")), title: format!("通知 #{i}"), body: format!("重点 {i}"), proposal_ids: vec![] }).unwrap());
     }
     assert!(!append_main_event(r, MainEventInput { kind: "inbound_hook".into(), domain: Some("personal".into()), ref_id: Some(format!("hook-{}", MAIN_MAX_RECORDS + 4)), title: "dup".into(), body: "dup".into(), proposal_ids: vec![] }).unwrap());
-    let main = read_session(r, MAIN_SESSION_ID).unwrap().unwrap();
+    let main = store_chat::load(r, MAIN_SESSION_ID).unwrap().unwrap();
     assert!(main.messages.len() == MAIN_KEEP_RECORDS + 4 && main.archived_count > 0 && main.rolling_summary.as_deref().is_some_and(|s| s.contains("通知")) && main.archived_count + main.messages.len() == MAIN_MAX_RECORDS + 5);
     assert!(delete_session(r, &json!({"id": MAIN_SESSION_ID})).unwrap().0 == 400 && list_sessions(r, Some("personal")).unwrap()["sessions"][0]["id"] == MAIN_SESSION_ID);
 
@@ -1432,7 +1438,7 @@ fn main_session_archive_compaction_scoping_and_redaction() {
     let evs = collect_stream(r, json!({"session_id": MAIN_SESSION_ID, "domain": "personal", "channel": "feishu_bot", "message": "认证 Bearer sk-abcdefghijklmnopqrstu"}));
     assert_eq!(evs.iter().find(|(e, _)| e == "meta").unwrap().1["chat_permission_mode"], "review");
     let ext_p = fs::read_to_string(&log).unwrap();
-    assert!(ext_p.contains("PERS-Q") && ext_p.contains("PERS-EV") && !ext_p.contains("WORK-Q") && !ext_p.contains("MIXED-SUMMARY") && !serde_json::to_string(&read_session(r, MAIN_SESSION_ID).unwrap()).unwrap().contains("sk-abcdefghijklmnopqrstu"));
+    assert!(ext_p.contains("PERS-Q") && ext_p.contains("PERS-EV") && !ext_p.contains("WORK-Q") && !ext_p.contains("MIXED-SUMMARY") && !serde_json::to_string(&store_chat::load(r, MAIN_SESSION_ID).unwrap()).unwrap().contains("sk-abcdefghijklmnopqrstu"));
     assert_eq!(ask_sync(r, &json!({"session_id": MAIN_SESSION_ID, "domain": "personal", "message": "再说说"})).unwrap().0, 200);
     let desk_p = fs::read_to_string(&log).unwrap();
     assert!(desk_p.contains("WORK-EV") && desk_p.contains("MIXED-SUMMARY"));
@@ -1443,11 +1449,11 @@ fn main_session_archive_compaction_scoping_and_redaction() {
     store_chat::replace(r2.path(), &big);
     let turn = [main_rec("user", "新问", None, "2026-12-01T09:00:00+08:00"), main_rec("assistant", "新答", None, "2026-12-01T09:00:00+08:00")];
     assert!(persist_main_turn(r2.path(), &turn, None, None, "2026-12-01T09:00:00+08:00", || false).unwrap().0);
-    let saved = read_session(r2.path(), MAIN_SESSION_ID).unwrap().unwrap();
+    let saved = store_chat::load(r2.path(), MAIN_SESSION_ID).unwrap().unwrap();
     let (split, key) = (saved.messages.len() - MAIN_KEEP_RECENT, main_record_key(&saved.messages[saved.messages.len() - MAIN_KEEP_RECENT - 1]));
     persist_main_turn(r2.path(), &[main_rec("system_event", "期间事件", None, "2026-12-01T09:01:00+08:00")], None, None, "2026-12-01T09:01:00+08:00", || false).unwrap();
     assert!(apply_main_compaction(r2.path(), &saved, split, &key, "摘要".into()) && !apply_main_compaction(r2.path(), &saved, split, &key, "重复".into()));
-    let after = read_session(r2.path(), MAIN_SESSION_ID).unwrap().unwrap();
+    let after = store_chat::load(r2.path(), MAIN_SESSION_ID).unwrap().unwrap();
     assert_eq!((after.messages.len(), after.messages.last().unwrap().content.as_str()), (MAIN_KEEP_RECENT + 1, "期间事件"));
 
     session_store::write(r2.path(), |c| c.execute("UPDATE chat_sessions SET payload='{bad'", []).map_err(session_store::sql_err)).unwrap();
@@ -1495,10 +1501,10 @@ fn main_history_pages_backwards_and_a_compaction_neither_hides_nor_repeats_a_rec
     let (page, next) = hist(None, 2);
     assert_eq!((page, next.as_deref()), (vec!["m3".to_string(), "m4".into()], Some("4")), "live records are left out");
     // The window moves on between two pages.
-    let live = read_session(r, MAIN_SESSION_ID).unwrap().unwrap();
+    let live = store_chat::load(r, MAIN_SESSION_ID).unwrap().unwrap();
     assert_eq!((live.messages.len(), live.archived_count, live.messages[0].content.as_str()), (4, 5, "m5"));
     assert!(apply_main_compaction(r, &live, 2, &main_record_key(&live.messages[1]), "摘要".into()));
-    let moved = read_session(r, MAIN_SESSION_ID).unwrap().unwrap();
+    let moved = store_chat::load(r, MAIN_SESSION_ID).unwrap().unwrap();
     assert_eq!((moved.messages.len(), moved.archived_count, moved.rolling_summary.as_deref()), (2, 7, Some("摘要")));
     assert_eq!(hist(next.as_deref(), 2), (vec!["m1".to_string(), "m2".into()], Some("2".into())));
     assert_eq!(hist(Some("2"), 2), (vec!["m0".to_string()], None));
@@ -1534,7 +1540,7 @@ fn main_events_and_a_turn_written_at_once_lose_nothing() {
         });
     });
     let mut all: Vec<ChatRecord> = store_chat::main_history(r, None, 200).unwrap().0.into_iter().map(|(_, m)| m).collect();
-    all.extend(read_session(r, MAIN_SESSION_ID).unwrap().unwrap().messages);
+    all.extend(store_chat::load(r, MAIN_SESSION_ID).unwrap().unwrap().messages);
     assert_eq!((all.len(), all.iter().map(|m| m.content.as_str()).collect::<HashSet<_>>().len()), (80, 80));
     let asked = all.iter().position(|m| m.content == "q3").unwrap();
     assert_eq!(all[asked + 1].content, "a3", "a turn stays together");
@@ -1549,13 +1555,13 @@ fn a_turn_does_not_bring_back_a_session_deleted_meanwhile() {
     // The flag: also for a first turn, which has no row to delete yet.
     let claim = RunCancel::try_claim("s_gone0001").unwrap();
     assert_eq!(delete_session(r, &json!({"id": "s_gone0001"})).unwrap().0, 200);
-    assert!(persist_turn(r, &new, &turn, || claim.is_deleted()).unwrap().is_none() && read_session(r, "s_gone0001").unwrap().is_none());
+    assert!(persist_turn(r, &new, &turn, || claim.is_deleted()).unwrap().is_none() && store_chat::load(r, "s_gone0001").unwrap().is_none());
     drop(claim);
     // The row: deleted by another process, or just before this turn claimed the session.
     assert_eq!(persist_turn(r, &new, &turn, || false).unwrap(), Some(1));
-    let began = read_session(r, "s_gone0001").unwrap().unwrap();
+    let began = store_chat::load(r, "s_gone0001").unwrap().unwrap();
     assert_eq!(delete_session(r, &json!({"id": "s_gone0001"})).unwrap().0, 200);
-    assert!(persist_turn(r, &began, &turn, || false).unwrap().is_none() && read_session(r, "s_gone0001").unwrap().is_none());
+    assert!(persist_turn(r, &began, &turn, || false).unwrap().is_none() && store_chat::load(r, "s_gone0001").unwrap().is_none());
 }
 
 #[test]
@@ -1574,10 +1580,10 @@ fn renaming_a_topic_keeps_its_time_and_never_races_a_run() {
     let root = two_domain_root();
     let r = root.path();
     write_test_session(r, "s_rename1", "work");
-    let before = read_session(r, "s_rename1").unwrap().unwrap();
+    let before = store_chat::load(r, "s_rename1").unwrap().unwrap();
     let rename = |id: &str, title: &str| rename_session(r, &json!({"id": id, "title": title})).unwrap();
     assert_eq!(rename("s_rename1", "  供应商\n 对比  "), (200, json!({"ok": true, "title": "供应商 对比"})));
-    let after = read_session(r, "s_rename1").unwrap().unwrap();
+    let after = store_chat::load(r, "s_rename1").unwrap().unwrap();
     assert_eq!((after.title.as_str(), &after.updated_at), ("供应商 对比", &before.updated_at));
     for (id, title, want) in [("s_rename1", " \n ", 400), ("s_rename1", &"长".repeat(61), 400), (MAIN_SESSION_ID, "x", 400), ("../x", "x", 400), ("s_none001", "x", 404)] {
         assert_eq!(rename(id, title).0, want, "{id} {title}");
@@ -1600,13 +1606,13 @@ fn a_pin_survives_the_save_of_a_turn_that_started_before_it() {
         let list = list_sessions(r, None).unwrap();
         list["sessions"].as_array().unwrap().iter().filter(|x| x["pinned"] == true).map(|x| s(&x["id"])).collect::<Vec<_>>()
     };
-    let before = read_session(r, "s_pin1").unwrap().unwrap();
+    let before = store_chat::load(r, "s_pin1").unwrap().unwrap();
     let run = RunCancel::try_claim("s_pin1").unwrap();
     assert_eq!(pin("s_pin1", json!(true)), (200, json!({"ok": true, "pinned": true})));
     crate::session_store::write(r, |c| store_chat::save_on(c, &before, &[])).unwrap();
     drop(run);
     assert_eq!(pinned(), ["s_pin1"]);
-    assert_eq!(read_session(r, "s_pin1").unwrap().unwrap().updated_at, before.updated_at);
+    assert_eq!(store_chat::load(r, "s_pin1").unwrap().unwrap().updated_at, before.updated_at);
     assert_eq!((pin("s_pin1", json!(false)).0, pinned().len()), (200, 0));
     for (id, value, want) in [(MAIN_SESSION_ID, json!(true), 400), ("../x", json!(true), 400), ("s_pin2", json!("yes"), 400), ("s_none001", json!(true), 404)] {
         assert_eq!(pin(id, value).0, want, "{id}");
@@ -1649,7 +1655,7 @@ fn gated_agy(root: &Path, before: &[String], reply: Option<&str>) -> (PathBuf, P
     let (gate, plog) = (root.join("gate"), root.join("agy-prompts.log"));
     let mut script = format!("#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' \"$line\" >> '{}'\n", plog.display());
     for l in before { script.push_str(&format!("printf '%s\\n' '{}'\n", l.replace('\'', "'\\''"))); }
-    script.push_str(&format!("while [ ! -f '{0}' ]; do sleep 0.05; done\nrm -f '{0}'\n", gate.display()));
+    script.push_str(&format!("wait_until -e '{0}'\nrm -f '{0}'\n", gate.display()));
     match reply {
         Some(text) => {
             let delta = json!({"event": "step_update", "step_update": {"step_index": 900, "state": "DONE", "step_type": "agent_response", "text_delta": text}}).to_string();
@@ -1682,10 +1688,10 @@ fn frame_sub() -> (Subscriber, std::sync::mpsc::Receiver<Frame>) {
 fn open_gate(gate: &Path) { fs::write(gate, "go").unwrap(); }
 fn queue_of(root: &Path, sid: &str) -> chat_queue::Queue { chat_queue::load(root, sid) }
 fn enqueue(root: &Path, sid: &str, text: &str) -> (u16, Value) {
-    chat_queue::enqueue_api(root, &json!({"session_id": sid, "text": text, "domain": "personal"})).unwrap()
+    crate::chat_followup::queue::enqueue_api(root, &json!({"session_id": sid, "text": text, "domain": "personal"})).unwrap()
 }
 fn user_texts(root: &Path, sid: &str) -> Vec<String> {
-    read_session(root, sid).unwrap().map(|s| s.messages.into_iter().filter(|m| m.role == "user").map(|m| m.content).collect()).unwrap_or_default()
+    store_chat::load(root, sid).unwrap().map(|s| s.messages.into_iter().filter(|m| m.role == "user").map(|m| m.content).collect()).unwrap_or_default()
 }
 
 #[test]
@@ -1698,7 +1704,7 @@ fn run_log_replays_to_attachers_and_busy_errors_stay_out() {
     let (console, console_rx) = frame_sub();
     let body = json!({"domain": "personal", "message": "排查一下", "session_id": "s_rlog01"});
     let (r2, b2) = (r.clone(), body.clone());
-    let runner = std::thread::spawn(move || ask_attached(&r2, &b2, &ChatTicket::new(&b2), console));
+    let runner = std::thread::spawn(move || crate::chat_followup::ask_attached(&r2, &b2, &ChatTicket::new(&b2), console));
     assert!(wait_until(Duration::from_secs(10), || run_log("s_rlog01").is_some_and(|l| l.steps().len() == 16)));
     let active = active_api("s_rlog01").unwrap().1;
     let run = &active["run"];
@@ -1730,7 +1736,7 @@ fn run_log_replays_to_attachers_and_busy_errors_stay_out() {
 
     // An error before the turn started goes only to the console subscriber, unlogged.
     let (sub, rx) = frame_sub();
-    ask_attached(&r, &json!({"domain": "nope", "message": "x", "session_id": "s_rlog02"}), &ChatTicket::new(&json!({})), sub);
+    crate::chat_followup::ask_attached(&r, &json!({"domain": "nope", "message": "x", "session_id": "s_rlog02"}), &ChatTicket::new(&json!({})), sub);
     let frames: Vec<Frame> = rx.iter().collect();
     assert!(frames.len() == 1 && frames[0].event == "error" && frames[0].seq == 0 && !frames[0].sse().contains("id:"), "{frames:?}");
 }
@@ -1744,7 +1750,7 @@ fn feishu_bot_runs_write_to_the_run_log() {
     let r2 = r.clone();
     let bot = std::thread::spawn(move || {
         let body = json!({"session_id": MAIN_SESSION_ID, "domain": "personal", "message": "飞书来的问题", "channel": "feishu_bot", "stream": false});
-        ask_sync_ticketed(&r2, &body, &ChatTicket::new(&body)).unwrap()
+        ask_sync(&r2, &body).unwrap()
     });
     assert!(wait_until(Duration::from_secs(10), || run_log(MAIN_SESSION_ID).is_some()));
     let run = active_api(MAIN_SESSION_ID).unwrap().1["run"].clone();
@@ -1785,7 +1791,7 @@ fn queue_dispatches_after_a_clean_run_with_the_queued_framing_only_for_the_engin
     let prompts: Vec<String> = fs::read_to_string(&plog).unwrap().lines().map(str::to_string).collect();
     let framed = "以下是主人在上一条回复完成前排队写下的消息";
     assert!(prompts.len() == 3 && !prompts[0].contains(framed) && prompts[1].contains(framed) && prompts[2].contains(framed), "{prompts:?}");
-    let stored = read_session(&r, "s_qrun01").unwrap().unwrap();
+    let stored = store_chat::load(&r, "s_qrun01").unwrap().unwrap();
     assert!(stored.messages.iter().all(|m| !m.content.contains(framed)) && stored.messages[2].channel.as_deref() == Some("desktop"));
 }
 
@@ -1819,7 +1825,7 @@ fn queue_holds_after_stop_error_choice_and_pending_drafts_but_not_after_replace(
     // A reply draft the owner has not handled holds the queue even after a clean turn.
     let draft = crate::outbox::create(&r, crate::outbox::NewDraft { domain: "personal".into(), channel: "other".into(), to: "王五".into(), text: "您好".into(), ..Default::default() }).unwrap();
     write_test_session(&r, "s_qhold5", "personal");
-    let mut sess = read_session(&r, "s_qhold5").unwrap().unwrap();
+    let mut sess = store_chat::load(&r, "s_qhold5").unwrap().unwrap();
     sess.messages = vec![ChatRecord { drafts: vec![draft], ..record("assistant", "草稿好了") }];
     store_chat::replace(&r, &sess);
     let q = run_with("s_qhold5", Some("ok"), &|_| {});
@@ -1827,7 +1833,7 @@ fn queue_holds_after_stop_error_choice_and_pending_drafts_but_not_after_replace(
     // Resume is the owner's explicit go: the held item is dispatched.
     let (gate, _) = gated_agy(&r, &[], Some("继续好了"));
     open_gate(&gate);
-    assert_eq!(chat_queue::resume_api(&r, &json!({"session_id": "s_qhold1"})).unwrap().0, 200);
+    assert_eq!(crate::chat_followup::queue::resume_api(&r, &json!({"session_id": "s_qhold1"})).unwrap().0, 200);
     assert!(wait_until(Duration::from_secs(10), || user_texts(&r, "s_qhold1").len() == 2 && !chat_queue::has_items(&r, "s_qhold1")));
     assert!(!runner_log.exists(), "nothing was started");
 }
@@ -1839,21 +1845,21 @@ fn a_console_claim_wins_the_slot_over_the_dispatcher() {
     let (gate, _) = gated_agy(&r, &[], Some("ok"));
     let claim = test_claim("s_qrace1");
     assert_eq!(enqueue(&r, "s_qrace1", "排队").0, 200);
-    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), Dispatch::Busy));
+    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), QueuedRun::Busy));
     assert_eq!(queue_of(&r, "s_qrace1").items.len(), 1, "the item stays queued for when that run ends");
     drop(claim);
     open_gate(&gate);
-    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), Dispatch::Ran));
+    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), QueuedRun::Ran(_)));
     assert!(!chat_queue::has_items(&r, "s_qrace1") && user_texts(&r, "s_qrace1") == vec!["排队"]);
-    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), Dispatch::Idle));
+    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), QueuedRun::Idle));
     // A queued item that cannot start (its attachment is gone) goes back, queue paused.
     write_test_session(&r, "s_qrace2", "personal");
     let hold = test_claim("s_qrace2");
     let up = chat_attachments::upload(&r, "s_qrace2", "a.png", TEST_PNG).unwrap();
-    assert_eq!(chat_queue::enqueue_api(&r, &json!({"session_id": "s_qrace2", "text": "x", "domain": "personal", "attachment_ids": [up.meta.id]})).unwrap().0, 200);
+    assert_eq!(crate::chat_followup::queue::enqueue_api(&r, &json!({"session_id": "s_qrace2", "text": "x", "domain": "personal", "attachment_ids": [up.meta.id]})).unwrap().0, 200);
     drop(hold);
     fs::remove_dir_all(chat_attachments::session_dir(&r, "s_qrace2")).unwrap();
-    assert!(matches!(dispatch_next_queued(&r, "s_qrace2"), Dispatch::Ran));
+    assert!(matches!(dispatch_next_queued(&r, "s_qrace2"), QueuedRun::Ran(_)));
     let q = queue_of(&r, "s_qrace2");
     assert!(q.paused && q.pause_reason.as_deref() == Some("error") && q.items.len() == 1, "{q:?}");
 }
@@ -1868,7 +1874,7 @@ fn queued_attachments_survive_the_sweeps() {
     let age = |p: &Path| fs::File::open(p).unwrap().set_modified(old).unwrap();
     let _busy = test_claim(MAIN_SESSION_ID);
     let up = chat_attachments::upload(r, MAIN_SESSION_ID, "a.png", TEST_PNG).unwrap();
-    let main_q = chat_queue::enqueue_api(r, &json!({"session_id": "main", "text": "看图", "domain": "all", "attachment_ids": [up.meta.id]})).unwrap();
+    let main_q = crate::chat_followup::queue::enqueue_api(r, &json!({"session_id": "main", "text": "看图", "domain": "all", "attachment_ids": [up.meta.id]})).unwrap();
     assert_eq!(main_q.0, 200, "{}", main_q.1);
     let file = chat_attachments::session_dir(r, MAIN_SESSION_ID).join(&up.meta.id);
     age(&file);
@@ -1877,7 +1883,7 @@ fn queued_attachments_survive_the_sweeps() {
     // Orphan sweep: a new session that is not stored yet, but a queued item.
     let _busy2 = test_claim("s_qorph1");
     let up2 = chat_attachments::upload(r, "s_qorph1", "b.png", TEST_PNG).unwrap();
-    assert_eq!(chat_queue::enqueue_api(r, &json!({"session_id": "s_qorph1", "text": "", "domain": "personal", "attachment_ids": [up2.meta.id]})).unwrap().0, 200);
+    assert_eq!(crate::chat_followup::queue::enqueue_api(r, &json!({"session_id": "s_qorph1", "text": "", "domain": "personal", "attachment_ids": [up2.meta.id]})).unwrap().0, 200);
     let dir = chat_attachments::session_dir(r, "s_qorph1");
     age(&dir);
     sweep_session_attachments(r);
@@ -1920,10 +1926,10 @@ fn moving_a_reply_to_the_background_dispatches_only_the_request_and_its_steps() 
     util::write_json(&r.join("config/runtime.json"), &rt).unwrap();
     let (code, doc) = post();
     assert_eq!(code, 200, "{doc}");
-    let sent = crate::dispatch::store::dispatch(&r, &s(&doc["dispatch"]["id"])).unwrap();
-    assert!(sent.chat_session == "s_hand01" && sent.message == "重构 personal-app 的日志模块" && sent.state == crate::dispatch::State::Running, "{sent:?}");
-    let card = crate::proposals::read_proposal(&r, "personal", sent.proposal_id.as_deref().unwrap()).unwrap().unwrap();
-    assert!(card.created_by == crate::proposals::CREATED_BY_DISPATCH && card.status == "executed", "{card:?}");
+    let sent = crate::dispatch_records::dispatch(&r, &s(&doc["dispatch"]["id"])).unwrap();
+    assert!(sent.chat_session == "s_hand01" && sent.message == "重构 personal-app 的日志模块" && sent.state == crate::records::dispatch::State::Running, "{sent:?}");
+    let card = crate::card_store::read_proposal(&r, "personal", sent.proposal_id.as_deref().unwrap()).unwrap().unwrap();
+    assert!(card.created_by == crate::records::card::CREATED_BY_DISPATCH && card.status == "executed", "{card:?}");
     let prompt = crate::proposals::build_session_prompt(Locale::ZhCn, &card.payload);
     assert!(prompt.contains("重构 personal-app 的日志模块") && prompt.contains(prompts::text(Locale::ZhCn, "chat.handoff.note")) && prompt.contains("读到第 2 个文件") && prompt.contains("共 3 步"), "{prompt}");
     for leaked in ["EARLIER-QUESTION-SECRET", "EARLIER-REPLY-SECRET", "先读代码", "对话规则", "代码仓库清单"] { assert!(!prompt.contains(leaked), "{leaked} leaked: {prompt}"); }
@@ -1933,7 +1939,7 @@ fn moving_a_reply_to_the_background_dispatches_only_the_request_and_its_steps() 
     let evs = runner.join().unwrap();
     let done = &evs.iter().find(|(e, _)| e == "done").unwrap().1;
     assert!(done["cancelled"] == true && done["handoff"] == true && done["spawns"][0]["dispatch_id"] == json!(sent.id), "{done}");
-    let last = read_session(&r, "s_hand01").unwrap().unwrap().messages.last().cloned().unwrap();
+    let last = store_chat::load(&r, "s_hand01").unwrap().unwrap().messages.last().cloned().unwrap();
     assert!(last.role == "assistant" && last.cancelled && last.content.ends_with(HANDOFF_NOTE) && last.proposal_ids.is_empty() && last.spawns.iter().map(|x| x.dispatch_id.clone()).collect::<Vec<_>>() == vec![Some(sent.id.clone())], "{last:?}");
     let (_, sess) = get_session(&r, "s_hand01").unwrap();
     assert_eq!(sess["session"]["messages"].as_array().unwrap().last().unwrap()["spawns"][0]["child_id"], json!(sent.child_id));
@@ -1969,7 +1975,7 @@ fn zh_prompt_snapshots() {
     snap("chat_system_work", &work.joined(), Some(r));
     let cfg = brain::BrainConfig::default();
     let perms = [
-        cli_permission_rules(Locale::ZhCn, &brain::BrainConfig { chat_permission_mode: brain::ChatPermissionMode::FullAccess, ..cfg.clone() }, true),
+        cli_permission_rules(Locale::ZhCn, &brain::BrainConfig { chat_permission_mode: ChatPermissionMode::FullAccess, ..cfg.clone() }, true),
         cli_permission_rules(Locale::ZhCn, &brain::BrainConfig { provider: "claude".into(), ..cfg.clone() }, true),
         cli_permission_rules(Locale::ZhCn, &cfg, false),
     ];
@@ -2019,7 +2025,7 @@ fn en_prompts() {
     let work = build_system_context(r, "work", Some(&tid), &crate::memory::inject_chat(r, "work", "login"), false).unwrap().joined();
     assert!(work.contains("```zeno-choice") && work.contains("## Code repositories") && work.contains(" (due 2020-01-01") && work.contains(" · overdue) id:") && work.contains("`zeno_propose_memory`"), "{work}");
     let loc = Locale::En;
-    for (i, cfg) in [brain::BrainConfig { chat_permission_mode: brain::ChatPermissionMode::FullAccess, ..Default::default() }, brain::BrainConfig { provider: "claude".into(), ..Default::default() }, brain::BrainConfig::default()].iter().enumerate() {
+    for (i, cfg) in [brain::BrainConfig { chat_permission_mode: ChatPermissionMode::FullAccess, ..Default::default() }, brain::BrainConfig { provider: "claude".into(), ..Default::default() }, brain::BrainConfig::default()].iter().enumerate() {
         en(&format!("perm{i}"), cli_permission_rules(loc, cfg, i == 1));
     }
     for k in ["chat.dispatch.on", "chat.dispatch.off", "chat.perm.external.full", "chat.perm.external.sandbox", "chat.perm.external.read_only"] { en(k, prompts::text(loc, k)); }
@@ -2086,7 +2092,7 @@ fn parallel_sessions_live_status_transient_read_and_prune_guard() {
     }
     sweep_session_attachments(r);
     for i in 0..25 {
-        let kept: ChatSession = read_session(r, &format!("s_keep_{i:02}")).unwrap().expect("idle session kept");
+        let kept: ChatSession = store_chat::load(r, &format!("s_keep_{i:02}")).unwrap().expect("idle session kept");
         assert_eq!(kept.messages.len(), 40);
     }
 }
@@ -2113,11 +2119,11 @@ fn fast_brain_dispatches_only_in_registered_turns_without_waiting_for_the_owner(
     assert!(offers(&bodies[0]), "registered turns get the tool");
     let frame = evs.iter().find(|(e, _)| e == "spawn").map(|(_, v)| v.clone()).expect("spawn frame");
     assert!(frame["run_id"] == json!(log.run_id) && frame["title"] == "整理周报", "{frame}");
-    let rec = crate::dispatch::store::dispatch(r, &s(&frame["dispatch_id"])).unwrap();
+    let rec = crate::dispatch_records::dispatch(r, &s(&frame["dispatch_id"])).unwrap();
     assert!(rec.run_id == log.run_id && rec.chat_session == "s_fastspawn" && rec.message == "汇总本周进展", "{rec:?}");
     let done = &evs.iter().find(|(e, _)| e == "done").unwrap().1;
     assert!(!log.outcome().needs_owner());
-    let msgs = read_session(r, "s_fastspawn").unwrap().unwrap().messages;
+    let msgs = store_chat::load(r, "s_fastspawn").unwrap().unwrap().messages;
     let reply = msgs.iter().rfind(|m| m.role == "assistant").unwrap().clone();
     assert!(reply.tool_calls.iter().any(|t| t.name == dispatch_tools::DISPATCH && t.status == "complete"), "{reply:?}");
     // The reply keeps its run and sub-agents (the console rebuilds the inline group after a reload); so does the
@@ -2128,7 +2134,7 @@ fn fast_brain_dispatches_only_in_registered_turns_without_waiting_for_the_owner(
     assert!(done["run_id"] == json!(log.run_id) && done["spawns"][0]["dispatch_id"] == json!(rec.id), "{done}");
     let raw = session_store::read(r, |c| session_store::get_chat(c, "s_fastspawn")).unwrap().unwrap().messages;
     assert!(raw[0].get("spawns").is_none() && raw[1]["spawns"][0].get("state").is_none(), "empty fields are not written");
-    assert_eq!(turns::registered_for("s_fastspawn"), 0, "unregistered when the turn ended");
+    assert_eq!(chat_turns::registered_for("s_fastspawn"), 0, "unregistered when the turn ended");
 
     // Feishu, webhook and in-process turns and report turns are never offered the tool.
     for (channel, interactive) in [("feishu_bot", false), ("inbound_hook", false), ("desktop", false), ("desktop", true)] {
@@ -2136,7 +2142,7 @@ fn fast_brain_dispatches_only_in_registered_turns_without_waiting_for_the_owner(
         let (base, server) = canned_server(vec![(200, sse(&[json!({"model": "mock-1", "choices": [{"delta": {"content": "好"}}]})]))]);
         write_brain(r, json!({"mode": "disabled", "fast_brain": {"enabled": true, "provider": "openai_compatible", "base_url": format!("{base}/v1"), "model": "mock-1"}}));
         let launch = Launch { interactive, no_spawn: interactive, ..Launch::new(&body) };
-        drive(r, &body, &ChatTicket::new(&body), launch, &mut |_, _| {});
+        let _ = drive(r, &body, &ChatTicket::new(&body), launch, &mut |_, _| {});
         assert!(!offers(&server.join().unwrap()[0]));
     }
 }
@@ -2159,7 +2165,7 @@ fn a_turn_that_errors_after_dispatching_keeps_its_run_and_what_it_sent_off() {
     let log = drive(r, &body, &ChatTicket::new(&body), Launch { interactive: true, ..Launch::new(&body) }, &mut |e, v| evs.push((e.to_string(), v))).unwrap();
     server.join().unwrap();
     let frame = evs.iter().find(|(e, _)| e == "spawn").map(|(_, v)| v.clone()).expect("spawn frame");
-    let msgs = read_session(r, "s_spawnerr").unwrap().expect("the turn is kept").messages;
+    let msgs = store_chat::load(r, "s_spawnerr").unwrap().expect("the turn is kept").messages;
     let (user, reply) = (&msgs[0], &msgs[1]);
     assert!(user.role == "user" && user.content == "帮我把周报整理出来" && user.run_id.as_deref() == Some(log.run_id.as_str()), "{user:?}");
     assert!(reply.role == "assistant" && reply.error.is_some() && reply.run_id.as_deref() == Some(log.run_id.as_str()), "{reply:?}");
@@ -2172,9 +2178,9 @@ fn a_turn_that_errors_after_dispatching_keeps_its_run_and_what_it_sent_off() {
     write_brain(r, json!({"mode": "disabled", "fast_brain": {"enabled": true, "provider": "openai_compatible", "base_url": format!("{base}/v1"), "model": "mock-1"}}));
     let body = json!({"domain": "personal", "session_id": "s_spawnerr2", "message": "你好"});
     let mut errs = 0;
-    drive(r, &body, &ChatTicket::new(&body), Launch { interactive: true, ..Launch::new(&body) }, &mut |e, _| if e == "error" { errs += 1; });
+    let _ = drive(r, &body, &ChatTicket::new(&body), Launch { interactive: true, ..Launch::new(&body) }, &mut |e, _| if e == "error" { errs += 1; });
     server.join().unwrap();
-    assert!(errs == 1 && read_session(r, "s_spawnerr2").unwrap().is_none());
+    assert!(errs == 1 && store_chat::load(r, "s_spawnerr2").unwrap().is_none());
 }
 
 #[test]
@@ -2271,7 +2277,7 @@ fn phase4_ask_zeno_runs_codex_and_agy_sandbox_resumes_natively_and_prepares_work
     assert!(evs1.iter().any(|(e, v)| e == "tool" && v["status"] == "done"), "{evs1:?}");
     let done1 = &evs1.iter().find(|(e, _)| e == "done").expect("codex done").1;
     assert_eq!(done1["full_text"], "Codex 已在沙箱中完成检查。");
-    let saved_codex = read_session(r, "s_codex01").unwrap().unwrap();
+    let saved_codex = store_chat::load(r, "s_codex01").unwrap().unwrap();
     assert_eq!((saved_codex.native_provider.as_deref(), saved_codex.native_session_id.as_deref()), (Some("codex"), Some("codex-chat-42")));
 
     let evs2 = collect_stream(r, json!({"domain": "work", "session_id": "s_codex01", "engine": "local_cli", "provider": "codex", "message": "继续跟进"}));
@@ -2296,9 +2302,9 @@ fn phase4_ask_zeno_runs_codex_and_agy_sandbox_resumes_natively_and_prepares_work
     assert!(agy_args.contains("--resume agy-conv-88"), "{agy_args}");
 
     // 4. `zeno_prepare_worktree` inside a focused Ask Zeno session creates an isolated branch and links into `/api/worktrees`.
-    let mut mcp_api = crate::api::Api::new(r);
-    mcp_api.mcp_actor = crate::mcp::McpActor { actor: "chat".into(), session: "s_agy_sb1".into(), ..Default::default() };
-    mcp_api.mcp_binding = crate::mcp::binding::McpBinding::default().with_session(Some("chat-s_agy_sb1"), None);
+    let mut mcp_api = crate::api_context::Api::new(r);
+    mcp_api.mcp_actor = crate::mcp_binding::McpActor { actor: "chat".into(), session: "s_agy_sb1".into(), ..Default::default() };
+    mcp_api.mcp_binding = crate::mcp_binding::McpBinding::default().with_session(Some("chat-s_agy_sb1"), None);
     let wt = crate::mcp::tools::call(&mut mcp_api, "zeno_prepare_worktree", &json!({"domain": "work", "repo": "work-svc"})).unwrap();
     assert_eq!((&wt["ok"], &wt["mode"]), (&json!(true), &json!("worktree")), "{wt}");
     let wt_path = s(&wt["worktree_path"]);
@@ -2343,7 +2349,7 @@ fn external_engine_restarts_on_a_model_change_and_default_clears_the_choice() {
     };
     let last = || util::jsonl(&starts).pop().unwrap();
     let pick = |instance: &str, effort: &str| json!({"engine": "local_cli", "provider": "external:t3", "instance": instance, "model": "m1", "effort": effort});
-    let stored = |sid: &str| read_session(r, sid).unwrap().unwrap().engine_pref;
+    let stored = |sid: &str| store_chat::load(r, sid).unwrap().unwrap().engine_pref;
 
     assert_eq!(turn(pick("cursor", "high")), (1, 0));
     assert_eq!((&last()["provider"], &last()["model"], &last()["model_options"]), (&json!("cursor"), &json!("m1"), &json!({"reasoning": "high"})));
@@ -2475,7 +2481,7 @@ esac
         let streamed: String = evs.iter().filter(|(e, _)| e == "delta").map(|(_, v)| s(&v["text"])).collect();
         assert_eq!(streamed, "one two three", "{end}");
 
-        let saved = read_session(r, sid).unwrap().unwrap().messages.pop().unwrap();
+        let saved = store_chat::load(r, sid).unwrap().unwrap().messages.pop().unwrap();
         assert!(saved.content.starts_with("one two three") && !saved.content.contains("app.example.com"), "{}", saved.content);
         let stored: Vec<_> = saved.tool_calls.iter().map(|t| (t.name.as_str(), t.status.as_str(), s(&t.arguments["url"]))).collect();
         assert_eq!(stored, vec![("waiting_for_owner", "complete", "https://app.example.com/t/1".to_string()); 2], "{end}");
@@ -2506,7 +2512,7 @@ esac
     let stop_turn = |sid: &'static str| {
         let body = json!({"domain": "work", "session_id": sid, "engine": "local_cli", "provider": "external:busy", "message": "go"});
         drive(r, &body, &ChatTicket::new(&body), Launch { interactive: true, ..Launch::new(&body) }, &mut |e, _| if e == "delta" { cancel_session_run(sid); }).unwrap();
-        let saved = read_session(r, sid).unwrap().unwrap().messages.pop().unwrap();
+        let saved = store_chat::load(r, sid).unwrap().unwrap().messages.pop().unwrap();
         (saved.cancelled, saved.error.unwrap_or_default())
     };
     let (cancelled, error) = stop_turn("s_nostop1");
@@ -2518,7 +2524,7 @@ esac
     // The plugin's agent has no Zeno tools: the prompt names none, and says once what that means.
     let first = s(&util::read_json(&r.join("start.json"))["prompt"]);
     assert!(!first.contains("zeno_") && first.contains("本对话没有连接 Zeno") && first.contains("```zeno-choice") && first.contains("## 回答格式"), "{first}");
-    assert!(first.contains(external_permission_rules(Locale::ZhCn, brain::ChatPermissionMode::Review)), "{first}");
+    assert!(first.contains(external_permission_rules(Locale::ZhCn, ChatPermissionMode::Review)), "{first}");
     // The session knows its rules: only the message follows.
     assert_eq!(stop_turn("s_stop0001"), (true, String::new()));
     assert_eq!(s(&util::read_json(&r.join("send.json"))["message"]), "go");
@@ -2556,9 +2562,9 @@ fn a_topic_works_in_repositories_of_several_workspaces_and_stays_where_it_belong
     ]));
     write_stream_stub(r, "claude", &[stream_delta("开始。"), "SLEEP".into(), json!({"type": "result", "is_error": false, "result": "开始。完成。", "num_turns": 1}).to_string()], "");
     let prepare = |sid: &str, args: Value| {
-        let mut api = crate::api::Api::new(r);
-        api.mcp_actor = crate::mcp::McpActor { actor: "chat".into(), session: sid.into(), ..Default::default() };
-        api.mcp_binding = crate::mcp::binding::McpBinding::default().with_session(Some(&format!("chat-{sid}")), None);
+        let mut api = crate::api_context::Api::new(r);
+        api.mcp_actor = crate::mcp_binding::McpActor { actor: "chat".into(), session: sid.into(), ..Default::default() };
+        api.mcp_binding = crate::mcp_binding::McpBinding::default().with_session(Some(&format!("chat-{sid}")), None);
         let out = crate::mcp::tools::call(&mut api, "zeno_prepare_worktree", &args).unwrap();
         (out["ok"] == true, s(&out["domain"]))
     };
@@ -2569,13 +2575,13 @@ fn a_topic_works_in_repositories_of_several_workspaces_and_stays_where_it_belong
         let (mut mid, mut done) = (vec![], Value::Null);
         ask_stream(r, &json!({"domain": ws, "session_id": sid, "message": "看看 work-svc"}), |e, v| {
             if e == "delta" && mid.is_empty() {
-                assert!(read_session(r, sid).unwrap().is_none(), "first turn: nothing persisted yet");
+                assert!(store_chat::load(r, sid).unwrap().is_none(), "first turn: nothing persisted yet");
                 for repo in ["work-svc", "lab-engine", "blog"] { mid.push(prepare(sid, json!({"repo": repo}))); }
             }
             if e == "done" { done = v; }
         });
         assert_eq!(mid, [ok("work"), ok("lab"), ok("personal")], "{ws}");
-        assert_eq!((&done["domain"], read_session(r, sid).unwrap().unwrap().domain), (&json!(ws), ws.to_string()), "working elsewhere moves nothing");
+        assert_eq!((&done["domain"], store_chat::load(r, sid).unwrap().unwrap().domain), (&json!(ws), ws.to_string()), "working elsewhere moves nothing");
         // The same name in two workspaces: the one named, else the topic's own, else the first that lists it.
         assert_eq!(prepare(sid, json!({"domain": "work", "repo": "api"})), ok("work"));
         assert_eq!(prepare(sid, json!({"domain": "lab", "repo": "api"})), ok("lab"));
@@ -2642,7 +2648,7 @@ exit 2
     // Turn 1: establishes native_session_id = "codex-chat-r1".
     let evs1 = collect_stream(r, json!({"domain": "work", "session_id": "s_codex_retry", "engine": "local_cli", "provider": "codex", "message": "第一轮"}));
     assert_eq!(evs1.iter().find(|(e, _)| e == "done").expect("turn 1 done").1["full_text"], "首轮完成。");
-    assert_eq!(read_session(r, "s_codex_retry").unwrap().unwrap().native_session_id.as_deref(), Some("codex-chat-r1"));
+    assert_eq!(store_chat::load(r, "s_codex_retry").unwrap().unwrap().native_session_id.as_deref(), Some("codex-chat-r1"));
 
     // Turn 2: transport 502 exhausts inner 2 retries (3 total invocations) and must NOT stack an outer fresh fallback.
     fs::write(&mode_file, "fail_502").unwrap();
@@ -2663,7 +2669,7 @@ exit 2
     assert!(!deltas2.contains("自动续跑"), "retry notice must not leak into answer deltas: {deltas2}");
     let err_ev = evs2.iter().find(|(e, _)| e == "error").expect("turn 2 error event");
     assert!(s(&err_ev.1["error"]).contains("已自动重试 2 次仍失败"), "{err_ev:?}");
-    assert_eq!(read_session(r, "s_codex_retry").unwrap().unwrap().native_session_id.as_deref(), Some("codex-chat-r1"));
+    assert_eq!(store_chat::load(r, "s_codex_retry").unwrap().unwrap().native_session_id.as_deref(), Some("codex-chat-r1"));
 
     // Turn 3: non-transport stale-session error still falls back cleanly to a fresh session without resume_id.
     fs::write(&mode_file, "stale_resume").unwrap();
@@ -2673,7 +2679,7 @@ exit 2
     let turn3_calls: Vec<&str> = log3.lines().filter(|l| l.starts_with("MODE=stale_resume|")).collect();
     assert_eq!(turn3_calls.len(), 2, "stale resume should try resume once then fall back fresh:\n{log3}");
     assert!(turn3_calls[0].contains("exec resume codex-chat-r1") && !turn3_calls[1].contains("exec resume "));
-    assert_eq!(read_session(r, "s_codex_retry").unwrap().unwrap().native_session_id.as_deref(), Some("codex-chat-r2"));
+    assert_eq!(store_chat::load(r, "s_codex_retry").unwrap().unwrap().native_session_id.as_deref(), Some("codex-chat-r2"));
 }
 
 /// A report turn works with the owner's permission mode, in the topic's own engine session; Feishu stays read-only. In
@@ -2694,7 +2700,7 @@ fn a_report_turn_keeps_the_owners_permission_mode_and_engine_session() {
     };
     let report = |sid: &str| {
         let turn = FollowupTurn { run_id: "r_1".into(), domain: "personal".into(), message: "请核对".into(), digest: "- 调研 · 已完成".into(), ..Default::default() };
-        assert_eq!(dispatch_followup(r, sid, turn, Box::new(|| {})), FollowupDispatch::Ran { error: None });
+        assert!(matches!(dispatch_followup(r, sid, turn, Box::new(|| {})), FollowupDispatch::Ran { error: None, .. }));
         last_args()
     };
     let (full, resumed) = ("--dangerously-skip-permissions", "--resume agy-conv-7");
@@ -2741,12 +2747,12 @@ fn an_edited_message_replaces_the_rest_and_starts_a_new_native_conversation() {
     ask(json!({"message": "第三问"}));
     let msgs = messages_of(r, "s_rew01");
     assert_eq!(msgs.iter().map(|m| (m["seq"].as_i64().unwrap(), m["editable"] == true)).collect::<Vec<_>>(), [(1, true), (2, false), (3, true), (4, false), (5, true), (6, false)]);
-    let mut sess = read_session(r, "s_rew01").unwrap().unwrap();
+    let mut sess = store_chat::load(r, "s_rew01").unwrap().unwrap();
     (sess.native_session_id, sess.native_provider) = (Some("native-old".into()), Some("claude".into()));
     store_chat::replace(r, &sess);
 
     // Refused, nothing changed: a stale client, a reply, a message that is not there, and what the turn itself refuses.
-    let count = || read_session(r, "s_rew01").unwrap().unwrap().messages.len();
+    let count = || store_chat::load(r, "s_rew01").unwrap().unwrap().messages.len();
     for (rewind, code) in [
         (json!({"seq": 3, "created_at": "2020-01-01T00:00:00+08:00"}), "rewind_conflict"),
         (json!({"seq": 9, "created_at": msgs[2]["at"]}), "rewind_conflict"),
@@ -2762,7 +2768,7 @@ fn an_edited_message_replaces_the_rest_and_starts_a_new_native_conversation() {
         let _busy = test_claim("s_rew01");
         assert_eq!(ask(json!({"message": "改", "rewind": rewind_of(&msgs[2])})).1["code"], "run_active");
     }
-    let kept = read_session(r, "s_rew01").unwrap().unwrap();
+    let kept = store_chat::load(r, "s_rew01").unwrap().unwrap();
     assert_eq!((count(), kept.native_session_id.as_deref()), (6, Some("native-old")));
 
     let (status, done) = ask(json!({"message": "改过的第二问", "rewind": rewind_of(&msgs[2])}));
@@ -2770,7 +2776,7 @@ fn an_edited_message_replaces_the_rest_and_starts_a_new_native_conversation() {
     assert_eq!(user_texts(r, "s_rew01"), ["第一问", "改过的第二问"]);
     let run = fs::read_to_string(&log).unwrap();
     assert!(!run.contains("--resume") && !run.contains("第三问") && run.contains("第一问"), "{run}");
-    assert_ne!(read_session(r, "s_rew01").unwrap().unwrap().native_session_id.as_deref(), Some("native-old"));
+    assert_ne!(store_chat::load(r, "s_rew01").unwrap().unwrap().native_session_id.as_deref(), Some("native-old"));
 
     // The replaced message is gone, so the turn is kept even when the engine fails.
     let broken = write_exec_script(r, "broken.sh", "#!/bin/sh\nexit 3\n");
@@ -2800,7 +2806,7 @@ fn the_first_turn_after_an_edit_reads_more_history_and_folded_main_messages_stay
     assert!(code == 200 && done["user_seq"] == 29, "{done}");
     let run = fs::read_to_string(&log).unwrap();
     assert!(run.contains("记录02") && run.contains("记录27") && !run.contains("记录28"), "{run}");
-    assert_eq!(read_session(r, MAIN_SESSION_ID).unwrap().unwrap().archived_count, 2);
+    assert_eq!(store_chat::load(r, MAIN_SESSION_ID).unwrap().unwrap().archived_count, 2);
     assert!(main_history(r, None, 10).unwrap().1["messages"].as_array().unwrap().iter().all(|m| m.get("editable").is_none()));
 }
 
@@ -2834,7 +2840,7 @@ fn queued_messages_are_edited_and_moved_in_place() {
 fn send_now_steers_or_interrupts_and_never_loses_the_message() {
     let root = two_domain_root();
     let r = root.path().to_path_buf();
-    let now = |sid: &str, id: &str| chat_queue::send_now_api(&r, &json!({"session_id": sid, "id": id})).unwrap();
+    let now = |sid: &str, id: &str| crate::chat_followup::queue::send_now_api(&r, &json!({"session_id": sid, "id": id})).unwrap();
     let ids = |sid: &str| queue_of(&r, sid).items.into_iter().map(|i| i.id).collect::<Vec<_>>();
     // A run that waits for the owner: nothing changes.
     let run = test_claim("s_now01");
@@ -2900,7 +2906,7 @@ fn a_steered_queue_message_the_reply_does_not_take_is_queued_again_and_then_sent
         if e == "delta" && sent.is_none() {
             enqueue(r, "s_deaf01", "插一句");
             let id = queue_of(r, "s_deaf01").items[0].id.clone();
-            sent = Some(chat_queue::send_now_api(r, &json!({"session_id": "s_deaf01", "id": id})).unwrap());
+            sent = Some(crate::chat_followup::queue::send_now_api(r, &json!({"session_id": "s_deaf01", "id": id})).unwrap());
         }
         evs.push((e.to_string(), v));
     });

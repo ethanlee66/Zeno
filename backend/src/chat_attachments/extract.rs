@@ -18,17 +18,12 @@ mod tests {
     #[test]
     fn pdftotext_fallback_maps_exit_codes() {
         use crate::doc_extract::extract_pdf_poppler;
-        use std::os::unix::fs::PermissionsExt;
         use std::path::Path;
         let root = tempfile::tempdir().unwrap();
         let (r, bin) = (root.path(), root.path().join("bin"));
         std::fs::create_dir_all(&bin).unwrap();
         crate::util::write_json(&r.join("config/runtime.json"), &serde_json::json!({"extra_path": [bin.to_string_lossy()]})).unwrap();
-        let tool = bin.join("pdftotext");
-        let fake = |body: &str| {
-            std::fs::write(&tool, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
+        let fake = |body: &str| { crate::testkit::write_exec_script(&bin, "pdftotext", &format!("#!/bin/sh\n{body}\n")); };
         fake(r#"[ "$1 $2 $3 $5" = "-q -enc UTF-8 -" ] && printf 'Hello Zeno\n\f'"#);
         assert!(matches!(extract_pdf_poppler(r, Path::new("/x.pdf")), PdfText::Text(t) if t == "Hello Zeno"));
         fake("exit 3");

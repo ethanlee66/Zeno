@@ -10,8 +10,8 @@ pub mod imap;
 pub mod normalize;
 pub mod ntlm;
 
-use super::{arr, cfg_bool, cfg_i64, git, merge_obj, obj, retained_set};
-use crate::{sources::Collector, util::{self, Result, s}};
+use super::{cfg_bool, cfg_i64, git, merge_obj, obj, retained_set};
+use crate::{sources::Collector, util::{self, Result, arr, s}};
 use chrono::{DateTime, Duration, Local};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
@@ -44,7 +44,7 @@ pub struct RawMessage {
     pub extra: Value,
     /// Attachments fetched part by part for a `partial` message (IMAP `BODY.PEEK[<part>]`, EWS `GetAttachment`),
     /// only when attachment collection is on. Complete messages carry theirs in `raw`.
-    pub attachments: Vec<crate::attachments::Part>,
+    pub attachments: Vec<crate::attachment_store::Part>,
 }
 
 pub struct FolderBatch {
@@ -180,11 +180,11 @@ pub fn sync(root: &Path, col: &Collector, seen: &mut Value, cursor: &Value) -> R
 }
 
 /// Provider-agnostic body of [`sync`]; tests drive it with a fake provider. With `att_root` (the data root) the
-/// attachments of new non-bulk messages go to the attachment cache (`crate::attachments::cache_mail`) unless
+/// attachments of new non-bulk messages go to the attachment cache (`crate::attachment_store::cache_mail`) unless
 /// collection is blocked by redaction mode.
 pub fn sync_with(out: &Path, col: &Collector, seen: &mut Value, cursor: &Value, provider: &mut dyn MailProvider, att_root: Option<&Path>) -> Result<Value> {
     let cfg = &col.config;
-    let att_root = att_root.filter(|r| !crate::attachments::collection_blocked(r));
+    let att_root = att_root.filter(|r| !crate::attachment_store::collection_blocked(r));
     provider.set_attachment_fetch(att_root.is_some());
     let mut cached = 0usize;
     let account = col.account.clone().unwrap_or_default();
@@ -228,7 +228,7 @@ pub fn sync_with(out: &Path, col: &Collector, seen: &mut Value, cursor: &Value, 
                             }
                             if let Some(root) = att_root.filter(|_| r["is_bulk"] != true) {
                                 let parts = if m.partial { m.attachments.clone() } else { normalize::attachment_parts(&m.raw) };
-                                match crate::attachments::cache_mail(root, &col.source_key, &col.domain, &s(&r["id"]), parts) {
+                                match crate::attachment_store::cache_mail(root, &col.source_key, &col.domain, &s(&r["id"]), parts) {
                                     Ok(n) => cached += n,
                                     Err(e) => warnings.push(format!("{}: attachments not cached: {}", f.name, util::clip(&e, 120))),
                                 }
@@ -343,10 +343,10 @@ mod tests {
         let res = sync_with(&out, &col(), &mut json!({}), &json!({}), &mut fake, Some(root)).unwrap();
         assert_eq!(res["attachments_cached"], 1, "{res}");
         let (id, bulk_id) = (normalize::record_id("main", "INBOX", "1:1"), normalize::record_id("main", "INBOX", "1:2"));
-        let dir = root.join("state/attachments/_cache").join(util::sha256("work_mail_main", 12)).join(crate::attachments::source_digest(&id));
+        let dir = root.join("state/attachments/_cache").join(util::sha256("work_mail_main", 12)).join(crate::attachment_store::source_digest(&id));
         let man = util::read_json(&dir.join("manifest.json"));
         assert_eq!((man["source_id"].as_str(), man["domain"].as_str()), (Some(id.as_str()), Some("work")));
-        assert!(!root.join("state/attachments/_cache").join(util::sha256("work_mail_main", 12)).join(crate::attachments::source_digest(&bulk_id)).exists());
+        assert!(!root.join("state/attachments/_cache").join(util::sha256("work_mail_main", 12)).join(crate::attachment_store::source_digest(&bulk_id)).exists());
         // The snapshot still holds names and sizes only.
         assert!(!util::read_text(&out.join("latest.json")).unwrap().contains("JVBERi0x"));
 

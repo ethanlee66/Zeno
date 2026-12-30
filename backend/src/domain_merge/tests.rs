@@ -1,5 +1,8 @@
 use super::*;
-use crate::{session_store::{self as store, seed_chat, seed_row, seed_runner}, testkit::root_with_domains, todos::Todos};
+use crate::{
+    memory, records::scope::Scope, session_store::{self as store, seed_chat, seed_row, seed_runner}, sources,
+    testkit::root_with_domains, todos::{self, Todos}, util::s,
+};
 use std::collections::{BTreeMap, HashMap};
 
 const FROM: &str = "family";
@@ -82,7 +85,7 @@ fn seed(step: &str, r: &Path) {
             t(r, "memory/archive/family.md", "# family 归档记忆\n- 旧的家庭安排\n");
         }
         "state_dirs" => {
-            let payload = crate::proposals::SessionProposalPayload {
+            let payload = crate::records::card::SessionProposalPayload {
                 repo_path: crate::projects::session_workspace_dir(r, "family", "p_aaaaaaaaaaaa").to_string_lossy().into_owned(), ..Default::default()
             };
             w(r, "state/proposals/family/p_aaaaaaaaaaaa.json", json!({"id": "p_aaaaaaaaaaaa", "kind": "task_session", "domain": "family", "status": "pending_approval",
@@ -283,7 +286,7 @@ fn completeness_every_store_is_moved_or_rewritten() {
     let sdoc = util::read_json(&r.join("config/sources.json"));
     assert_eq!(sdoc["connections"].as_array().unwrap().len(), 5, "family-mail merged into personal-mail");
     // The Feishu connection keeps its realtime streams.
-    let streams = crate::events::stream::public_rows(r, &reg);
+    let streams = crate::events::feishu_stream_rows(r, &reg);
     assert_eq!((streams.len(), &streams[0]["domain"], &streams[0]["profile"]), (1, &json!("personal"), &json!("fam")));
     let gh = sdoc["connections"].as_array().unwrap().iter().find(|c| c["id"] == "family-github").unwrap();
     assert_eq!((gh["workspace"].as_str(), gh["primary"].as_bool()), (Some("personal"), Some(false)));
@@ -315,10 +318,10 @@ fn completeness_every_store_is_moved_or_rewritten() {
     assert!(nov.contains("个人旧事") && nov.contains("十一月旧事"), "{nov}");
     // State: records moved, card hash re-derived for the new domain, queue renamed, cursors re-keyed.
     let card = util::read_json(&r.join("state/proposals/personal/p_aaaaaaaaaaaa.json"));
-    let payload: crate::proposals::SessionProposalPayload = serde_json::from_value(card["payload"].clone()).unwrap();
+    let payload: crate::records::card::SessionProposalPayload = serde_json::from_value(card["payload"].clone()).unwrap();
     assert_eq!(s(&card["content_hash"]), crate::proposals::compute_content_hash("personal", &payload));
     assert!(r.join("state/sessions/queues/todo__personal__abc123.json").is_file() && r.join("state/sessions/queues/session__personal__p_fam01.json").is_file());
-    assert_eq!(crate::dispatch::store::child(r, "c_fam01").unwrap().target.scope(), Some(Scope::session("personal", "p_fam01")));
+    assert_eq!(crate::dispatch_records::child(r, "c_fam01").unwrap().target.scope(), Some(Scope::session("personal", "p_fam01")));
     let mut saved = vec![];
     files_under(&r.join("state/backups"), &mut saved);
     assert!(saved.iter().any(|p| p.ends_with("sessions/chat_children/c_fam01.json")), "saved before it is rewritten");
@@ -333,7 +336,7 @@ fn completeness_every_store_is_moved_or_rewritten() {
     let group = |rel: &str| util::read_json(&r.join("state/task_groups").join(rel));
     let g2 = group("all/g_2.json");
     assert_eq!((s(&g2["card_domains"]["p_aaaaaaaaaaaa"]), s(&g2["card_domains"]["p_dddddddddddd"]), s(&g2["todo_domain"])), ("personal".into(), "work".into(), "personal".into()));
-    assert!(crate::proposals::read_proposal(r, "personal", "p_aaaaaaaaaaaa").unwrap().is_some());
+    assert!(crate::card_store::read_proposal(r, "personal", "p_aaaaaaaaaaaa").unwrap().is_some());
     assert_eq!(group("personal/g_1.json")["card_domains"]["p_aaaaaaaaaaaa"], "personal");
     assert_eq!(group("work/g_3.json")["todo_domain"], "personal");
     let card_dir = crate::projects::session_workspace_dir(r, "personal", "p_aaaaaaaaaaaa");
@@ -533,7 +536,7 @@ fn merge_into_a_normal_non_default_space_appends_domain_memory() {
 fn http_endpoint_dry_run_apply_and_conflict() {
     let root = seeded();
     let r = root.path();
-    let mut api = crate::api::Api::new(r);
+    let mut api = crate::api_context::Api::new(r);
     let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "tag": null})).unwrap();
     assert_eq!(st, 200, "{v}");
     assert!(v["dry_run"] == true && v["plan"]["tag"].is_null() && v["versions"]["domains"].is_string() && v["notices"].is_array());
@@ -637,7 +640,7 @@ fn shared_session_workspace_parent_keeps_other_roots_entries() {
     let mut meta = runner(r, "sess1").meta;
     meta["inputs_dir"] = json!(base.join("family/run-dir/inputs").to_string_lossy());
     seed_runner(r, "sess1", meta, vec![], vec![]);
-    let payload = crate::proposals::SessionProposalPayload { repo_path: base.join("family").to_string_lossy().into_owned(), ..Default::default() };
+    let payload = crate::records::card::SessionProposalPayload { repo_path: base.join("family").to_string_lossy().into_owned(), ..Default::default() };
     w(r, "state/proposals/family/p_bbbbbbbbbbbb.json", json!({"id": "p_bbbbbbbbbbbb", "kind": "task_session", "domain": "family", "status": "executed",
         "content_hash": crate::proposals::compute_content_hash("family", &payload), "payload": payload}));
     let p = plan(r, &args(FROM)).unwrap();
@@ -743,7 +746,7 @@ fn an_abandoned_merge_is_not_resumed() {
 fn http_abandon() {
     let root = seeded();
     let r = root.path();
-    let mut api = crate::api::Api::new(r);
+    let mut api = crate::api_context::Api::new(r);
     let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "abandon": true})).unwrap();
     assert_eq!((st, s(&v["code"])), (404, "not_found".into()), "{v}");
     apply_until(r, &args(FROM), Some(2), &|| Ok(()), &|_| ()).unwrap();

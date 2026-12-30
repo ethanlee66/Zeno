@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
-    dispatch::store::{self, State},
-    proposals::{ChatFollowupRef, CreateSessionProposalInput, SessionExecutionReceipt, SpawnRef},
+    card_store::{read_proposal, update_proposal}, dispatch_records as store,
+    proposals::{self, CreateSessionProposalInput},
+    records::{card::{CREATED_BY_DISPATCH, ChatFollowupRef, SessionExecutionReceipt, SpawnRef}, dispatch::State},
     testkit::root_with_domains,
 };
 use std::collections::BTreeMap;
@@ -14,10 +15,10 @@ impl Env {
         let p = proposals::create_session_proposal(self.r(), CreateSessionProposalInput {
             domain: "work".into(), created_by: "ask_zeno".into(), title: title.into(), prompt: "p".into(), workspace_kind: Some("session_dir".into()), ..Default::default()
         }).unwrap();
-        proposals::update_proposal(self.r(), "work", &p.id, |d| { f(d); true });
+        update_proposal(self.r(), "work", &p.id, |d| { f(d); true });
         p.id
     }
-    fn status(&self, id: &str) -> String { proposals::read_proposal(self.r(), "work", id).unwrap().unwrap().status }
+    fn status(&self, id: &str) -> String { read_proposal(self.r(), "work", id).unwrap().unwrap().status }
     fn events(&self) -> Value { util::read_json(&self.root.join(EVENTS)) }
     /// Every file below the root except locks: path → bytes.
     fn snapshot(&self) -> BTreeMap<String, Vec<u8>> {
@@ -122,7 +123,7 @@ fn a_cut_off_run_is_completed_and_newer_values_win() {
     util::write_json(&r.join(EVENTS), &json!({"coding_loop": {"queue": {"max_running": 2}, "auto_mode": {"max_running": 5, "paused": "yes"}}})).unwrap();
     fs::write(r.join("todos/work.md"), "# Work\n\n## 🟡 进行中\n- [ ] 新写的一条\n").unwrap();
     fs::remove_file(r.join("state/auto_queue.json")).unwrap();
-    proposals::update_proposal(r, "work", &pending, |d| { started(d, "sess-late"); true });
+    update_proposal(r, "work", &pending, |d| { started(d, "sess-late"); true });
     plan.apply(r).unwrap();
     assert_eq!(e.events()["coding_loop"], json!({"queue": {"max_running": 2}}), "a value set since then is kept, a broken one is not carried over");
     assert!(fs::read_to_string(r.join("todos/work.md")).unwrap().contains("新写的一条"));
@@ -147,14 +148,14 @@ fn reported_old_finished_and_zenos_own_sessions_are_left_alone() {
     e.card("早已结束", |d| { ended(d, "b"); d.spawn = spawn("r_2"); });
     e.card("很久没有动静", |d| { started(d, "c"); d.spawn = spawn("r_3"); d.receipt.as_mut().unwrap().executed_at = "2020-01-01T00:00:00+00:00".into(); });
     e.card("主人自己启动", |d| started(d, "d"));
-    let own = e.card("Zeno 正在启动", |d| d.created_by = proposals::CREATED_BY_DISPATCH.into());
+    let own = e.card("Zeno 正在启动", |d| d.created_by = CREATED_BY_DISPATCH.into());
     assert!(migrate(r).unwrap().is_empty() && store::dispatches(r).is_empty());
     assert_eq!(e.status(&own), "pending_approval");
 }
 
 #[test]
 fn a_paired_phone_withdraws_the_notice_of_an_expired_card() {
-    use crate::remote::events::read_after;
+    use crate::attention::read_after;
     let e = env();
     let r = e.r();
     util::write_json(&r.join("config/remote.json"), &json!({"enabled": true, "port": 3724, "allowed_hosts": ["mac.example.ts.net"]})).unwrap();

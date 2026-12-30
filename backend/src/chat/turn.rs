@@ -6,13 +6,15 @@ use super::{
     history::{
         SystemParts, join_system_text, main_context_block, main_record_in_scope, persona_block, relevant_memory_block,
     },
-    read_session, records::NativeHandle, rewind::{self, Rewind}, runs::{DeliveredSteer, SteerMode, SteerSlot},
-    sessions::{new_main_session, persist_main_turn, persist_turn, sweep_main_attachments, sweep_session_attachments, topic_domain},
+    rewind::{self, Rewind}, runs::DeliveredSteer,
+    sessions::{persist_main_turn, persist_turn, sweep_main_attachments, sweep_session_attachments, topic_domain},
     system_context::build_system_context, valid_session_id,
 };
 use crate::{
-    brain::{self, fast, providers}, chat_attachments::{self, ChatAttachment, StoredAttachment, reply_images},
-    events::{self, redact}, i18n::Locale, prompts, task_models, task_session::SESSION_DIR, todos::Todos,
+    brain::{self, fast, providers}, chat_attachments::{self, StoredAttachment, reply_images},
+    chat_log::new_main_session, chat_runs::{SteerMode, SteerSlot}, events::{self, redact}, i18n::Locale, prompts,
+    records::{chat::{ChatAttachment, NativeHandle}, task::SESSION_DIR}, session_store::chat as store_chat,
+    task_models, todos::Todos,
     usage::TokenUsage, util::{self, Lock, Result, first_str, iso_now, s},
 };
 use serde_json::{Value, json};
@@ -121,7 +123,7 @@ impl TraceState {
     pub(super) fn flush_open_thought(&mut self, emit: &mut dyn FnMut(&str, Value), close: bool) {
         if !self.thought_open { return; }
         if self.dirty_bytes > 0 || self.last_emit.is_none() {
-            let clean = util::clip(providers::redact_secrets(&self.raw_open_thought).trim(), MAX_THOUGHT_CHARS.saturating_sub(1));
+            let clean = util::clip(util::redact_secrets(&self.raw_open_thought).trim(), MAX_THOUGHT_CHARS.saturating_sub(1));
             if let Some(cur) = self.thoughts.last_mut() { cur.text = clean; }
             if let Some(cur) = self.thoughts.last().filter(|c| !c.text.is_empty()) {
                 emit("thinking", json!({"id": cur.id, "text": cur.text, "order": cur.order, "at": cur.at}));
@@ -252,7 +254,7 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     let (origin_channel, is_main, now_iso) = (first_str(body, &["channel"]).unwrap_or("desktop").to_string(), session_id == MAIN_SESSION_ID, iso_now());
     let from_owner = origin_channel == "desktop";
     let is_external_channel = !from_owner && followup.is_none();
-    let mut session = match read_session(root, &session_id).map_err(TurnError::msg)? {
+    let mut session = match store_chat::load(root, &session_id).map_err(TurnError::msg)? {
         // A topic keeps the workspace it belongs to, whatever the client sends.
         Some(existing) if !is_main => {
             domain = existing.domain.clone();
@@ -269,7 +271,7 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     // Uploaded attachments are only ever looked up in this (domain-checked) session's own dir.
     let uploaded = chat_attachments::resolve(root, &session_id, &attachment_ids).map_err(bad_attachment)?;
     if !is_main && session.messages.is_empty() && session.title.is_empty() {
-        session.title = if !user_msg.is_empty() { providers::redact_secrets(&user_msg).chars().take(40).collect() }
+        session.title = if !user_msg.is_empty() { util::redact_secrets(&user_msg).chars().take(40).collect() }
             else if let Some(f) = uploaded.iter().find(|a| a.meta.is_file()) { Some(f.meta.name.chars().take(40).collect::<String>()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "文件".into()) }
             else { "图片".into() };
     }
@@ -488,7 +490,7 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
     let failed = st.error.is_some();
     if !failed && !st.handled && !st.cancelled { return Err(TurnError::msg("未能生成有效回复")); }
     let duration_seconds = (ctx.started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
-    let reply_text = providers::redact_secrets(&st.final_text);
+    let reply_text = util::redact_secrets(&st.final_text);
     if !failed && !st.cancelled && reply_text.trim().is_empty() && st.drafts_created.is_empty() && st.spawns.is_empty() {
         return Err(TurnError::coded("empty_response", "模型未生成有效回复，请重试或切换引擎。"));
     }
@@ -504,11 +506,11 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
     let user_rec = match ctx.followup.take() {
         // A follow-up turn stores its report digest, never the server template, and never as an owner message.
         Some(f) => ChatRecord {
-            role: ROLE_SUBAGENT_REPORT.into(), content: providers::redact_secrets(&f.digest), at: ts.clone(), channel: Some(ctx.origin_channel.clone()),
+            role: ROLE_SUBAGENT_REPORT.into(), content: util::redact_secrets(&f.digest), at: ts.clone(), channel: Some(ctx.origin_channel.clone()),
             event_domain: event_domain.clone(), run_id: Some(f.run_id), spawns: f.spawns, ..Default::default()
         },
         None => ChatRecord {
-            role: "user".into(), content: providers::redact_secrets(&ctx.user_msg), at: ts.clone(), channel: Some(ctx.origin_channel.clone()), event_domain: event_domain.clone(),
+            role: "user".into(), content: util::redact_secrets(&ctx.user_msg), at: ts.clone(), channel: Some(ctx.origin_channel.clone()), event_domain: event_domain.clone(),
             attachments: turn_metas(&ctx), run_id: spawn_run.clone(), ..Default::default()
         },
     };
@@ -516,7 +518,7 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
     // clamped to the stored reply, whose leading whitespace `redact_secrets` already trimmed like the offsets did.
     let reply_chars = reply_text.chars().count();
     let steer_recs: Vec<ChatRecord> = st.steers.iter().map(|d| ChatRecord {
-        role: "user".into(), content: providers::redact_secrets(&d.text), at: ts.clone(), channel: Some("desktop".into()),
+        role: "user".into(), content: util::redact_secrets(&d.text), at: ts.clone(), channel: Some("desktop".into()),
         event_domain: event_domain.clone(), steer: true, steer_at: Some(d.at.min(reply_chars)), ..Default::default()
     }).collect();
     let steers_done: Vec<Value> = st.steers.iter().zip(&steer_recs).map(|(d, r)| json!({"steer_id": d.id, "text": r.content, "steer_at": r.steer_at})).collect();

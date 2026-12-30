@@ -2,7 +2,7 @@
 pub mod cards;
 pub mod feishu;
 
-use crate::{http::Http, events::{self, redact}, proposals::ActionProposal, remote::events::{self as attention, Event}, todos::Todos, util::{self, Result}};
+use crate::{attention::{self, Event}, http::Http, events::{self, redact}, records::card::ActionProposal, todos::Todos, util::{self, Result}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Mutex};
@@ -93,20 +93,6 @@ pub fn profile_conflict(root: &Path, profile: &str) -> Option<String> {
     ))
 }
 
-pub fn run_daemon(root: &Path, dry: bool) -> Result<Value> {
-    let cfg = load_config(root);
-    if cfg.enabled {
-        if let Some(reason) = profile_conflict(root, &cfg.feishu.profile) {
-            events::log_error(root, &format!("Feishu private bot refused to start: {reason}"));
-            return Ok(json!({"ok": false, "enabled": false, "config_invalid": true, "reason": reason}));
-        }
-    }
-    match cfg.provider.as_str() {
-        "feishu" | "" => feishu::run_daemon(root, &cfg, dry),
-        other => Err(format!("不支持的 bot provider: {other}")),
-    }
-}
-
 /// With `allow_all_domains == false` the bot is pinned to one domain (`Some("")` = fail closed).
 pub(crate) fn restricted_domain(root: &Path, cfg: &BotConfig) -> Option<String> {
     if cfg.feishu.allow_all_domains { return None; }
@@ -182,7 +168,7 @@ pub fn push_session_finished(root: &Path, proposal: &ActionProposal, label: &str
     attention::emit(root, Event::new("session_finished", &proposal.domain, &proposal.id));
     push_event(root, "session_finished", Some(&proposal.domain), Some(&hash_idem("sesf", &proposal.id)), "task finish push", || cards::session_finished_card(crate::runtime::locale(root), proposal, label, status_label, summary));
 }
-pub fn push_evolution_proposal(root: &Path, proposal: &crate::evolution::EvolutionProposal) {
+pub fn push_evolution_proposal(root: &Path, proposal: &crate::records::evolution::EvolutionProposal) {
     push_event(root, "evolution_proposal", Some(&proposal.scope), Some(&hash_idem("evo", &proposal.id)), "evolution proposal push", || cards::evolution_proposal_card(crate::runtime::locale(root), proposal, None));
 }
 pub fn push_hook_event(root: &Path, domain: &str, title: &str, body_md: &str, idempotency_key: &str) {
@@ -242,7 +228,7 @@ pub fn test_push_api(root: &Path) -> Result<Http> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::testkit;
 
@@ -259,14 +245,14 @@ mod tests {
 
     pub(crate) fn sample_session(domain: &str, id: &str) -> ActionProposal {
         ActionProposal {
-            id: id.into(), kind: crate::proposals::KIND_TASK_SESSION.into(), domain: domain.into(), status: "executed".into(), content_hash: "h".into(), created_by: "test".into(),
-            payload: crate::proposals::SessionProposalPayload { repo_name: "demo".into(), repo_path: "/tmp/demo".into(), title: format!("{domain} task"), prompt: "p".into(), ..Default::default() },
+            id: id.into(), kind: crate::records::card::KIND_TASK_SESSION.into(), domain: domain.into(), status: "executed".into(), content_hash: "h".into(), created_by: "test".into(),
+            payload: crate::records::card::SessionProposalPayload { repo_name: "demo".into(), repo_path: "/tmp/demo".into(), title: format!("{domain} task"), prompt: "p".into(), ..Default::default() },
             ..Default::default()
         }
     }
-    pub(crate) fn sample_evo(scope: &str) -> crate::evolution::EvolutionProposal {
+    pub(crate) fn sample_evo(scope: &str) -> crate::records::evolution::EvolutionProposal {
         serde_json::from_value(json!({
-            "id": format!("evo_{scope}x"), "kind": crate::evolution::KIND_MEMORY_UPDATE, "scope": scope, "title": format!("{scope} memo"),
+            "id": format!("evo_{scope}x"), "kind": crate::records::evolution::KIND_MEMORY_UPDATE, "scope": scope, "title": format!("{scope} memo"),
             "reason": "", "target": "memory", "section_or_skill": "s", "content": "- c", "status": "pending_approval",
             "content_hash": "h", "created_by": "test", "created_at": "", "updated_at": ""
         })).unwrap()
@@ -308,7 +294,7 @@ mod tests {
         assert_eq!(save_config_api(root.path(), &json!({"enabled": false, "feishu": {"profile": "stream_app", "owner_open_id": "ou_test_owner"}})).unwrap().0, 200);
         assert_eq!(test_push_api(root.path()).unwrap().0, 400);
         util::write_json(&root.path().join("config/bot.json"), &json!({"enabled": true, "feishu": {"profile": "work_app", "owner_open_id": "ou_test_owner"}})).unwrap();
-        let doc = run_daemon(root.path(), true).unwrap();
+        let doc = crate::feishu_bot::run_daemon(root.path(), true).unwrap();
         assert_eq!((doc["ok"].as_bool(), doc["config_invalid"].as_bool()), (Some(false), Some(true)));
     }
 

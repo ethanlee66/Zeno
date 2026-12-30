@@ -1,7 +1,7 @@
 //! Whether a phone can reach this computer from outside: asks `https://<saved address>/api/remote/me` the way a phone does
 //! (console port only). No target comes from the caller, redirects and proxies are off, and the certificate must be valid.
-use super::{Channel, config, listener, tailscale};
-use crate::{http::Http, i18n, util::Result};
+use super::{listener, tailscale};
+use crate::{http::Http, i18n, remote_config::{self, Channel}, util::Result};
 use serde_json::{Value, json};
 use std::{error::Error as StdError, io::Read, net::{IpAddr, SocketAddr}, path::Path, time::Duration};
 
@@ -66,7 +66,7 @@ fn probe(host: &str, own_ip: Option<IpAddr>) -> std::result::Result<(u16, String
 }
 
 fn check(root: &Path) -> std::result::Result<(), &'static str> {
-    let cfg = config::load(root).ok().filter(|c| c.enabled).ok_or("remote_disabled")?;
+    let cfg = remote_config::load(root).ok().filter(|c| c.enabled).ok_or("remote_disabled")?;
     if listener(root, Channel::Remote).port != Some(cfg.port) { return Err("listener_not_ready"); }
     let host = &cfg.allowed_hosts[0];
     probe(host, tailscale::own_ip(root, host)).and_then(|(status, body)| classify_reply(status, &body))
@@ -75,7 +75,7 @@ fn check(root: &Path) -> std::result::Result<(), &'static str> {
 /// The name is looked up as usual: a proxy on this computer that answers with a fake address also forwards the connection,
 /// and whoever answers has to prove the name with a valid certificate.
 fn check_tunnel(root: &Path) -> std::result::Result<(), &'static str> {
-    let cfg = config::load(root).ok().filter(|c| c.tunnel.enabled).ok_or("remote_disabled")?;
+    let cfg = remote_config::load(root).ok().filter(|c| c.tunnel.enabled).ok_or("remote_disabled")?;
     if listener(root, Channel::Tunnel).port != Some(cfg.tunnel.port) { return Err("listener_not_ready"); }
     let reply = probe(&cfg.tunnel.host, None);
     reply.and_then(|(status, body)| classify_edge(status, &body).map_or_else(|| classify_reply(status, &body), Err)).map_err(tunnel_reason)
@@ -170,7 +170,7 @@ mod tests {
         let r = root.path();
         let check_api = |body: Value| super::check_api(r, &body).unwrap().1;
         assert_eq!((&check_api(json!({}))["code"], &check_api(json!({"channel": "tunnel"}))["code"]), (&json!("remote_disabled"), &json!("remote_disabled")));
-        util::write_json(&config::path(r), &json!({"enabled": true, "port": 3723, "allowed_hosts": ["pc.example.ts.net"], "tunnel": {"enabled": true, "host": "zeno.example.com"}})).unwrap();
+        util::write_json(&remote_config::path(r), &json!({"enabled": true, "port": 3723, "allowed_hosts": ["pc.example.ts.net"], "tunnel": {"enabled": true, "host": "zeno.example.com"}})).unwrap();
         for body in [json!({}), json!({"channel": "tunnel"})] { assert_eq!(check_api(body)["code"], "listener_not_ready"); }
     }
 }

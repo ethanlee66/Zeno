@@ -1,6 +1,6 @@
 //! Explicit local actions. Native child processes keep timeouts and signal cleanup bounded.
 use crate::{
-    api::Api, http::Http,
+    api_context::Api, http::Http,
     local_path, runtime,
     util::{self, Result, s},
 };
@@ -18,7 +18,7 @@ pub fn sync(root: &Path, raw: &str) -> Result<Value> {
         return Ok(json!({"ok": false, "busy": true, "only": only, "error": "同步正在进行中，请稍候", "message": "另一个同步正在进行"}));
     }
     let result = json!({"ok": out.code == 0, "error": format!("rc={}: {}", out.code, runtime::tail(out.stderr.trim(), 160))});
-    let _ = crate::events::health::update(root, &util::read_json(&root.join("config/events.json")), None, None, Some(&result), false);
+    let _ = crate::health::update(root, &util::read_json(&root.join("config/events.json")), None, None, Some(&result), false);
     Ok(json!({
         "ok": out.code == 0, "only": only,
         "duration_seconds": (start.elapsed().as_secs_f64() * 100.0).round() / 100.0,
@@ -49,7 +49,7 @@ pub fn router(root: &Path, mode: &str, body: &Value) -> Result<Value> {
         let _ = std::fs::create_dir_all(&state_dir);
         let open = |ext| OpenOptions::new().create(true).append(true).open(state_dir.join(format!("{stem}.{ext}.log"))).map_err(|e| e.to_string());
         let mut env = runtime::environment(root);
-        runtime::strip_env(&mut env, crate::runners::RUNNER_STRIP_ENV);
+        runtime::strip_env(&mut env, crate::records::runner::RUNNER_STRIP_ENV);
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..]).current_dir(root).env_clear().envs(env)
             .stdin(Stdio::null()).stdout(Stdio::from(open("out")?)).stderr(Stdio::from(open("err")?));

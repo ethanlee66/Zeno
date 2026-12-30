@@ -42,7 +42,7 @@ fn is_deliverable(path: &str) -> bool {
 fn is_attachment(path: &str, file: bool) -> bool {
     let Some(rest) = path.strip_prefix("/api/chat/attachments/") else { return false };
     let (session, id) = rest.split_once('/').map_or((rest, None), |(s, id)| (s, Some(id)));
-    session.trim() == session && crate::chat::valid_session_id(session) && id.is_some() == file && id.is_none_or(crate::chat_attachments::valid_id)
+    session.trim() == session && crate::records::chat::valid_session_id(session) && id.is_some() == file && id.is_none_or(crate::chat_attachments::valid_id)
 }
 
 /// `/api/proposals/<domain>/<id>/design` (the plan, `action` = `None`) or `…/design/<action>`: ids of plain store characters.
@@ -53,7 +53,7 @@ fn is_design(path: &str, action: Option<&str>) -> bool {
         [d, i, "design", a] => (d, i, Some(a)),
         _ => return false,
     };
-    given == action && [domain, id].into_iter().all(crate::util::valid_store_id) && crate::proposals::valid_proposal_id(id)
+    given == action && [domain, id].into_iter().all(crate::util::valid_store_id) && crate::records::card::valid_proposal_id(id)
 }
 
 /// `…/design/approve`: like a card, only the version on the phone's screen may be approved.

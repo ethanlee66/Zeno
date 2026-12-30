@@ -5,18 +5,17 @@ use super::{
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     codex_app::{CodexAppError, CodexEventSink, CodexMcpConfig, CodexToolEvent, CodexTurnRequest},
     events::SessionEventRecorder,
-    managed_cli::{self, ManagedSessionMeta, TurnOutput},
-    model_cache::{CliModel, ModelList, locked, saved_default_models},
+    managed_cli::{self, TurnOutput},
+    model_cache::saved_default_models,
     questions::{Question, choice_text},
     resident::{self, Profile},
-    RUNNER_STRIP_ENV, trim_opt, valid_model_token, valid_option_token, worktree_mgr,
+    RUNNER_STRIP_ENV, trim_opt, turn_steers::TurnSteers, valid_model_token, valid_option_token,
 };
 use crate::{
-    brain::providers,
+    brain::providers::{self, codex::{find_binary, runner_cfg}, model_list::{CliModel, ModelList, locked}},
     events::redact,
-    i18n::Locale,
-    runtime,
-    sessions::steer::TurnSteers,
+    git_tools, i18n::Locale,
+    records::runner::ManagedSessionMeta, runtime,
     util::{self, Result, expand, first_str, s},
 };
 use serde::Deserialize;
@@ -137,28 +136,6 @@ fn cached_codex_models() -> Vec<(String, Option<String>)> {
     items
 }
 
-fn runner_cfg(root: &Path) -> Value {
-    runtime::config(root)["task_runner"]["runners"]["codex"].clone()
-}
-
-pub fn find_binary(root: &Path) -> Result<PathBuf> {
-    let cfg = runner_cfg(root);
-    let configured = s(&cfg["binary"]);
-    if let Some(raw) = trim_opt(Some(&configured)) {
-        return providers::resolve_binary(root, raw)
-            .ok_or_else(|| format!("config/runtime.json 配置的 codex binary 不存在：{}", expand(raw).display()));
-    }
-    if let Some(doc) = util::read_json_opt(&root.join("config/brain.json")).ok().flatten()
-        && s(&doc["provider"]).trim().eq_ignore_ascii_case("codex")
-        && let Some(raw) = trim_opt(doc["binary"].as_str())
-    {
-        return providers::resolve_binary(root, raw)
-            .ok_or_else(|| format!("config/brain.json 配置的 codex binary 不存在：{}", expand(raw).display()));
-    }
-    providers::resolve_binary(root, "codex")
-        .ok_or_else(|| "未找到 codex CLI（已检查 PATH 与常用目录），请先安装 Codex CLI，或在「设置 → 常规 → 网络与快捷键」补充额外 PATH，或在 config/runtime.json 配置 task_runner.runners.codex.binary".into())
-}
-
 /// Efforts offered while a model's own list is unknown.
 fn effort_option() -> ModelOptionDesc {
     ModelOptionDesc {
@@ -233,7 +210,7 @@ pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path
         } else {
             args.push("--dangerously-bypass-approvals-and-sandbox".into());
         }
-        if meta.workspace_kind == crate::task_session::SESSION_DIR {
+        if meta.workspace_kind == crate::records::task::SESSION_DIR {
             args.push("--skip-git-repo-check".into());
         }
         append_bound_mcp_args(root, meta, &mut args);
@@ -249,7 +226,7 @@ pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path
     } else {
         args.push("--dangerously-bypass-approvals-and-sandbox".into());
     }
-    if meta.workspace_kind == crate::task_session::SESSION_DIR {
+    if meta.workspace_kind == crate::records::task::SESSION_DIR {
         args.push("--skip-git-repo-check".into());
     }
     append_bound_mcp_args(root, meta, &mut args);
@@ -496,7 +473,7 @@ impl TaskRunner for CodexRunner {
             supports_model_catalog: true,
             supports_open_external: false,
             supports_read_only: false,
-            worktree_root: Some(worktree_mgr::default_worktree_root(root)),
+            worktree_root: Some(git_tools::default_worktree_root(root)),
         }
     }
 
@@ -597,7 +574,7 @@ next '"cursor":"p2"'
 still_open
 echo '{"method":"account/updated","params":{}}'
 echo '{"id":4,"result":{"data":[{"model":"claude-b","displayName":"B","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"none"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"},{"model":"plain-c","displayName":"C","hidden":false,"supportedReasoningEfforts":[],"defaultReasoningEffort":"medium"}],"nextCursor":null}}'
-while :; do sleep 0.1; done
+exec sleep 120
 "#;
 
     fn model(id: &str, label: &str, efforts: &[&str], default: Option<&str>) -> CliModel {

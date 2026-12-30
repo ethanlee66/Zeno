@@ -2,35 +2,29 @@
 //!
 //! Bridges Todo Workbench sessions onto pluggable `TaskRunner` adapters (`agy`, `codex`, `claude`,
 //! `opencode`, `fast`, `external:*`) with:
-//! - per-todo serialized dispatch locking (`queue::dispatch_lock`);
+//! - per-todo serialized dispatch locking (`session_queue::dispatch_lock`);
 //! - persistent server-side FIFO turn queuing (`Enter` queues while running; `interrupt: true` / `⌘+Enter`
 //!   stops the active turn and sends immediately);
 //! - zero-overhead automatic continuation when a managed CLI worker or external runner finishes a turn.
 pub mod changes;
+pub(crate) mod dispatched;
 pub mod queue;
 mod rewind;
+pub mod settle;
 pub mod steer;
 
 use crate::{
-    http::Http,
-    artifacts, dispatch, next_input,
+    card_store, http::Http,
+    artifacts, dispatch_records::hooks,
     projects,
-    proposals::{self, ActionProposal, Speaker},
-    runners::managed_cli::ManagedSessionMeta,
-    todo_card,
+    proposals::{self, Speaker},
+    records::{card::{ActionProposal, KIND_TASK_SESSION, valid_proposal_id}, scope::Scope},
+    session_queue, todo_card,
     todos::Todos,
-    util::{self, Result, s},
+    util::{Result, s},
 };
 use serde_json::{Value, json};
 use std::path::Path;
-
-/// What messages are serialized and queued by: a to-do (whichever session runs it now), or a session without a to-do.
-/// A session linked to a to-do always resolves to the to-do, so both ways in share one queue.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Scope {
-    Todo { domain: String, todo_id: String },
-    Session { domain: String, proposal_id: String },
-}
 
 /// Who sends a message. The HTTP API only ever sends as the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,36 +35,6 @@ pub enum Origin<'a> {
 }
 
 impl Scope {
-    pub fn todo(domain: &str, todo_id: &str) -> Self { Self::Todo { domain: domain.into(), todo_id: todo_id.into() } }
-    pub fn session(domain: &str, proposal_id: &str) -> Self { Self::Session { domain: domain.into(), proposal_id: proposal_id.into() } }
-
-    /// The scope of an existing session.
-    pub fn of(p: &ActionProposal) -> Self {
-        match p.todo_id.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-            Some(tid) => Self::todo(&p.domain, tid),
-            None => Self::session(&p.domain, &p.id),
-        }
-    }
-
-    pub fn domain(&self) -> &str { match self { Self::Todo { domain, .. } | Self::Session { domain, .. } => domain } }
-    pub fn todo_id(&self) -> Option<&str> { match self { Self::Todo { todo_id, .. } => Some(todo_id), _ => None } }
-    pub fn proposal_id(&self) -> Option<&str> { match self { Self::Session { proposal_id, .. } => Some(proposal_id), _ => None } }
-
-    /// File name of the scope's queue and locks; `None` for ids that do not belong in a path.
-    pub(crate) fn stem(&self) -> Option<String> {
-        if !util::valid_store_id(self.domain()) { return None; }
-        match self {
-            Self::Todo { domain, todo_id } => artifacts::valid_todo_id(todo_id).then(|| format!("todo__{domain}__{todo_id}")),
-            Self::Session { domain, proposal_id } => proposals::valid_proposal_id(proposal_id).then(|| format!("session__{domain}__{proposal_id}")),
-        }
-    }
-
-    /// `(kind, domain, id)` of a [`Scope::stem`], also when more follows (a file extension).
-    pub(crate) fn split_stem(name: &str) -> Option<(&str, &str, &str)> {
-        let (kind, rest) = name.split_once("__").filter(|(k, _)| matches!(*k, "todo" | "session"))?;
-        rest.split_once("__").map(|(domain, id)| (kind, domain, id))
-    }
-
     /// The scope a request names. `todo_id` wins: the console also sends the session it shows.
     pub fn resolve(root: &Path, domain: &str, todo_id: &str, proposal_id: &str) -> Result<std::result::Result<Self, Http>> {
         let store = Todos::new(root);
@@ -79,9 +43,9 @@ impl Scope {
         };
         let (todo_id, proposal_id) = (todo_id.trim(), proposal_id.trim());
         if todo_id.is_empty() && !proposal_id.is_empty() {
-            if !proposals::valid_proposal_id(proposal_id) { return Ok(Err(crate::http::error(400, "proposal_id 格式无效"))); }
-            return Ok(match proposals::read_proposal(root, &domain, proposal_id)? {
-                Some(p) if p.kind == proposals::KIND_TASK_SESSION => Ok(Self::of(&p)),
+            if !valid_proposal_id(proposal_id) { return Ok(Err(crate::http::error(400, "proposal_id 格式无效"))); }
+            return Ok(match card_store::read_proposal(root, &domain, proposal_id)? {
+                Some(p) if p.kind == KIND_TASK_SESSION => Ok(Self::of(&p)),
                 _ => Err(crate::http::error(404, format!("proposal_id {proposal_id} 不属于域 {domain}"))),
             });
         }
@@ -109,36 +73,9 @@ impl Scope {
     pub(crate) fn current_session(&self, root: &Path) -> Result<Option<ActionProposal>> {
         match self {
             Self::Todo { domain, todo_id } => proposals::reusable_session(root, domain, todo_id, None),
-            Self::Session { domain, proposal_id } => proposals::read_proposal(root, domain, proposal_id),
+            Self::Session { domain, proposal_id } => card_store::read_proposal(root, domain, proposal_id),
         }
     }
-}
-
-fn non_empty(v: &Option<String>) -> Option<&str> { v.as_deref().map(str::trim).filter(|s| !s.is_empty()) }
-fn meta_domain(meta: &ManagedSessionMeta) -> Option<&str> { non_empty(&meta.domain).filter(|d| !d.eq_ignore_ascii_case("all")) }
-
-/// Whose messages a stored session gets; `None` for one that belongs to no task.
-fn meta_scope(meta: &ManagedSessionMeta) -> Option<Scope> {
-    let domain = meta_domain(meta)?;
-    non_empty(&meta.todo_id).map(|id| Scope::todo(domain, id)).or_else(|| non_empty(&meta.proposal_id).map(|id| Scope::session(domain, id)))
-}
-
-/// Hook invoked at the end of `managed_cli::run_worker` so finished turns settle their proposal summary
-/// immediately and drain any queued follow-up turn without waiting for a browser SSE connection.
-pub fn on_managed_turn_finished(root: &Path, meta: &ManagedSessionMeta) {
-    let Some(dom) = meta_domain(meta) else { return };
-    let harvested = non_empty(&meta.proposal_id).is_some_and(|pid| crate::runners::managed_cli::poll_status(root, &meta.session_id, 200)
-        .is_ok_and(|snap| proposals::harvest_stream_completion(root, dom, pid, &snap)));
-    if harvested { return; }
-    if let Some(scope) = meta_scope(meta) { queue::on_turn_settled(root, &scope, meta.state.as_str()); }
-}
-
-/// Hook invoked by `proposals::persist_harvest` so both managed CLI and external runners (`external:*`)
-/// drain queued turns on completion (or pause non-empty queues on failure/cancellation). The dispatch record of the
-/// finished turn is settled first: the next queued turn overwrites the session's saved result.
-pub fn on_proposal_harvested(root: &Path, prop: &ActionProposal, normalized_status: &str, text: Option<&str>) {
-    dispatch::on_harvested(root, prop, text);
-    queue::on_turn_settled(root, &Scope::of(prop), normalized_status);
 }
 
 /// Request keys only [`send_as`]'s own callers may set.
@@ -180,18 +117,13 @@ fn send_card_action(root: &Path, scope: &Scope, id: &str, body: &Value) -> Resul
     sent
 }
 
-/// Who worded a message of the owner's side. The text decides, so an action stays Zeno's words when it is queued, retried
-/// or sent again, and becomes the owner's once they change it. With unreadable cards it counts as Zeno's: that unlocks
-/// nothing.
+/// Who worded a message of the owner's side ([`todo_card::worded_by_zeno`]).
 fn speaker_of(root: &Path, scope: &Scope, body: &Value) -> Speaker<'static> {
-    let Scope::Todo { domain, todo_id } = scope else { return Speaker::Owner };
-    let message = s(&body["message"]);
-    let from_card = todo_card::worded(root, domain, todo_id).map_or(true, |all| all.iter().any(|t| next_input::same_text(t, &message)));
-    if from_card { Speaker::Card } else { Speaker::Owner }
+    if todo_card::worded_by_zeno(root, scope, body) { Speaker::Card } else { Speaker::Owner }
 }
 
 /// Sends one message into `scope`:
-/// - Serialized per scope via `queue::dispatch_lock` so concurrent sends or settle hooks never double-pop or spawn
+/// - Serialized per scope via `session_queue::dispatch_lock` so concurrent sends or settle hooks never double-pop or spawn
 ///   duplicate sessions.
 /// - When no turn is running (and queue has no paused backlog): starts or resumes the session immediately (`mode: "started" | "followup"`).
 /// - When a turn is running and `interrupt != true` (default `Enter`): enqueues into the persistent FIFO turn queue (`mode: "queued"`).
@@ -202,13 +134,13 @@ fn speaker_of(root: &Path, scope: &Scope, body: &Value) -> Speaker<'static> {
 ///   unpauses any queue. The owner only: a dispatch waits for the running turn.
 pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Result<Http> {
     settle_finished_turn(root, scope);
-    let _dispatch_guard = queue::dispatch_lock(root, scope)?;
+    let _dispatch_guard = session_queue::dispatch_lock(root, scope)?;
     let mut body = with_default_model(root, scope, body)?;
     if let Origin::Dispatch(id) = origin { body["dispatch_id"] = json!(id); }
     let body = &body;
     let active = scope.active(root);
     let with_queue = |(code, mut resp): Http| {
-        if let Some(obj) = resp.as_object_mut() { obj.insert("queue".into(), json!(queue::load_queue(root, scope))); }
+        if let Some(obj) = resp.as_object_mut() { obj.insert("queue".into(), json!(session_queue::load_queue(root, scope))); }
         (code, resp)
     };
 
@@ -216,11 +148,11 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
     if origin == Origin::Owner && body["interrupt"] == true {
         stop_active_turn(root, scope);
         let sent = send_now(root, scope, body, speaker_of(root, scope, body))?;
-        if sent.0 == 200 { queue::unpause_if_present(root, scope); }
+        if sent.0 == 200 { session_queue::unpause_if_present(root, scope); }
         return Ok(with_queue(sent));
     }
 
-    let cur_queue = queue::load_queue(root, scope);
+    let cur_queue = session_queue::load_queue(root, scope);
     // A dispatch also waits behind messages that are already queued: it must not overtake the owner's.
     let behind = if origin == Origin::Owner { cur_queue.paused && !cur_queue.items.is_empty() } else { !cur_queue.items.is_empty() };
     if active.is_some() || behind {
@@ -231,7 +163,7 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
             Ok(q_view) => q_view,
             Err(http) => return Ok(http),
         };
-        if let Origin::Dispatch(id) = origin { dispatch::on_queued(root, id, &q_view); }
+        if let Origin::Dispatch(id) = origin { hooks::on_queued(root, id, &q_view); }
         // Re-check under `dispatch_lock`: if the active turn finished right as we enqueued, drain immediately!
         if !q_view.paused && scope.active(root).is_none()
             && let Some(dispatched) = queue::drain_next_under_dispatch_lock(root, scope)?
@@ -239,7 +171,7 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
             return Ok(with_queue((200, dispatched)));
         }
         let active_prop = active
-            .and_then(|(pid, _, _)| proposals::read_proposal(root, scope.domain(), &pid).ok().flatten())
+            .and_then(|(pid, _, _)| card_store::read_proposal(root, scope.domain(), &pid).ok().flatten())
             .map(|p| {
                 let mut v = json!(p);
                 v["session_active"] = json!(true);
@@ -249,16 +181,26 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
     }
     match origin {
         Origin::Owner => send_now(root, scope, body, speaker_of(root, scope, body)),
-        Origin::Dispatch(id) => dispatch::send_queued(root, scope, id, body),
+        Origin::Dispatch(id) => dispatched::send_queued(root, scope, id, body),
     }.map(with_queue)
+}
+
+/// `POST /api/proposals/session/stop` `{domain, id}`: stops the running turn ([`proposals::stop_session`]); what waits in
+/// the session's queue is held.
+pub fn stop_api(root: &Path, body: &Value) -> Result<Http> {
+    let stopped = match proposals::stop_session(root, body)? { Ok(stopped) => stopped, Err(http) => return Ok(http) };
+    queue::pause_if_non_empty(root, &Scope::of(&stopped.card), "cancelled");
+    let mut card = json!(stopped.card);
+    card["session_active"] = json!(false);
+    Ok((200, json!({"ok": true, "proposal": card, "result": stopped.result})))
 }
 
 /// Stops the turn that runs in `scope` for a message the owner wants sent now; `false` when none runs.
 fn stop_active_turn(root: &Path, scope: &Scope) -> bool {
     let Some((active_pid, _, _)) = scope.active(root) else { return false };
     // Before the stop, which would otherwise record a dispatched turn as stopped by the owner.
-    dispatch::on_interrupted(root, scope.domain(), &active_pid);
-    let _ = proposals::stop_session_api(root, &json!({"domain": scope.domain(), "id": active_pid}));
+    hooks::on_interrupted(root, scope.domain(), &active_pid);
+    let _ = stop_api(root, &json!({"domain": scope.domain(), "id": active_pid}));
     true
 }
 
@@ -282,7 +224,7 @@ pub(crate) fn send_now(root: &Path, scope: &Scope, body: &Value, speaker: Speake
 fn settle_finished_turn(root: &Path, scope: &Scope) {
     let Ok(Some(p)) = scope.current_session(root) else { return };
     if let Some(snap) = proposals::probe_session(root, &p) && !crate::runners::is_active(&snap) {
-        proposals::harvest_stream_completion(root, &p.domain, &p.id, &snap);
+        settle::harvest_stream_completion(root, &p.domain, &p.id, &snap);
     }
 }
 
@@ -298,7 +240,7 @@ fn with_default_model(root: &Path, scope: &Scope, body: &Value) -> Result<Value>
     obj.remove("model_source");
     if obj.remove("follow_default") != Some(json!(true)) { return Ok(out); }
     for k in ["runner_id", "provider", "model", "model_options"] { obj.remove(k); }
-    let doc = proposals::read_proposal(root, domain, pid)?;
+    let doc = card_store::read_proposal(root, domain, pid)?;
     let runner = doc.as_ref().and_then(|d| d.receipt.as_ref()).map(|r| r.runner_id.clone()).unwrap_or_default();
     if let Some(d) = doc.filter(|_| runner == crate::runners::active_runner_id(root)) {
         let (sel, source) = crate::task_models::resolve(root, d.payload.kind(), None);
@@ -369,7 +311,7 @@ mod tests {
             }
         })).unwrap();
 
-        let (_, models_doc) = crate::runners::models_api(r, None).unwrap();
+        let (_, models_doc) = crate::task_models::models_api(r, None).unwrap();
         let all_provs = models_doc["all_providers"].as_array().unwrap();
         assert!(all_provs.iter().any(|p| p["runner_id"] == "fast" && p["driver"] == "fast"), "{all_provs:?}");
 
@@ -382,7 +324,7 @@ mod tests {
         assert_eq!((c1, o1["mode"].as_str()), (200, Some("started")), "{o1}");
         let sid = s(&o1["proposal"]["receipt"]["session_id"]);
 
-        let w1 = crate::runners::run_worker(r, &sid).unwrap();
+        let w1 = crate::turn_host::run_worker(r, &sid).unwrap();
         assert_eq!(w1["ok"], true, "{w1}");
 
         let drafts = crate::outbox::list_filtered(r, Some("work"), Some("draft"), Some(&tid)).unwrap();
@@ -401,7 +343,7 @@ mod tests {
             "message": "再补充下周四复盘",
         })).unwrap();
         assert_eq!((c2, o2["mode"].as_str()), (200, Some("followup")), "{o2}");
-        let w2 = crate::runners::run_worker(r, &sid).unwrap();
+        let w2 = crate::turn_host::run_worker(r, &sid).unwrap();
         assert_eq!(w2["ok"], true, "{w2}");
         // The picture the reply shows is stored with it.
         let reply = crate::runners::managed_cli::read_messages(r, &sid, 1).remove(0);
@@ -468,9 +410,9 @@ mod tests {
         assert_eq!(orm["queue"]["items"].as_array().unwrap().len(), 1);
 
         // 3. Finish Turn 1 -> `on_managed_turn_finished` automatically harvests Turn 1 AND pops Turn 2 into Running!
-        let w1 = crate::runners::run_worker(r, &sid).unwrap();
+        let w1 = crate::turn_host::run_worker(r, &sid).unwrap();
         assert_eq!(w1["ok"], true, "{w1}");
-        let q_after_drain = queue::load_queue(r, &Scope::todo("work", &tid));
+        let q_after_drain = crate::session_queue::load_queue(r, &Scope::todo("work", &tid));
         assert!(q_after_drain.items.is_empty(), "queued item auto-popped on Turn 1 completion");
         let meta_turn2 = crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap();
         assert_eq!(meta_turn2.turn_count, 2);
@@ -484,15 +426,15 @@ mod tests {
         })).unwrap();
         assert_eq!(oq3["mode"], "queued");
         let pid = s(&o1["proposal"]["id"]);
-        let (cs, _) = proposals::stop_session_api(r, &json!({"domain": "work", "id": pid})).unwrap();
+        let (cs, _) = crate::sessions::stop_api(r, &json!({"domain": "work", "id": pid})).unwrap();
         assert_eq!(cs, 200);
-        let q_paused = queue::load_queue(r, &Scope::todo("work", &tid));
+        let q_paused = crate::session_queue::load_queue(r, &Scope::todo("work", &tid));
         assert!(q_paused.paused && q_paused.items.len() == 1, "{q_paused:?}");
 
         // 5. Resume queue -> unpauses and dispatches Turn 3 immediately!
         let (cres, ores) = queue::resume_api(r, &json!({"domain": "work", "todo_id": tid})).unwrap();
         assert_eq!((cres, ores["dispatched"].as_bool()), (200, Some(true)), "{ores}");
-        assert!(queue::load_queue(r, &Scope::todo("work", &tid)).items.is_empty());
+        assert!(crate::session_queue::load_queue(r, &Scope::todo("work", &tid)).items.is_empty());
 
         // 6. While Turn 3 is Running, `interrupt: true` (`⌘/Ctrl + Enter`) stops Turn 3 and immediately sends Turn 4!
         let (cint, oint) = send_api(r, &json!({
@@ -554,7 +496,7 @@ mod tests {
 
         // The target workspace picks the row; a git repo is a code task.
         let (mode, p4) = send(json!({"proposal_id": p3.id, "follow_default": true, "repo": "svc", "use_worktree": true}));
-        assert_eq!((mode.as_str(), of(&p4), p4.payload.kind()), ("started", row(opus, "", "type_default"), crate::task_session::WORKTREE));
+        assert_eq!((mode.as_str(), of(&p4), p4.payload.kind()), ("started", row(opus, "", "type_default"), crate::records::task::WORKTREE));
         let (mode, p) = send(json!({"proposal_id": p4.id, "follow_default": true}));
         assert_eq!((mode.as_str(), &p.id, of(&p)), ("followup", &p4.id, row(opus, "", "type_default")), "an existing code session keeps its kind");
         set_runner_models(r, "external:mock", json!({"default": {"provider": "antigravity", "model": neon}, "general": "runner_default"}));
@@ -589,14 +531,14 @@ mod tests {
         let stored = util::read_json(&r.join(format!("state/sessions/queues/todo__work__{tid}.json")))["items"][0]["payload"].clone();
         assert_eq!((&stored["provider"], &stored["model_options"], stored.get("follow_default")), (&json!("claude"), &json!({"effort": "low"}), None));
         general("sonnet");
-        crate::runners::run_worker(r, &sid).unwrap();
-        let state = || (crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap(), proposals::read_proposal(r, "work", &pid).unwrap().unwrap());
+        crate::turn_host::run_worker(r, &sid).unwrap();
+        let state = || (crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap(), card_store::read_proposal(r, "work", &pid).unwrap().unwrap());
         let (meta, card) = state();
         assert_eq!((meta.turn_count, meta.model.as_deref(), card.payload.model.as_deref(), card.payload.model_source.as_str()), (2, Some("opus"), Some("opus"), "type_default"));
         // An owner pick on a follow-up is explicit; repeating the current values keeps the source.
-        crate::runners::run_worker(r, &sid).unwrap();
+        crate::turn_host::run_worker(r, &sid).unwrap();
         assert_eq!(send(json!({"provider": "claude", "model": "opus", "model_options": {"effort": "low"}}))["proposal"]["payload"]["model_source"], "type_default");
-        crate::runners::run_worker(r, &sid).unwrap();
+        crate::turn_host::run_worker(r, &sid).unwrap();
         assert_eq!(send(json!({"provider": "claude", "model": "haiku", "model_options": {}, "model_source": "type_default"}))["proposal"]["payload"]["model_source"], "explicit", "a client cannot claim a source");
         assert_eq!(state().0.model.as_deref(), Some("haiku"));
     }
@@ -623,7 +565,7 @@ JSON
             let (code, out) = send_api(r, &json!({"domain": "work", "todo_id": tid, "runner_id": "agy", "message": msg, "suggestion": clicked})).unwrap();
             assert_eq!(code, 200, "{out}");
             let sid = s(&out["proposal"]["receipt"]["session_id"]);
-            let w = crate::runners::run_worker(r, &sid).unwrap();
+            let w = crate::turn_host::run_worker(r, &sid).unwrap();
             assert_eq!(w["ok"], true, "{w}");
             (sid, fs::read_to_string(&log).unwrap())
         };
@@ -654,7 +596,7 @@ JSON
         let tid = s(&Todos::new(r).add("work", "triage", "P1", "取单接口去重", &json!({})).unwrap()["todo"]["id"]);
         let code = r.join("code/svc");
         fs::create_dir_all(&code).unwrap();
-        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] { crate::verify::git_snap::tests::g(&code, args); }
+        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] { crate::git_tools::tests::g(&code, args); }
         write_repos(r, json!([{"workspace": "work", "name": "svc", "path": code}]));
         let fake = write_exec_script(r, "fake-agy.sh", "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then echo 'gemini-4-neon'; exit 0; fi\ncat > /dev/null\ncat <<'JSON'\n{\"event\":\"init\",\"init\":{\"conversation_id\":\"conv-1\"}}\n{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"好了。\"}}\nJSON\n");
         util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "agy", "runners": {"agy": {"binary": fake}}}})).unwrap();
@@ -667,7 +609,7 @@ JSON
         let click = |id: &str| {
             let (code, out) = send_api(r, &json!({"domain": "work", "todo_id": tid, "runner_id": "agy", "card_action": id, "workspace_kind": "session_dir"})).unwrap();
             assert_eq!(code, 200, "{out}");
-            crate::runners::run_worker(r, &s(&out["proposal"]["receipt"]["session_id"])).unwrap();
+            crate::turn_host::run_worker(r, &s(&out["proposal"]["receipt"]["session_id"])).unwrap();
             let p = &out["proposal"];
             (s(&p["id"]), s(&p["payload"]["workspace_kind"]), s(&p["payload"]["repo_name"]))
         };
@@ -689,7 +631,7 @@ JSON
         let r = tmp.path();
         let code = r.join("code/svc");
         fs::create_dir_all(&code).unwrap();
-        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] { crate::verify::git_snap::tests::g(&code, args); }
+        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] { crate::git_tools::tests::g(&code, args); }
         write_repos(r, json!([{"workspace": "work", "name": "svc", "path": code}]));
         let log = r.join("turns.log");
         let fake = write_exec_script(r, "fake-agy.sh", &format!("#!/bin/sh\nif [ \"$1\" = \"models\" ]; then echo 'gemini-4-neon'; exit 0; fi\ncat > '{}'\ncat <<'JSON'\n{{\"event\":\"init\",\"init\":{{\"conversation_id\":\"conv-1\"}}}}\n{{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",\"response\":\"好了。\"}}}}\nJSON\n", log.display()));
@@ -720,7 +662,7 @@ JSON
         };
         let files = |p: &Value| p["payload"]["inputs"].as_array().unwrap().iter().map(|i| s(&i["name"])).collect::<Vec<_>>();
         let run = |out: &Value| {
-            crate::runners::run_worker(r, &s(&out["proposal"]["receipt"]["session_id"])).unwrap();
+            crate::turn_host::run_worker(r, &s(&out["proposal"]["receipt"]["session_id"])).unwrap();
             fs::read_to_string(&log).unwrap()
         };
 
@@ -785,11 +727,11 @@ JSON
         assert_eq!(queue::remove_api(r, &json!({"domain": "work", "todo_id": tid, "id": recalled})).unwrap().0, 200);
         assert_eq!(used(), [true, true, false, false], "a recalled click can be used again");
         let sid = s(&out["proposal"]["receipt"]["session_id"]);
-        for _ in 0..2 { crate::runners::run_worker(r, &sid).unwrap(); }
+        for _ in 0..2 { crate::turn_host::run_worker(r, &sid).unwrap(); }
         assert_eq!(click("a3").0, 200);
         // The same text sent again without a click (a retry) stays Zeno's; once changed it is the owner's.
         assert_eq!(click("a4").1["mode"], "queued");
-        let waiting = queue::load_queue(r, &Scope::todo("work", &tid)).items[0].id.clone();
+        let waiting = crate::session_queue::load_queue(r, &Scope::todo("work", &tid)).items[0].id.clone();
         let as_queued = |text: &str| {
             let out = queue::update_api(r, &json!({"domain": "work", "todo_id": tid, "id": waiting, "message": text})).unwrap();
             assert_eq!(out.0, 200, "{out:?}");
@@ -797,9 +739,9 @@ JSON
         };
         assert_eq!((as_queued(texts[3]), as_queued("只整理登录的用例")), (true, false));
         assert_eq!(queue::remove_api(r, &json!({"domain": "work", "todo_id": tid, "id": waiting})).unwrap().0, 200);
-        crate::runners::run_worker(r, &sid).unwrap();
+        crate::turn_host::run_worker(r, &sid).unwrap();
         assert_eq!(send_api(r, &json!({"domain": "work", "todo_id": tid, "message": "以后先列方案再动手"})).unwrap().0, 200);
-        crate::runners::run_worker(r, &sid).unwrap();
+        crate::turn_host::run_worker(r, &sid).unwrap();
 
         let turns = fs::read_to_string(&log).unwrap();
         assert_eq!(turns.matches("TURN locked=").count(), 4, "{turns}");
@@ -842,7 +784,7 @@ JSON
         let sid = s(&o1["proposal"]["receipt"]["session_id"]);
         let pid = s(&o1["proposal"]["id"]);
         assert!(r.join(format!("state/runner_sessions/{sid}/turns/turn-1.prompt.raw")).is_file());
-        assert_eq!(crate::runners::run_worker(r, &sid).unwrap()["ok"], true);
+        assert_eq!(crate::turn_host::run_worker(r, &sid).unwrap()["ok"], true);
         assert!(!r.join(format!("state/runner_sessions/{sid}/turns/turn-1.prompt.raw")).exists(), "raw handoff file must be deleted on pickup");
 
         // Turn 2: follow-up bare key + Turn 3 queued while Turn 2 is running.
@@ -850,8 +792,8 @@ JSON
         assert_eq!((c2, o2["mode"].as_str()), (200, Some("followup")), "{o2}");
         let (c3, o3) = send_api(r, &json!({"domain": "work", "todo_id": tid, "message": key3})).unwrap();
         assert_eq!((c3, o3["mode"].as_str()), (200, Some("queued")), "{o3}");
-        assert_eq!(crate::runners::run_worker(r, &sid).unwrap()["ok"], true);
-        assert_eq!(crate::runners::run_worker(r, &sid).unwrap()["ok"], true);
+        assert_eq!(crate::turn_host::run_worker(r, &sid).unwrap()["ok"], true);
+        assert_eq!(crate::turn_host::run_worker(r, &sid).unwrap()["ok"], true);
 
         let captured = fs::read_to_string(&log_prompts).unwrap();
         for key in [key1, key2, key3] {

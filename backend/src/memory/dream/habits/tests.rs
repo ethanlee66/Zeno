@@ -170,7 +170,7 @@ fn the_model_is_asked_only_about_new_turns_and_old_ones_ride_along() {
     // A click or a message of Zeno's is not a new turn; a typed one is, even on the same day.
     let msg = |turn: u64, via: &str| json!({"role": "user", "text": format!("第 {turn} 次追问影响范围"), "turn": turn, "via": via, "at": "2026-12-08T10:20:00+08:00"});
     let append = |msgs: &[Value]| {
-        let msgs: Vec<crate::runners::SessionMessage> = msgs.iter().map(|m| serde_json::from_value(m.clone()).unwrap()).collect();
+        let msgs: Vec<crate::records::runner::SessionMessage> = msgs.iter().map(|m| serde_json::from_value(m.clone()).unwrap()).collect();
         runner::update(r, "rs-agy-2", None, |s| msgs.iter().try_for_each(|m| s.push_message(m))).unwrap().unwrap();
     };
     append(&[msg(4, "suggested"), msg(5, "zeno")]);

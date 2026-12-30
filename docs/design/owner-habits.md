@@ -20,7 +20,7 @@
 | 3 | 习惯学习：每晚从会话里找出重复的回应，直接在该工作区生效，并自己纠错 | 已实现 |
 | 4 | 命中率足够高时自动发送 | 未实现，条件见 §5 |
 
-代码：`backend/src/next_input.rs`（步骤 1、2）、`backend/src/memory/dream/habits.rs`（步骤 3）、`backend/src/events/dream.rs`（编排）。
+代码：`backend/src/next_input.rs`（步骤 1、2）、`backend/src/memory/dream/habits.rs`（步骤 3）、`backend/src/router/dream.rs`（编排）。
 
 ---
 

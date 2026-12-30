@@ -1,6 +1,9 @@
 //! Editing a sent message of a task session: which messages allow it, and what the record forgets with the removed turns.
-use super::{ActionProposal, CREATED_BY_TODO_ADE, prompt::write_session_summary, read_proposal};
-use crate::{next_input::{VIA_CARD, VIA_OWNER, VIA_SUGGESTED}, runners::SessionMessage, session_store::runner as store, sessions::Scope, util::Result, verify};
+use super::{ActionProposal, CREATED_BY_TODO_ADE, read_proposal};
+use crate::{
+    next_input::{VIA_CARD, VIA_OWNER, VIA_SUGGESTED}, records::{runner::SessionMessage, scope::Scope},
+    session_store::runner as store, util::Result,
+};
 use std::path::Path;
 
 /// The session can go back: Zeno runs its turns itself, its workspace is there, and it is the one the next message
@@ -41,11 +44,11 @@ fn removed_messages(root: &Path, p: &ActionProposal, from: u32) -> Result<Vec<Se
 
 /// Whether the turns from `from` on include the owner's go for the plan: without them there is only the plan again.
 pub(super) fn takes_back_approval(root: &Path, p: &ActionProposal, from: u32) -> Result<bool> {
-    Ok(removed_messages(root, p, from)?.iter().any(verify::design::is_approval))
+    Ok(removed_messages(root, p, from)?.iter().any(super::design::is_approval))
 }
 
 /// The saved result belongs to a removed turn. Links the session opened outside (`external_refs`) still exist and stay.
 pub(super) fn forget_result(root: &Path, p: &mut ActionProposal) {
-    write_session_summary(root, &p.domain, &p.id, None);
+    crate::card_store::write_session_summary(root, &p.domain, &p.id, None);
     if let Some(r) = p.receipt.as_mut() { (r.result_summary, r.delivery, r.design_warning) = (None, None, None); }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{runners::managed_cli::ManagedSessionMeta, util};
+use crate::{records::runner::ManagedSessionMeta, util};
 use serde_json::json;
 use std::sync::mpsc;
 

@@ -9,7 +9,9 @@ use super::{
     save_proposal, valid_proposal_id,
 };
 use crate::{
-    artifacts, events::redact, http::Http, i18n::Locale, projects, prompts, runners, task_session::{self, InputRef},
+    artifacts, dispatch_records, events::redact, http::Http, i18n::Locale, projects, prompts,
+    records::{runner::{self, AttachedWorktree}, task::{self, InputRef}},
+    runners, task_session,
     todos::Todos, util::{self, Result, iso_now, s},
 };
 use serde_json::{Value, json};
@@ -200,9 +202,9 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
     let mut runner_msg = speaker.follow_up_text(loc, &msg);
     let rewind_turn = body["rewind_turn"].as_u64().and_then(|t| u32::try_from(t).ok());
     let unapproved = match rewind_turn { Some(from) => super::rewind::takes_back_approval(root, &doc, from)?, None => false };
-    let plan_only = speaker.plan_only() || unapproved || crate::verify::design::blocks_verification(&doc);
+    let plan_only = speaker.plan_only() || unapproved || doc.is_planning();
     if plan_only { runner_msg.insert_str(0, prompts::text(loc, "session.plan_only")); }
-    let design_base = plan_only.then(|| crate::verify::design::plan_base(root, &doc)).flatten();
+    let design_base = plan_only.then(|| super::design::plan_base(root, &doc)).flatten();
     let mut added_names: Vec<String> = Vec::new();
     let mut added_refs: Vec<InputRef> = Vec::new();
     if !extra_inputs.is_empty() {
@@ -243,12 +245,12 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
     // Only Zeno's own CLI sessions can change model between turns; a card never claims a model its session does not run.
     let managed = runners::managed_cli::read_meta(root, &session_id)?.is_some();
     let changed = model_changed(&doc, body);
-    let next_provider = body.get("provider").filter(|_| managed).map(|v| non_empty_value(v).filter(|p| runners::valid_model_token(p)));
+    let next_provider = body.get("provider").filter(|_| managed).map(|v| non_empty_value(v).filter(|p| runner::valid_model_token(p)));
     let next_model = body.get("model").filter(|_| managed).and_then(|v| {
         if v.is_null() { return Some(None); }
         v.as_str().map(|raw| {
             let clean = raw.trim();
-            (!clean.is_empty() && runners::valid_model_token(clean)).then(|| clean.to_string())
+            (!clean.is_empty() && runner::valid_model_token(clean)).then(|| clean.to_string())
         })
     });
     let next_opts = body.get("model_options").filter(|v| managed && v.is_object()).map(parse_model_options_value);
@@ -317,30 +319,33 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
     Ok((200, json!({"ok": true, "mode": "followup", "proposal": prop_json, "result": sent})))
 }
 
-/// `POST /api/proposals/session/stop` `{domain, id}`: stops an in-flight task session turn cleanly without destroying
+/// A session whose turn was stopped, and what its runner answered.
+pub(crate) struct Stopped { pub card: ActionProposal, pub result: Value }
+
+/// `{domain, id}` (`crate::sessions::stop_api`): stops an in-flight task session turn cleanly without destroying
 /// its workspace or native resume handle so follow-up turns can steer immediately.
-pub fn stop_session_api(root: &Path, body: &Value) -> Result<Http> {
+pub(crate) fn stop_session(root: &Path, body: &Value) -> Result<std::result::Result<Stopped, Http>> {
     let (domain, id) = match resolve_proposal_target(root, &s(&body["domain"]), &s(&body["id"]))? {
         Ok(t) => t,
-        Err(resp) => return Ok(resp),
+        Err(resp) => return Ok(Err(resp)),
     };
     let (runner_id, session_id) = {
         let _lock = proposal_lock(root, &domain, &id)?;
-        let Some(doc) = read_proposal(root, &domain, &id)? else { return Ok(not_found()); };
+        let Some(doc) = read_proposal(root, &domain, &id)? else { return Ok(Err(not_found())); };
         if doc.kind != KIND_TASK_SESSION || !matches!(doc.status.as_str(), "executing" | "executed") {
-            return Ok(crate::http::error(400, "只有运行中的任务会话才能停止"));
+            return Ok(Err(crate::http::error(400, "只有运行中的任务会话才能停止")));
         }
         match doc.receipt.as_ref() {
             Some(r) => (r.runner_id.clone(), r.session_id.clone()),
-            None => return Ok(crate::http::error(400, "任务会话仍在初始化，请稍后重试")),
+            None => return Ok(Err(crate::http::error(400, "任务会话仍在初始化，请稍后重试"))),
         }
     };
     let stop_res = match runners::stop_session(root, runner_opt(&runner_id), &session_id) {
         Ok(v) => v,
-        Err(e) => return Ok(crate::http::error(400, redact(&e, 320))),
+        Err(e) => return Ok(Err(crate::http::error(400, redact(&e, 320)))),
     };
     let _lock = proposal_lock(root, &domain, &id)?;
-    let Some(mut doc) = read_proposal(root, &domain, &id)? else { return Ok(not_found()); };
+    let Some(mut doc) = read_proposal(root, &domain, &id)? else { return Ok(Err(not_found())); };
     let now = iso_now();
     doc.status = "executed".into();
     doc.updated_at = now.clone();
@@ -361,15 +366,12 @@ pub fn stop_session_api(root: &Path, body: &Value) -> Result<Http> {
     }
     save_proposal(root, &doc)?;
     drop(_lock);
-    crate::dispatch::on_stopped(root, &doc);
+    dispatch_records::hooks::on_stopped(root, &doc);
     if let Some(md) = &delivery_md { attach_delivery(root, &mut doc, md.as_deref(), None, false); }
-    crate::sessions::queue::pause_if_non_empty(root, &crate::sessions::Scope::of(&doc), "cancelled");
     if let Ok(mut cache) = SESSION_LIVE_CACHE.lock() {
         cache.insert((root.to_path_buf(), runner_id, session_id), (Instant::now(), false));
     }
-    let mut prop_json = json!(doc);
-    prop_json["session_active"] = json!(false);
-    Ok((200, json!({"ok": true, "proposal": prop_json, "result": stop_res})))
+    Ok(Ok(Stopped { card: doc, result: stop_res }))
 }
 
 /// Binds an on-demand repository worktree (or direct-edit repository) onto an executing/executed task-session proposal
@@ -397,7 +399,7 @@ pub fn attach_proposal_worktree(
     if let Some(wt) = non_empty_str(worktree_path) {
         doc.payload.repo_name = repo.name.clone();
         doc.payload.repo_path = repo.path.clone();
-        doc.payload.workspace_kind = task_session::WORKTREE.into();
+        doc.payload.workspace_kind = task::WORKTREE.into();
         doc.payload.use_worktree = true;
         doc.payload.branch = non_empty_str(branch).map(str::to_string);
         doc.payload.base_ref = non_empty_str(base_ref).map(str::to_string);
@@ -412,7 +414,7 @@ pub fn attach_proposal_worktree(
                     c == prev_canon
                 });
                 if !already {
-                    r.attached_worktrees.push(runners::managed_cli::AttachedWorktree {
+                    r.attached_worktrees.push(AttachedWorktree {
                         repo_path: r.repo_path.clone(),
                         worktree_path: prev_wt,
                         branch: r.branch.clone(),
@@ -432,7 +434,7 @@ pub fn attach_proposal_worktree(
                 if clean_br.is_some() { slot.branch = clean_br.clone(); }
                 if clean_base.is_some() { slot.base_ref = clean_base.clone(); }
             } else {
-                r.attached_worktrees.push(runners::managed_cli::AttachedWorktree {
+                r.attached_worktrees.push(AttachedWorktree {
                     repo_path: repo.path.clone(),
                     worktree_path: wt.to_string(),
                     branch: clean_br.clone(),
@@ -446,7 +448,7 @@ pub fn attach_proposal_worktree(
             r.base_sha = clean_base
                 .as_deref()
                 .or(repo.is_git.then_some("HEAD"))
-                .and_then(|b| crate::merge_watch::rev_parse(root, Path::new(&repo.path), b));
+                .and_then(|b| crate::git_tools::rev_parse(root, Path::new(&repo.path), b));
             if r.inputs_dir.is_none()
                 && let Some(sdir) = r.session_dir.as_deref()
             {
@@ -462,7 +464,7 @@ pub fn attach_proposal_worktree(
         // Only record a `direct` directory as the primary workspace when no git worktree is already attached!
         doc.payload.repo_name = repo.name.clone();
         doc.payload.repo_path = repo.path.clone();
-        doc.payload.workspace_kind = task_session::REPO.into();
+        doc.payload.workspace_kind = task::REPO.into();
         doc.payload.use_worktree = false;
         if let Some(r) = doc.receipt.as_mut() {
             // Preparing the same repository again keeps the commit the session started from.
@@ -471,7 +473,7 @@ pub fn attach_proposal_worktree(
             r.worktree_path = None;
             r.branch = None;
             r.worktree = None;
-            r.base_sha = started.or_else(|| crate::merge_watch::rev_parse(root, Path::new(repo.is_git.then_some(&repo.path)?), "HEAD"));
+            r.base_sha = started.or_else(|| crate::git_tools::rev_parse(root, Path::new(repo.is_git.then_some(&repo.path)?), "HEAD"));
         }
     }
     doc.content_hash = compute_content_hash(domain, &doc.payload);

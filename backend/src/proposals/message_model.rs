@@ -1,6 +1,6 @@
 //! Which model a message to a session asks for, compared with the one the session runs.
 use super::{ActionProposal, parse_model_options_value, records::{non_empty_str, non_empty_value}};
-use crate::{task_models, util::s};
+use crate::{records::task, task_models, util::s};
 use serde_json::Value;
 
 /// `(provider, model)` a session runs: the receipt, else the card.
@@ -20,9 +20,9 @@ pub(crate) fn model_changed(doc: &ActionProposal, body: &Value) -> bool {
             .is_some_and(|o| o != doc.payload.model_options && !o.iter().eq(doc.payload.model_options.iter().take(1)))
 }
 
-pub(super) fn picked_source(has_model: bool) -> &'static str { if has_model { task_models::EXPLICIT } else { task_models::RUNNER_DEFAULT } }
+pub(super) fn picked_source(has_model: bool) -> &'static str { if has_model { task::EXPLICIT } else { task::RUNNER_DEFAULT } }
 /// The source [`super::with_default_model`] resolved for this message, if it did.
 pub(super) fn body_model_source(body: &Value) -> Option<&'static str> {
     let raw = s(&body["model_source"]);
-    [task_models::TYPE_DEFAULT, task_models::GLOBAL_DEFAULT, task_models::RUNNER_DEFAULT].into_iter().find(|k| *k == raw)
+    [task_models::TYPE_DEFAULT, task_models::GLOBAL_DEFAULT, task::RUNNER_DEFAULT].into_iter().find(|k| *k == raw)
 }

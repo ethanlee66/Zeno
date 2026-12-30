@@ -96,7 +96,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let r = dir.path();
         util::write_json(&r.join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "personal", "label": "Personal", "is_default": true}]})).unwrap();
-        let on = |port: u16, enabled: bool| util::write_json(&config::path(r), &json!({"lan": {"enabled": enabled, "port": port}})).unwrap();
+        let on = |port: u16, enabled: bool| util::write_json(&remote_config::path(r), &json!({"lan": {"enabled": enabled, "port": port}})).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         on(port, true);

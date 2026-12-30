@@ -1,7 +1,9 @@
 //! Finding messages and notes that match the question.
-use super::{RETRIEVAL_MAX_CHARS, text::one_line};
+use super::RETRIEVAL_MAX_CHARS;
+use crate::chat_log::text::one_line;
 use crate::{
-    config::Domains, events::{array, message_domain}, i18n::Locale, overview, prompts, sync::plugin, timestamps, todos::Todos,
+    config::Domains, events::{array, message_domain}, i18n::Locale, inbox_rows, prompts, sync::plugin, timestamps,
+    todos::Todos,
     util::{first_str, s},
 };
 use serde_json::{Value, json};
@@ -14,7 +16,7 @@ const RETRIEVAL_MAX_SNIPPETS: usize = 20;
 pub(super) fn load_recent_wechat(root: &Path) -> Vec<Value> {
     #[cfg(test)]
     WECHAT_LOADS.with(|c| c.set(c.get() + 1));
-    overview::wechat_rows(root, 168, 500).into_iter().rev().collect()
+    inbox_rows::wechat_rows(root, 168, 500).into_iter().rev().collect()
 }
 
 fn scored_domain_messages(root: &Path, reg: &Domains, wechat: &[Value], domain_id: &str, keywords: &[String], min_score: usize) -> Vec<(usize, Value)> {
@@ -36,7 +38,7 @@ fn scored_domain_messages(root: &Path, reg: &Domains, wechat: &[Value], domain_i
         push_hit("wechat", "timestamp", false, r);
     }
     if let Some(d) = reg.domains.iter().find(|d| d.id == domain_id) {
-        for r in array(&overview::feishu(root, &d.inbox, 7)["window_messages"]) { push_hit("feishu", "create_time", true, r); }
+        for r in array(&inbox_rows::feishu(root, &d.inbox, 7)["window_messages"]) { push_hit("feishu", "create_time", true, r); }
         for (k, r) in crate::chat_rows::recent(root, &d.inbox, 168) { push_hit(k.kind, "create_time", true, &r); }
     }
     scored.sort_by(|a, b| b.0.cmp(&a.0));

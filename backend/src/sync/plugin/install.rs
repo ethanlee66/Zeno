@@ -1,7 +1,10 @@
 //! Installing, testing and removing the plugin program (docs/design/collector-plugins.md §6), and the console endpoints
 //! around it. A version becomes active only after its own `manifest` and `check` answered.
-use super::{super::arr, host::{CHECK_STATES, Failure, Host, STATE_DIR, diagnostic, owner_lines, owner_text, plugin_warnings}, intake::{CHATS_FILE, WATCH_FILE, has_alias}};
-use crate::{http::{Http, error}, i18n, plugin_package::{self, ID_PREFIXES, Kind, Package}, signals::Signals, util::{self, Lock, Result}, wechat_policy::Policy};
+use super::{host::{CHECK_STATES, Failure, Host, STATE_DIR, diagnostic, owner_lines, owner_text, plugin_warnings}, intake::{CHATS_FILE, WATCH_FILE, has_alias}};
+use crate::{
+    http::{Http, error}, i18n, plugin_package::{self, ID_PREFIXES, Kind, Package}, signals::Signals,
+    util::{self, Lock, Result, arr}, wechat_policy::Policy,
+};
 use serde_json::{Value, json};
 use std::{fs, io, path::{Path, PathBuf}};
 

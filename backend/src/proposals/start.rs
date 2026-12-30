@@ -1,13 +1,15 @@
 //! Starting the session of a record, or dropping the record.
 use super::{
-    APPROVED_BY_OWNER, CREATED_BY_AUTO_TRIAGE, KIND_TASK_SESSION, SessionExecutionReceipt, compute_content_hash,
+    APPROVED_BY_OWNER, KIND_TASK_SESSION, SessionExecutionReceipt, compute_content_hash,
     create::validate_session_params, harvest::attach_session_artifact, model::SessionParams,
     prompt::{dispatch_prompt_for_doc, session_check_commands}, proposal_lock, read_proposal,
-    records::{conflict, non_empty_value, not_found, proposal_path, resolve_proposal_target}, reference_block,
+    records::{conflict, non_empty_value, not_found, resolve_proposal_target}, reference_block,
     save_proposal, valid_proposal_id,
 };
 use crate::{
-    events::redact, http::Http, next_input, projects, runners::{self, StartSessionRequest}, task_session,
+    card_store::proposal_path, events::redact, http::Http, next_input, projects,
+    records::{card::CREATED_BY_AUTO_TRIAGE, task},
+    runners::{self, StartSessionRequest}, task_session,
     todos::Todos, util::{Result, clip, iso_now, s},
 };
 use serde_json::{Value, json};
@@ -67,7 +69,7 @@ pub(crate) fn start_record(root: &Path, body: &Value, by: &str) -> Result<Http> 
             }
             Err(e) => return Ok(crate::http::error(400, e)),
         }
-    } else if doc.payload.task_session_version >= task_session::VERSION && !doc.payload.inputs.is_empty() {
+    } else if doc.payload.task_session_version >= task::VERSION && !doc.payload.inputs.is_empty() {
         let sidecar = own_dir.join(task_session::INPUTS_DIR);
         match task_session::prepare_inputs_dir(root, &domain, &sidecar, &doc.payload.inputs, true) {
             Ok(inputs) => {
@@ -130,7 +132,7 @@ pub(crate) fn start_record(root: &Path, body: &Value, by: &str) -> Result<Http> 
         via: Some(via),
         release_ok: release_ok && !doc.payload.design_first,
     };
-    let design_base = crate::verify::design::start_mark(root, &doc, &repo.path, req.branch.as_deref());
+    let design_base = super::design::start_mark(root, &doc, &repo.path, req.branch.as_deref());
     match runners::start_session(root, Some(&runner_id), &req) {
         Ok(res) => {
             let (store, mut todo_moved, mut updated_todo) = (Todos::new(root), false, Value::Null);
@@ -144,7 +146,7 @@ pub(crate) fn start_record(root: &Path, body: &Value, by: &str) -> Result<Http> 
             }
             let now = iso_now();
             // Non-worktree git sessions pin the repo HEAD at start, so verification never diffs HEAD against itself.
-            let base_sha = res.base_ref.as_deref().or(repo.is_git.then_some("HEAD")).and_then(|b| crate::merge_watch::rev_parse(root, Path::new(&repo.path), b));
+            let base_sha = res.base_ref.as_deref().or(repo.is_git.then_some("HEAD")).and_then(|b| crate::git_tools::rev_parse(root, Path::new(&repo.path), b));
             doc.status = "executed".into();
             doc.updated_at = now.clone();
             doc.last_error = None;

@@ -1,7 +1,14 @@
 //! "Ask Zeno": the conversational assistant with SSE streaming and restricted tool calling.
 use crate::{
-    brain::providers, chat_permissions, chat_queue, chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
-    dispatch::turns, events::{self, redact}, http::Http, i18n::Locale, prompts, util::{Result, first_str, s},
+    chat_log::record_chat_action, chat_permissions, chat_queue, chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
+    chat_runs::{RunFlags, active_run_logs, run_log, with_coord}, chat_turns, events::{self, redact}, http::Http,
+    i18n::Locale, prompts,
+    records::chat::{
+        ChatRecord, ChatSession, ChatThoughtRecord, ChatToolRecord, EnginePref, FOLLOWUP_CHANNEL, FollowupTurn,
+        MAIN_SESSION_ID,
+        ROLE_SUBAGENT_REPORT, SpawnItem, valid_session_id,
+    },
+    util::{self, Result, first_str, s},
 };
 use serde_json::{Value, json};
 use std::{cell::RefCell, path::Path, sync::{Arc, LazyLock, OnceLock, atomic::{AtomicU64, Ordering}}};
@@ -9,6 +16,7 @@ use std::{cell::RefCell, path::Path, sync::{Arc, LazyLock, OnceLock, atomic::{At
 use crate::{session_store::chat as store_chat, util::iso_now};
 
 mod cli;
+mod cli_exec;
 mod compaction;
 mod engine_pref;
 mod external;
@@ -16,44 +24,32 @@ mod history;
 mod old_cards;
 mod pi;
 mod receipts;
-mod records;
 mod retrieval;
 mod rewind;
 mod row_sections;
 mod runs;
 mod sessions;
 mod system_context;
-mod text;
 mod tools;
 mod turn;
 #[cfg(test)]
 mod tests;
 
 pub use engine_pref::engines;
-pub use records::{
-    ChatRecord, ChatSession, ChatThoughtRecord, ChatToolRecord, EnginePref, FOLLOWUP_CHANNEL, FollowupTurn, MainEventInput,
-    NativeResumeContext, ROLE_SUBAGENT_REPORT, SpawnItem, valid_session_id,
-};
-pub use runs::{ChatTicket, cancel_run, cancel_session_run_with, run_log, session_running, steer_run};
+pub use runs::{ChatTicket, cancel_run, cancel_session_run_with, steer_run};
 pub use sessions::{
-    append_main_event, append_session_event, delete_session, ensure_main_session, get_main_session, get_session,
+    delete_session, ensure_main_session, get_main_session, get_session,
     list_sessions, main_history, pin_session, rename_session,
 };
-pub use text::strip_choice_block;
-pub use tools::record_chat_action;
-pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_engine_text, steer_queued};
-pub(crate) use sessions::{ResultRoute, read_session, result_route, session_exists, topic_domain};
+pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_queued};
+pub(crate) use sessions::topic_domain;
 use cli::run_local_cli;
 use compaction::compact_main_outside_lock;
-use runs::{RunFlags, active_run_logs, with_coord};
 use turn::{TurnCtx, TurnError, TurnState, close_steers, finalize_turn, prepare_turn, turn_metas};
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
-pub const MAIN_SESSION_ID: &str = "main";
 pub const CANCELLED_MARKER: &str = "（已中止生成）";
-pub const CHAT_ACTIONS_LOG: &str = "state/chat_actions.log";
 pub const MAIN_HISTORY_DEFAULT: i64 = 30;
-const ROLLING_SUMMARY_MAX_CHARS: usize = 2400;
 const MAX_TOOL_TURNS: usize = 4;
 const RETRIEVAL_MAX_CHARS: usize = 6000;
 const HISTORY_MAX_CHARS: usize = 8000;
@@ -102,7 +98,7 @@ pub(crate) struct Launch {
     interactive: bool,
     pre_claim: Option<RunCancel>,
     queued: bool,
-    /// Never registered for dispatching (`dispatch::turns`), e.g. a report turn. Interactive owner turns
+    /// Never registered for dispatching (`chat_turns`), e.g. a report turn. Interactive owner turns
     /// (console stream, queued message) register by default.
     no_spawn: bool,
     /// A report turn (`crate::chat_followup`).
@@ -132,8 +128,8 @@ impl LogSlot {
     /// `/api/chat/attach`, console subscriber attached from seq 0, `run_started` first.
     fn open(&self, ctx: &TurnCtx, launch: &Launch) -> Arc<RunLog> {
         let user = match &ctx.followup {
-            Some(f) => json!({"text": providers::redact_secrets(&f.digest), "attachments": [], "role": ROLE_SUBAGENT_REPORT, "run_id": f.run_id, "spawns": f.spawns}),
-            None => json!({"text": providers::redact_secrets(&ctx.user_msg), "attachments": turn_metas(ctx)}),
+            Some(f) => json!({"text": util::redact_secrets(&f.digest), "attachments": [], "role": ROLE_SUBAGENT_REPORT, "run_id": f.run_id, "spawns": f.spawns}),
+            None => json!({"text": util::redact_secrets(&ctx.user_msg), "attachments": turn_metas(ctx)}),
         };
         let permission_url = launch.interactive.then(|| PERMISSION_URL.get().cloned()).flatten();
         let log = RunLog::start(RunLogInit {
@@ -155,10 +151,10 @@ fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch,
     let sink = launch.sink.take().or_else(|| chat_permissions::ChatEventSink::permission_url(log.as_ref()).is_some().then(|| log.clone() as Arc<dyn chat_permissions::ChatEventSink>));
     // The owner's message is citable evidence (`chat:<session>:<turn>`) while the turn runs, before it is persisted.
     // A follow-up turn's text is a server template, not the owner's words.
-    let _turn = ctx.followup.is_none().then(|| crate::evidence::begin_chat_turn(root, &ctx.session_id, &ctx.domain, &ctx.origin_channel, &providers::redact_secrets(&ctx.user_msg))
+    let _turn = ctx.followup.is_none().then(|| crate::evidence::begin_chat_turn(root, &ctx.session_id, &ctx.domain, &ctx.origin_channel, &util::redact_secrets(&ctx.user_msg))
         .map_err(|e| events::log_warn(root, &format!("Ask Zeno: in-flight turn marker failed: {e}"))).ok()).flatten();
     // Interactive owner turns may dispatch; the guard unregisters the turn however it ends.
-    let spawn = (launch.interactive && !launch.no_spawn).then(|| turns::register(turns::TurnBinding {
+    let spawn = (launch.interactive && !launch.no_spawn).then(|| chat_turns::register(chat_turns::TurnBinding {
         session_id: ctx.session_id.clone(), run_id: log.run_id.clone(), domain: ctx.domain.clone(),
         todo_id: ctx.effective_todo_id.clone(), origin: launch.origin.clone(),
     }, Some(log.clone() as Arc<dyn chat_permissions::ChatEventSink>)));
@@ -167,7 +163,7 @@ fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch,
         else if ctx.pref.engine == "fast_brain" { pi::run(root, &ctx, spawn.as_ref(), &mut st, emit) }
         else { run_local_cli(root, &ctx, sink, spawn.as_ref(), &mut st, emit) };
     st.run_id = log.run_id.clone();
-    st.spawns = spawn.as_ref().map(|g| turns::frames(&g.nonce)).unwrap_or_default().iter()
+    st.spawns = spawn.as_ref().map(|g| chat_turns::frames(&g.nonce)).unwrap_or_default().iter()
         .map(SpawnItem::from_frame).collect();
     drop(spawn);
     if let Err(e) = ran {
@@ -185,7 +181,9 @@ fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch,
 /// Runs one turn with its run log as the single frame sink: every frame goes to the log (seq-stamped, fanned out to
 /// attachers) and, unstamped, to `emit` (in-process callers). Frames before the log exists (errors before the turn
 /// started, e.g. `session_busy`) go only to `emit` and the console subscriber. When the run has released the session,
-/// its log is dropped and the session's queue decides what happens next. Returns the log if the turn started.
+/// its log is dropped. Returns the log if the turn started; what comes next in the session is the caller's to decide
+/// (`crate::chat_followup`).
+#[must_use]
 fn drive(root: &Path, body: &Value, ticket: &ChatTicket, mut launch: Launch, emit: &mut dyn FnMut(&str, Value)) -> Option<Arc<RunLog>> {
     let slot = LogSlot { early: RefCell::new(launch.attach.take()), ..Default::default() };
     let mut stored = true;
@@ -219,31 +217,35 @@ fn drive(root: &Path, body: &Value, ticket: &ChatTicket, mut launch: Launch, emi
             std::mem::take(&mut flags.steer().queued).into_iter().filter(|(id, _)| !taken.contains(id)).map(|(_, item)| item).collect()
         });
     }
-    chat_queue::after_run(root, &log);
-    // Sub-agent follow-ups waiting for this session run now, ahead of the owner's queue (`chat_followup`).
-    crate::chat_followup::after_run(root, &log.session_id);
     Some(log)
 }
 
+/// A turn and what follows it, as in the server.
 #[cfg(test)]
-pub(crate) fn ask_stream<F: FnMut(&str, Value)>(root: &Path, body: &Value, emit: F) { ask_stream_ticketed(root, body, &ChatTicket::new(body), None, emit) }
-
-pub fn ask_stream_ticketed<F: FnMut(&str, Value)>(root: &Path, body: &Value, ticket: &ChatTicket, sink: Option<Arc<dyn chat_permissions::ChatEventSink>>, mut emit: F) {
-    drive(root, body, ticket, Launch { sink, ..Launch::new(body) }, &mut emit);
+pub(crate) fn ask_stream<F: FnMut(&str, Value)>(root: &Path, body: &Value, emit: F) {
+    if let Some(log) = ask_stream_ticketed(root, body, &ChatTicket::new(body), None, emit) { crate::chat_followup::turn_ended(root, &log); }
 }
 
-/// `POST /api/chat/ask` (stream): starts the run and attaches `attach` to its log from seq 0 (single ordering
+#[must_use]
+pub(crate) fn ask_stream_ticketed<F: FnMut(&str, Value)>(root: &Path, body: &Value, ticket: &ChatTicket, sink: Option<Arc<dyn chat_permissions::ChatEventSink>>, mut emit: F) -> Option<Arc<RunLog>> {
+    drive(root, body, ticket, Launch { sink, ..Launch::new(body) }, &mut emit)
+}
+
+/// `crate::chat_followup::ask_attached`: starts the run and attaches `attach` to its log from seq 0 (single ordering
 /// source); tool approvals go through the run log, so a browser disconnect never aborts them.
-pub fn ask_attached(root: &Path, body: &Value, ticket: &ChatTicket, attach: Subscriber) {
-    drive(root, body, ticket, Launch { attach: Some(attach), interactive: true, ..Launch::new(body) }, &mut |_, _| {});
+#[must_use]
+pub(crate) fn ask_attached(root: &Path, body: &Value, ticket: &ChatTicket, attach: Subscriber) -> Option<Arc<RunLog>> {
+    drive(root, body, ticket, Launch { attach: Some(attach), interactive: true, ..Launch::new(body) }, &mut |_, _| {})
 }
 
 #[cfg(test)]
-pub(crate) fn ask_sync(root: &Path, body: &Value) -> Result<Http> { ask_sync_ticketed(root, body, &ChatTicket::new(body)) }
+pub(crate) fn ask_sync(root: &Path, body: &Value) -> Result<Http> { Ok(crate::chat_followup::ask_sync(root, body, &ChatTicket::new(body))) }
 
-pub fn ask_sync_ticketed(root: &Path, body: &Value, ticket: &ChatTicket) -> Result<Http> {
+/// The whole answer, and the run it came from.
+#[must_use]
+pub(crate) fn ask_sync_ticketed(root: &Path, body: &Value, ticket: &ChatTicket) -> (Http, Option<Arc<RunLog>>) {
     let (mut done_doc, mut err_doc) = (None, None);
-    ask_stream_ticketed(root, body, ticket, None, |ev, p| match ev { "done" => done_doc = Some(p), "error" => err_doc = Some(p), _ => {} });
+    let log = ask_stream_ticketed(root, body, ticket, None, |ev, p| match ev { "done" => done_doc = Some(p), "error" => err_doc = Some(p), _ => {} });
     if let Some(err) = err_doc {
         let status = match err["code"].as_str() {
             Some("session_busy" | "run_active" | "rewind_conflict" | "rewind_unsupported") => 409,
@@ -253,9 +255,9 @@ pub fn ask_sync_ticketed(root: &Path, body: &Value, ticket: &ChatTicket) -> Resu
             ) => 400,
             _ => 502,
         };
-        return Ok((status, err));
+        return ((status, err), log);
     }
-    Ok((200, done_doc.unwrap_or_else(|| json!({"ok": false, "error": "empty response"}))))
+    ((200, done_doc.unwrap_or_else(|| json!({"ok": false, "error": "empty response"}))), log)
 }
 
 fn run_summary(log: &RunLog) -> Value {
@@ -279,16 +281,17 @@ pub fn active_api(session_id: &str) -> Result<Http> {
     Ok((200, json!({"ok": true, "run": run})))
 }
 
-pub(crate) enum Dispatch { NoPermit, Busy, Idle, Ran }
+/// Result of [`dispatch_next_queued`]. `Ran`: the run, when it started.
+pub(crate) enum QueuedRun { NoPermit, Busy, Idle, Ran(Option<Arc<RunLog>>) }
 
 /// The queue dispatcher's slot hand-off: takes a chat permit, claims the session inside the coordinator lock (a
 /// console turn that claimed first wins; this re-runs when that turn ends), then runs the next queued item as an
 /// interactive desktop turn with origin `queue`. It only talks to the model: no client, nothing sent anywhere.
-pub(crate) fn dispatch_next_queued(root: &Path, sid: &str) -> Dispatch {
-    if !chat_queue::next_ready(root, sid) { return Dispatch::Idle; }
-    let Ok(permit) = chat_permits().try_acquire_owned() else { return Dispatch::NoPermit };
-    let Some(claim) = RunCancel::try_claim(sid) else { return Dispatch::Busy };
-    let Some(item) = chat_queue::pop_next(root, sid) else { return Dispatch::Idle };
+pub(crate) fn dispatch_next_queued(root: &Path, sid: &str) -> QueuedRun {
+    if !chat_queue::next_ready(root, sid) { return QueuedRun::Idle; }
+    let Ok(permit) = chat_permits().try_acquire_owned() else { return QueuedRun::NoPermit };
+    let Some(claim) = RunCancel::try_claim(sid) else { return QueuedRun::Busy };
+    let Some(item) = chat_queue::pop_next(root, sid) else { return QueuedRun::Idle };
     let mut body = json!({"session_id": sid, "message": item.text, "domain": item.domain, "attachment_ids": item.attachment_ids, "channel": "desktop"});
     if let Some(tid) = &item.todo_id { body["todo_id"] = json!(tid); }
     let ticket = ChatTicket::new(&body);
@@ -300,19 +303,18 @@ pub(crate) fn dispatch_next_queued(root: &Path, sid: &str) -> Dispatch {
         events::log_error(root, &format!("Ask Zeno queue: queued message could not start ({}); queue paused", redact(&s(&early_error.unwrap_or_default()["error"]), 160)));
         chat_queue::requeue_failed(root, sid, item);
     }
-    Dispatch::Ran
+    QueuedRun::Ran(started)
 }
 
 /// Result of [`dispatch_followup`].
-#[derive(Debug, PartialEq)]
 pub(crate) enum FollowupDispatch {
     NoPermit,
     /// A turn holds the session (in this process or another): retried when it ends / on the next watcher tick.
     Busy,
     /// The turn never started (validation failed): the error.
     NotStarted(String),
-    /// The turn ran; `error` when it ended in an error.
-    Ran { error: Option<String> },
+    /// The turn ran (`log`); `error` when it ended in an error.
+    Ran { log: Arc<RunLog>, error: Option<String> },
 }
 
 /// Runs a report turn (`crate::chat_followup`): a chat permit and the session claim like the
@@ -333,7 +335,7 @@ pub(crate) fn dispatch_followup(root: &Path, sid: &str, turn: FollowupTurn, on_s
     match log {
         None if error.as_ref().is_some_and(|e| e["code"] == "session_busy") => FollowupDispatch::Busy,
         None => FollowupDispatch::NotStarted(text(&error)),
-        Some(log) => FollowupDispatch::Ran { error: (log.outcome().terminal.as_deref() != Some("done")).then(|| text(&error)) },
+        Some(log) => FollowupDispatch::Ran { error: (log.outcome().terminal.as_deref() != Some("done")).then(|| text(&error)), log },
     }
 }
 
@@ -367,7 +369,7 @@ pub fn handoff_session(root: &Path, body: &Value) -> Result<Http> {
     let (Some(flags), Some(log)) = with_coord(|c| (c.active.get(&sid).cloned(), c.logs.get(&sid).cloned())) else { return no_run() };
     // A report turn is Zeno's own text: there is no request of the owner to move.
     if flags.cancel.load(Ordering::Relaxed) || log.is_closed() || log.user["role"] == ROLE_SUBAGENT_REPORT { return no_run(); }
-    let turn = crate::dispatch::turns::TurnBinding {
+    let turn = crate::chat_turns::TurnBinding {
         session_id: sid.clone(), run_id: log.run_id.clone(), domain: log.domain.clone(), todo_id: log.todo_id.clone(), origin: "handoff".into(),
     };
     if let Some(why) = crate::dispatch::hand_off_refusal(root, &turn) { return Ok(crate::http::error_code(409, "dispatch_refused", why)); }

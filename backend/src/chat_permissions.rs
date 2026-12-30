@@ -4,7 +4,7 @@
 //! `mcp__zeno__permission_prompt` posts pending tool calls to the console server, which emits
 //! `permission_request` SSE events (into the run's log) and long-polls until decided, timed out, stopped, or the
 //! run ended. A browser disconnect does not abort a request: the owner can reattach and decide before it expires.
-use crate::{remote::events::{self as attention, Event}, util::{first_str, s}};
+use crate::{attention::{self, Event}, util::{first_str, s}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -74,7 +74,7 @@ pub fn broker() -> Arc<Broker> {
 
 pub struct RunGuard { broker: Arc<Broker>, pub nonce: String }
 impl RunGuard {
-    /// Tool approvals of this run are also announced to paired devices (`crate::remote::events`).
+    /// Tool approvals of this run are also announced to paired devices (`crate::attention`).
     pub fn announce_in(self, root: &Path, domain: &str) -> Self {
         if let Some(run) = self.broker.state.lock().unwrap().runs.get_mut(&self.nonce) { run.remote = Some((root.into(), domain.into())); }
         self
@@ -83,7 +83,7 @@ impl RunGuard {
 impl Drop for RunGuard { fn drop(&mut self) { self.broker.end_run(&self.nonce); } }
 
 fn random_hex() -> String {
-    crate::mcp::binding::new_run_token().unwrap_or_else(|_| crate::util::sha256(format!("{:?}{}", Instant::now(), std::process::id()).as_bytes(), 32))
+    crate::mcp_binding::new_run_token().unwrap_or_else(|_| crate::util::sha256(format!("{:?}{}", Instant::now(), std::process::id()).as_bytes(), 32))
 }
 
 fn allow(input: &Value) -> Value { json!({"behavior": "allow", "updatedInput": input}) }

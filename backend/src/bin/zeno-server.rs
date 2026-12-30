@@ -20,8 +20,15 @@ use std::{
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::{Semaphore, mpsc}, time::timeout};
-use zeno::{api::Api, chat_runlog::{Frame, Subscriber}, context::Context, hooks, plugin_package::{Kind, MAX_ZIP_BYTES}, runners::package, sync::plugin};
+use zeno::{
+    api_context::Api, chat_runlog::{Frame, Subscriber}, context::Context, hooks, hooks_config,
+    plugin_package::{Kind, MAX_ZIP_BYTES},
+    runners::package, sync::plugin,
+};
 
+#[cfg(test)]
+#[path = "../testkit/fake_program.rs"]
+mod fake_program;
 #[path = "zeno-server/hooks_listener.rs"]
 mod hooks_listener;
 #[path = "zeno-server/http_opt.rs"]
@@ -54,8 +61,8 @@ fn sse_frame(event: &str, id: Option<u64>, data: &Value) -> String {
 }
 
 struct StreamPollTick {
-    snap: zeno::runners::SessionSnapshot,
-    events: Vec<zeno::runners::events::SessionEvent>,
+    snap: zeno::records::runner::SessionSnapshot,
+    events: Vec<zeno::records::runner::SessionEvent>,
     turn_count: u32,
 }
 
@@ -105,7 +112,7 @@ async fn stream_session_events(
                 StreamPollTick { snap, events: vec![], turn_count }
             };
             if !zeno::runners::is_active(&tick.snap) {
-                zeno::proposals::harvest_stream_completion(&r, &dom, &pid, &tick.snap);
+                zeno::sessions::settle::harvest_stream_completion(&r, &dom, &pid, &tick.snap);
             }
             Ok((tail, Some(tick)))
         }).await;
@@ -477,7 +484,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
             Err(_) => return error(408, "request body timeout"),
         };
         let root = app.api.root.clone();
-        return match tokio::task::spawn_blocking(move || -> std::result::Result<zeno::task_session::InputRef, String> {
+        return match tokio::task::spawn_blocking(move || -> std::result::Result<zeno::records::task::InputRef, String> {
             let trimmed_dom = domain.trim();
             if trimmed_dom.is_empty() || trimmed_dom == "all" {
                 return Err("domain 必须为单一明确域".into());
@@ -487,7 +494,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
                 return Err(format!("unknown domain: {trimmed_dom}"));
             };
             let meta = zeno::attachments::store_upload(&root, &dom, if todo_id.is_empty() { &session } else { &todo_id }, &name, &bytes)?;
-            let r = zeno::task_session::InputRef::source_attachment(&meta.source_id, &meta.sha256);
+            let r = zeno::records::task::InputRef::source_attachment(&meta.source_id, &meta.sha256);
             let mut resolved = zeno::task_session::resolve_inputs(&root, &dom, &[r])?;
             resolved.pop().ok_or_else(|| "无法解析上传附件".into())
         }).await {
@@ -559,24 +566,24 @@ async fn dispatch(app: &App, request: Request) -> Response {
         };
         let root = app.api.root.clone();
         if body["stream"] == false {
-            return run_blocking(move || { let _p = chat_permit; zeno::chat::ask_sync_ticketed(&root, &body, &ticket) }, "chat operation failed", true).await;
+            return run_blocking(move || { let _p = chat_permit; Ok(zeno::chat_followup::ask_sync(&root, &body, &ticket)) }, "chat operation failed", true).await;
         }
         // Start the run and attach this response to its log from seq 0.
         let (sub, rx) = sse_channel();
         let sub = match device { Some(d) => d.follow(sub), None => sub };
         tokio::task::spawn_blocking(move || {
             let _p = chat_permit;
-            zeno::chat::ask_attached(&root, &body, &ticket, sub);
+            zeno::chat_followup::ask_attached(&root, &body, &ticket, sub);
         });
         return sse_response(rx);
     }
     if native_post && path == "/api/chat/attach" {
         let body = match read_json_obj(request, 100_000, false).await { Ok(v) => v, Err(r) => return r };
         let sid = body["session_id"].as_str().unwrap_or("").trim().to_string();
-        if !zeno::chat::valid_session_id(&sid) { return error_tr(&app.api.root, 400, "invalid_session_id"); }
+        if !zeno::records::chat::valid_session_id(&sid) { return error_tr(&app.api.root, 400, "invalid_session_id"); }
         let after_seq = body["after_seq"].as_u64().unwrap_or(0);
         let (sub, rx) = sse_channel();
-        match zeno::chat::run_log(&sid) {
+        match zeno::chat_runs::run_log(&sid) {
             // The client followed an earlier run: this one is new to it from the start.
             Some(log) if body["run_id"].as_str().is_some_and(|id| id != log.run_id) => log.attach(0, sub),
             Some(log) => log.attach(after_seq, sub),
@@ -641,7 +648,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     eprintln!("zeno-server: data root {} (source: {}), code dir {}", root.display(), if args.demo { "demo" } else { root_source }, zeno::runtime::code_dir().display());
     zeno::root_init::refresh_managed_files(&root);
-    zeno::mcp::binding::clear_stale_run_binding(&root);
+    zeno::mcp_binding::clear_stale_run_binding(&root);
     // First: the settings steps look for todo ids in conversations. Without them the rest of Zeno still works.
     if let Err(e) = zeno::session_store::open_at_start(&root) { zeno::events::eprint("error", &format!("conversations are not available: {e}")); }
     match zeno::settings_migration::run(&root) {
@@ -653,17 +660,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Replies from before pictures were kept with them. Reads and copies files, so the console does not wait for it.
     { let root = root.clone(); std::thread::spawn(move || zeno::chat_attachments::reply_images::backfill(&root)); }
-    zeno::runners::resident::enable();
+    zeno::runners::resident::enable(&zeno::turn_host::ZenoHost);
     zeno::runners::model_cache::warm(&root);
     if !args.demo {
         zeno::runners::resident::warm(&root);
         let root = root.clone();
-        std::thread::spawn(move || zeno::brain::todo_cards::watch(&root));
+        std::thread::spawn(move || zeno::triage::todo_cards::watch(&root));
     }
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     let port = listener.local_addr()?.port();
     zeno::chat::set_permission_url(format!("http://127.0.0.1:{port}/api/chat/permission/request"));
-    zeno::dispatch::turns::set_url(format!("http://127.0.0.1:{port}/api/chat/dispatch"));
+    zeno::chat_turns::set_url(format!("http://127.0.0.1:{port}/api/chat/dispatch"));
     let held = zeno::chat_queue::pause_all_on_startup(&root);
     if held > 0 { println!("Ask Zeno queue: {held} session queue(s) paused after restart"); }
     // Dispatched work: repair after a restart, start what waits, harvest what ended and report it.
@@ -675,12 +682,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         http_opt: http_opt::HttpOpt::default(),
     };
     println!("Zeno Console (Rust) listening on http://{}:{port}", args.host);
-    match hooks::listener_port(&root) {
+    match hooks_config::listener_port(&root) {
         Some(p) if p != port => hooks_listener::spawn(root.clone(), p),
         Some(p) => zeno::events::log_warn(&root, &format!("hooks listener disabled: port {p} is the console port")),
         None => {}
     }
-    zeno::remote::config::set_console_port(port);
+    zeno::remote_config::set_console_port(port);
     tokio::spawn(remote_listener::supervise(app.clone()));
     axum::serve(listener, Router::new().fallback(handle).with_state(app)).with_graceful_shutdown(shutdown_signal()).await?;
     Ok(())
@@ -1003,10 +1010,9 @@ mod tests {
         let gate = r.join("gate");
         let delta = json!({"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "agent_response", "text_delta": "在看。\n"}});
         let result = json!({"event": "result", "result": {"status": "SUCCESS", "response": "在看。"}});
-        let script = format!("#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' '{delta}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nprintf '%s\\n' '{result}'\n", gate.display());
+        let script = format!("#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' '{delta}'\nwait_until -e '{}'\nprintf '%s\\n' '{result}'\n", gate.display());
         let fake = r.join("fake-agy.sh");
-        std::fs::write(&fake, script).unwrap();
-        zeno::platform::set_executable(&fake);
+        crate::fake_program::write_fake_program(&fake, &script);
         std::fs::write(r.join("config/brain.json"), json!({"mode": "local_cli", "provider": "agy", "binary": fake}).to_string()).unwrap();
         let app = test_app(r);
         let json_ct = [("content-type", "application/json")];

@@ -461,7 +461,7 @@ describe("desktop WeChat file watchers", () => {
     });
   });
 
-  // Windows reports such writes only once the handle closes; the backend then polls (`wechat_watch_deaf` in events/tick.rs).
+  // Windows reports such writes only once the handle closes; the backend then polls (`wechat_watch_deaf` in router/tick.rs).
   it("really notices writes to a file another handle keeps open", { skip: process.platform === "win32" }, async () => {
     await withTempDirAsync("zeno-watch-real-", async (dir) => {
       const file = path.join(dir, "message.db-wal");

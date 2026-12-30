@@ -34,7 +34,7 @@ pub fn resolve_url(root: &Path, brain_webhook: &Value, events_cfg: &Value) -> Op
     if let Some(val) = env_var_candidates(brain_webhook, events_cfg).iter().find_map(|var| crate::legacy::env_var(var)) {
         return Some(val.trim().into());
     }
-    keychain_candidates(brain_webhook, events_cfg).iter().find_map(|svc| util::keychain_get(root, svc).ok())
+    keychain_candidates(brain_webhook, events_cfg).iter().find_map(|svc| crate::credentials::keychain_get(root, svc).ok())
 }
 
 pub fn has_configured_url(root: &Path, events_cfg: &Value) -> bool {

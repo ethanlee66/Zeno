@@ -1,10 +1,8 @@
 //! Reply-draft outbox (`state/outbox/<domain>/<id>.json`). Drafts only: never sends anything.
 use crate::{
-    brain::providers::redact_secrets,
     perf_cache::{FileStamp, load_json_dir_cached},
-    reply_voice::VoiceInfo,
     todos::Todos,
-    util::{self, Lock, Result, s},
+    util::{self, Lock, Result, redact_secrets, s},
 };
 use chrono::{DateTime, Duration, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
@@ -196,7 +194,7 @@ pub fn create(root: &Path, input: NewDraft) -> Result<Draft> {
 /// [`create`] without the progress line on the to-do: nobody has worked on it yet.
 pub fn create_unnoted(root: &Path, input: NewDraft) -> Result<Draft> {
     let domain = resolve_domain(root, &input.domain)?;
-    let channel = crate::api::choice(&input.channel, "channel", &channels(), "other")?.to_string();
+    let channel = crate::util::choice(&input.channel, "channel", &channels(), "other")?.to_string();
     let to = util::clean(&input.to);
     if to.is_empty() { return Err("to 不能为空".into()); }
     if to.chars().count() > MAX_TO_CHARS { return Err(format!("to 超过 {MAX_TO_CHARS} 字")); }
@@ -214,7 +212,7 @@ pub fn create_unnoted(root: &Path, input: NewDraft) -> Result<Draft> {
     let _lock = lock(root)?;
     let now = util::iso_now();
     let draft = Draft {
-        id: format!("od_{}", &crate::mcp::binding::new_run_token()?[..16]),
+        id: format!("od_{}", &crate::mcp_binding::new_run_token()?[..16]),
         domain: domain.clone(), channel, to, text, intent, todo_id, source_ids,
         status: "draft".into(), created_at: now.clone(), updated_at: now, voice: input.voice, unvoiced: input.unvoiced,
     };
@@ -240,7 +238,7 @@ pub fn resolve_for_todo(root: &Path, input: NewDraft) -> Result<NewDraft> {
         (String::new(), String::new(), vec![])
     };
     let raw_channel = if input.channel.trim().is_empty() { &def_channel } else { input.channel.as_str() };
-    let channel = crate::api::choice(raw_channel, "channel", &channels(), "other")?.to_string();
+    let channel = crate::util::choice(raw_channel, "channel", &channels(), "other")?.to_string();
     let raw_to = if input.to.trim().is_empty() { &def_to } else { input.to.as_str() };
     let to = util::clean(raw_to);
     if to.is_empty() { return Err("to 不能为空".into()); }
@@ -313,7 +311,7 @@ pub fn list(root: &Path, domain: Option<&str>, status: Option<&str>) -> Result<V
 
 pub fn list_filtered(root: &Path, domain: Option<&str>, status: Option<&str>, todo_id: Option<&str>) -> Result<Vec<Draft>> {
     let status = status.map(str::trim).filter(|v| !v.is_empty())
-        .map(|v| crate::api::choice(v, "status", STATUSES, "draft")).transpose()?;
+        .map(|v| crate::util::choice(v, "status", STATUSES, "draft")).transpose()?;
     let todo_filter = todo_id.map(str::trim).filter(|v| !v.is_empty());
     let rows = match domain.map(str::trim).filter(|d| !d.is_empty()) {
         Some(d) if !d.eq_ignore_ascii_case("all") => load_domain(root, &resolve_domain(root, d)?),
@@ -341,7 +339,7 @@ fn mutate(root: &Path, id: &str, f: impl FnOnce(&mut Draft) -> Result<()>) -> Re
 }
 
 pub fn update_status(root: &Path, id: &str, status: &str) -> Result<Draft> {
-    let st = crate::api::choice(status, "status", STATUSES, "draft")?;
+    let st = crate::util::choice(status, "status", STATUSES, "draft")?;
     let updated = mutate(root, id, |d| { d.status = st.into(); Ok(()) })?;
     if st == "copied" { sync_todo_draft_note(root, &updated, true); }
     Ok(updated)
@@ -408,6 +406,18 @@ pub fn upsert_todo_api(root: &Path, body: &Value) -> Result<(u16, Value)> {
         Ok(draft) => (200, json!({"ok": true, "draft": draft})),
         Err(e) => (400, json!({"ok": false, "error": e})),
     })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level { Person, Mixed, Workspace, #[default] None }
+
+/// What a draft's tone was learnt from, stored with the draft for the console.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceInfo {
+    pub level: Level,
+    #[serde(default)] pub chat: String,
+    #[serde(default)] pub turns: usize,
 }
 
 #[cfg(test)]

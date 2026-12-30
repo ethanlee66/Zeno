@@ -1,5 +1,5 @@
 //! Process isolation, process-group / Windows Job Object tracking, non-reaping exit checks, and signal cleanup.
-use crate::util::Result;
+use super::Result;
 use std::{
     fs,
     path::{Path, PathBuf},

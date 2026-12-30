@@ -1,37 +1,12 @@
 //! Console snapshots and shared read models. A request never refreshes external sources implicitly.
 use crate::{
-    api::Api, events::{array, object}, perf_cache::{self, FileStamp}, runtime, sources,
-    todos::Todos, util::{self, Result, s},
+    api_context::Api, events::array, perf_cache::{self, FileStamp}, runtime, sources,
+    todos::converted_for_domain, util::{self, Result, s},
 };
-use chrono::{Duration, Local};
-use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{collections::{BTreeSet, HashSet}, path::{Path, PathBuf}};
 
 pub fn last(rows: Vec<Value>, limit: usize) -> Vec<Value> { util::retained_tail(rows, limit) }
-
-fn insert_rows(by_id: &mut IndexMap<String, Value>, rows: impl IntoIterator<Item = Value>) {
-    for row in rows {
-        let id = s(&row["id"]);
-        if !id.is_empty() { by_id.insert(id, row); }
-    }
-}
-
-pub fn feishu(root: &Path, inbox: &str, days: usize) -> Value {
-    let dir = root.join(inbox).join("feishu");
-    let mut latest = object(&util::read_json(&dir.join("latest.json")));
-    let mut by_id = IndexMap::new();
-    for d in (0..days).rev() {
-        let day = (Local::now() - Duration::days(d as i64)).format("%Y-%m-%d").to_string();
-        insert_rows(&mut by_id, util::jsonl_tail(&dir.join(format!("{day}.jsonl")), 400));
-    }
-    insert_rows(&mut by_id, array(&latest["window_messages"]).iter().cloned());
-    let mut rows: Vec<_> = by_id.into_values().collect();
-    crate::sync::feishu::backfill_p2p_chat_names(&mut rows, &crate::feishu_ids::cached_p2p_peers(root));
-    rows.sort_by_key(|r| std::cmp::Reverse(s(&r["create_time"])));
-    latest["window_messages"] = json!(rows);
-    latest
-}
 
 fn enrich_todo_feishu_peers(root: &Path, inbox: &str, items: &mut [Value]) {
     let mut needed = HashSet::new();
@@ -62,39 +37,6 @@ fn enrich_todo_feishu_peers(root: &Path, inbox: &str, items: &mut [Value]) {
             }
         }
     }
-}
-
-pub fn wechat_rows(root: &Path, hours: i64, limit_per_file: usize) -> Vec<Value> {
-    let now = Local::now().fixed_offset();
-    let cutoff = now - Duration::hours(hours);
-    let mut by_id = IndexMap::new();
-    for d in (0..(hours / 24 + 1).max(2)).rev() {
-        let day = (now - Duration::days(d)).format("%Y-%m-%d").to_string();
-        let rows = util::jsonl_tail(&root.join(format!("inbox/wechat/processed-{day}.jsonl")), limit_per_file)
-            .into_iter().filter(|r| crate::events::parse_time(&r["timestamp"]).is_none_or(|t| t >= cutoff));
-        insert_rows(&mut by_id, rows);
-    }
-    let mut rows: Vec<_> = by_id.into_values().collect();
-    rows.sort_by_key(|r| s(&r["timestamp"]));
-    rows
-}
-
-/// WeCom bot messages of the last `hours` from a connection's daily event files (`dir` = `Collector::out_rel`).
-pub fn wecom_rows(root: &Path, dir: &Path, hours: i64) -> Vec<Value> {
-    let now = Local::now().fixed_offset();
-    let mut by_id = IndexMap::new();
-    for d in (0..(hours / 24 + 1).max(2)).rev() {
-        let day = (now - Duration::days(d)).format("%Y-%m-%d").to_string();
-        insert_rows(&mut by_id, util::jsonl(&root.join(dir).join(format!("events-{day}.jsonl"))).into_iter()
-            .filter(|r| crate::events::parse_time(&r["received_at"]).is_none_or(|t| t >= now - Duration::hours(hours))));
-    }
-    by_id.into_values().collect()
-}
-
-pub fn converted_for_domain(root: &Path, domain: &str) -> Result<BTreeSet<String>> {
-    let path = root.join("todos").join(format!("{domain}.md"));
-    if !path.is_file() { return Ok(BTreeSet::new()); }
-    Ok((*Todos::new(root).cached_file(domain)?.converted_ids).clone())
 }
 
 pub fn converted(api: &Api) -> Result<BTreeSet<String>> {
@@ -205,7 +147,7 @@ fn events_config(root: &Path, reg: &crate::config::Domains) -> (Value, Value) {
     let schedules = crate::events::schedules::schedules(&events);
     let mut pub_ev = json!({"scheduled_task_id":"","coalesce_window_seconds":180,"catchup":{},"triage_prescreen":{}});
     for (k, v) in pub_ev.as_object_mut().unwrap() { if let Some(ev) = events.get(k) { *v = ev.clone(); } }
-    pub_ev["feishu_streams"] = json!(crate::events::stream::public_rows(root, reg));
+    pub_ev["feishu_streams"] = json!(crate::events::feishu_stream_rows(root, reg));
     pub_ev["schedules"] = schedules.clone();
     (pub_ev, schedules)
 }
@@ -274,6 +216,7 @@ fn workbench_summaries(root: &Path, reg: &crate::config::Domains, todos: &Value)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::todos::Todos;
 
     #[test]
     fn feishu_streams_are_listed_from_the_connections() {
