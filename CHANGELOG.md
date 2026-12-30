@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-30
+
 ### Added
 
 - **Mail attachments of any size and thread-wide refetch for to-do sessions**: removed the 20 MB per-file cap for mail and source attachments, added same-thread mail attachment discovery, read-only on-demand IMAP/EWS refetch (including previously synced messages), a `zeno_fetch_message_attachments` MCP tool to stage message attachments into session `inputs/`, and unavailable-attachment notices with one-click refetch in the to-do workbench.
