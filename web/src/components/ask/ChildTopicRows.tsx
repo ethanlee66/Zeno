@@ -19,7 +19,7 @@ export function ChildrenToggle({ items, collapsed, onToggle }: { items: ChildVie
     <Tooltip content={summary ? `${label} · ${t.summary[summary]}` : label}>
       <button
         type="button" aria-expanded={!collapsed} aria-label={label} onClick={onToggle}
-        className={cn("inline-flex h-6 min-w-6 shrink-0 items-center justify-center gap-1 rounded-md px-1 text-stone-400 transition hover:bg-stone-200/60 hover:text-stone-800", FOCUS)}
+        className={cn("inline-flex h-6 min-w-6 shrink-0 items-center justify-end gap-1 rounded-md px-1.25 text-stone-400 transition hover:bg-stone-200/60 hover:text-stone-800", FOCUS)}
       >
         {summary && <TopicDot status={summary} label={t.summary[summary]} />}
         <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", collapsed && "-rotate-90")} aria-hidden="true" />

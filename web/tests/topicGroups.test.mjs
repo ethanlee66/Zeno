@@ -24,7 +24,8 @@ test("a row shows only what its group does not say", () => {
   assert.equal(rowTime(at(2026, 0, 3, 0, 1), now), "00:01");
   assert.equal(rowTime(at(2026, 0, 2, 23, 59), now, "yesterday"), "23:59");
   assert.equal(rowTime(at(2026, 0, 2, 23, 59), now, "pinned"), "01-02");
-  assert.equal(rowTime(at(2025, 11, 28, 9), now), "2025-12-28");
+  assert.equal(rowTime(at(2025, 11, 28, 9), now), "12-28");
+  assert.equal(rowTime(at(2024, 11, 28, 9), now), "2024");
   assert.equal(rowTime(at(2026, 0, 3), new Date(2026, 0, 9)), "01-03");
   assert.equal(rowTime("", now), "");
 });

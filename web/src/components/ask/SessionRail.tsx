@@ -37,9 +37,12 @@ export interface SessionListProps {
   onRenameChild: (id: string, title: string) => Promise<boolean>;
 }
 
-/** What a row needs to say at its right end; null when nothing is going on. */
-function sessionStatus(t: Messages["ask"]["sessions"], { running, pendingPermission, unread }: { running?: boolean; pendingPermission?: boolean; unread?: boolean }) {
-  if (pendingPermission) return <span className="text-xs font-medium whitespace-nowrap text-amber-800">{t.waitingPermission}</span>;
+/** The last column has one width in every row, so the arrows before it line up; wider text goes before the arrow. */
+const END_CLS = "flex w-11 shrink-0 items-center justify-end pr-1.5 text-xs font-normal whitespace-nowrap text-stone-400 tabular-nums";
+
+/** The mark in a row's last column; null when nothing is going on, or when the row's note says it. */
+function sessionMark(t: Messages["ask"]["sessions"], { running, pendingPermission, unread }: { running?: boolean; pendingPermission?: boolean; unread?: boolean }) {
+  if (pendingPermission) return null;
   if (running) return <Tooltip content={t.running}><RunningSpinner label={t.running} /></Tooltip>;
   if (unread) {
     return (
@@ -91,7 +94,7 @@ function SessionRows({
   const parallels = sessions.filter((s) => !s.is_main && s.id !== MAIN_SESSION_ID);
   const mainSelected = !openTopic && activeId === MAIN_SESSION_ID && !isNewDraft;
   const mainRunning = activeId === MAIN_SESSION_ID && !isNewDraft ? streaming || main.running : main.running;
-  const mainStatus = sessionStatus(t, { running: mainRunning, pendingPermission: main.pending_permission, unread: unreadIds.has(MAIN_SESSION_ID) });
+  const mainMark = sessionMark(t, { running: mainRunning, pendingPermission: main.pending_permission, unread: unreadIds.has(MAIN_SESSION_ID) });
   const mainChildren = childrenOf(main, t.main);
   const now = new Date();
   const rowCls = (selected: boolean) => cn(
@@ -100,7 +103,11 @@ function SessionRows({
       ? cn("font-medium text-stone-950", compact ? "bg-pill" : "bg-white shadow-pill-active")
       : "text-stone-700 hover:bg-pill/80 hover:text-stone-950 data-[state=open]:bg-pill/80",
   );
-  const queueCount = (n = 0) => n > 0 && <span className="shrink-0 text-xs font-normal text-stone-500">{t.queued(n)}</span>;
+  /** One note at most, so the title keeps its room; the approval is what holds the queue up. */
+  const note = (s: ChatSessionSummary) => {
+    if (s.pending_permission) return <span className="shrink-0 text-xs font-medium text-amber-800">{t.waitingPermission}</span>;
+    return !!s.queue_count && <span className="shrink-0 text-xs font-normal text-stone-500">{t.queued(s.queue_count)}</span>;
+  };
 
   const topicRow = (s: ChatSessionSummary, group: TopicGroup) => {
     const current = activeId === s.id && !isNewDraft;
@@ -134,11 +141,11 @@ function SessionRows({
                 </Tooltip>
               )}
               <span className="flex-1" />
-              {queueCount(s.queue_count)}
+              {note(s)}
             </button>
             {children.toggle}
-            <span className="flex min-w-9 shrink-0 items-center justify-end pr-1.5 pl-0.5 text-xs font-normal text-stone-400 tabular-nums">
-              {sessionStatus(t, { running, pendingPermission: s.pending_permission, unread }) ?? rowTime(s.updated_at, now, group)}
+            <span className={END_CLS}>
+              {sessionMark(t, { running, pendingPermission: s.pending_permission, unread }) ?? rowTime(s.updated_at, now, group)}
             </span>
           </div>
         </ContextMenu>
@@ -159,10 +166,10 @@ function SessionRows({
           >
             <ZenoLogo size={20} animated={false} trackCursor={false} />
             <span className="min-w-0 flex-1 truncate text-sm font-medium">{t.main}</span>
-            {queueCount(main.queue_count)}
+            {note(main)}
           </button>
-          {mainStatus && <span className="flex shrink-0 items-center px-1.5">{mainStatus}</span>}
           {mainChildren.toggle}
+          {(mainMark || mainChildren.toggle) && <span className={END_CLS}>{mainMark}</span>}
         </div>
         {mainChildren.list}
       </div>
