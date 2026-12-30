@@ -1,5 +1,8 @@
 use super::{host::{PROTOCOL, STATE_DIR}, install::{APP_DIR, install, installed, uninstall}, *};
-use crate::{api::Api, doc_extract::test_zip, plugin_package::{Kind, Package}, signals::Signals, sync::{Options, run}, testkit::root_with_domains, wechat_policy};
+use crate::{
+    api_context::Api, doc_extract::test_zip, plugin_package::{Kind, Package}, signals::Signals, sync::{Options, run},
+    testkit::root_with_domains, wechat_policy,
+};
 use std::fs;
 use tempfile::TempDir;
 

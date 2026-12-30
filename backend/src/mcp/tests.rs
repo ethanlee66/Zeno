@@ -1,5 +1,5 @@
 use super::*;
-use crate::{testkit, util};
+use crate::{mcp_binding::{self, McpActor}, testkit, util};
 use std::path::Path;
 
 fn call(api: &mut Api, name: &str, args: Value) -> Value {
@@ -50,7 +50,7 @@ fn rpc_mutations_isolation_and_binding_guards() {
     assert_eq!(rpc_err(&mut api, "tools/call", json!({"name": "zeno_send_outbox", "arguments": {}})), -32601);
 
     // A binding to an unknown domain blocks domain tools.
-    api.mcp_binding = binding::McpBinding::explicit("company", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("company", "triage_safe");
     assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "personal"}))["ok"], false);
 }
 
@@ -58,7 +58,7 @@ fn rpc_mutations_isolation_and_binding_guards() {
 fn bound_single_domain_run_is_refused_for_other_domains_and_works_for_its_own() {
     let root = testkit::root_work_personal();
     let mut api = Api::new(root.path());
-    api.mcp_binding = binding::McpBinding::explicit("company", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("company", "triage_safe");
     let refused = |v: &Value| v["ok"] == false && s(&v["error"]).contains("只处理工作区");
     type ArgsFor = fn(&str) -> Value;
     let reads: [(&str, ArgsFor); 7] = [
@@ -82,7 +82,7 @@ fn bound_single_domain_run_is_refused_for_other_domains_and_works_for_its_own() 
     assert_eq!(call(&mut api, "zeno_complete_todo", json!({"domain": "company", "id": own["id"]}))["ok"], true);
     assert!(refused(&call(&mut api, "zeno_update_todo", json!({"domain": "personal", "id": "x", "note": "n"}))));
 
-    api.mcp_binding = binding::McpBinding::default();
+    api.mcp_binding = mcp_binding::McpBinding::default();
     assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "personal"}))["ok"], true, "unbound runs unchanged");
 }
 
@@ -106,12 +106,12 @@ fn chat_runs_get_the_chat_tool_subset() {
     api.mcp_actor.triage_event = "e1".into();
     assert_eq!(names(&mut api), bg_expected);
     api.mcp_actor = McpActor::default();
-    api.mcp_binding = binding::McpBinding::explicit("all", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("all", "triage_safe");
     assert_eq!(names(&mut api), bg_expected);
     // A background run never gets the chat subset, even if a chat marker leaked into its env.
     api.mcp_actor.chat_env = true;
     assert!(names(&mut api).contains(&"zeno_sync".to_string()));
-    api.mcp_binding = binding::McpBinding::default();
+    api.mcp_binding = mcp_binding::McpBinding::default();
 
     let mut chat: Vec<String> = full.iter().filter(|n| !schema::CHAT_HIDDEN_TOOLS.contains(&n.as_str())).cloned().collect();
     chat.extend(["zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source", "zeno_show_html", "zeno_work_overview", "zeno_read_session"].map(String::from));
@@ -188,31 +188,31 @@ fn memory_proposals_are_chat_only() {
     let listed = |api: &mut Api| handle(api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "zeno_propose_memory");
     let patrol_refused = |v: &Value| v["ok"] == false && s(&v["error"]).contains("仅限对话");
 
-    let tok = binding::new_run_token().unwrap();
+    let tok = mcp_binding::new_run_token().unwrap();
     let bpath = r.join("agy_binding.json");
-    binding::write_binding_file(&bpath, "all", "triage_safe", 600, &tok, None).unwrap();
+    mcp_binding::write_binding_file(&bpath, "all", "triage_safe", 600, &tok, None).unwrap();
     let patrols = [
-        binding::McpBinding::explicit("company", "triage_safe"),
-        binding::McpBinding::explicit("all", "triage_safe"),
-        binding::McpBinding { binding_file: Some(bpath.clone()), env_token: Some(tok), ..Default::default() },
+        mcp_binding::McpBinding::explicit("company", "triage_safe"),
+        mcp_binding::McpBinding::explicit("all", "triage_safe"),
+        mcp_binding::McpBinding { binding_file: Some(bpath.clone()), env_token: Some(tok), ..Default::default() },
     ];
     for b in patrols {
         api.mcp_binding = b;
         assert!(patrol_refused(&propose(&mut api, "巡检不应提议")) && !listed(&mut api), "{:?}", api.mcp_binding.domain);
     }
-    api.mcp_binding = binding::McpBinding::default();
+    api.mcp_binding = mcp_binding::McpBinding::default();
     api.mcp_actor.triage_event = "e1".into();
     assert!(patrol_refused(&propose(&mut api, "分拣不应提议")) && !listed(&mut api));
     api.mcp_actor = McpActor::default();
-    api.mcp_binding = binding::McpBinding::explicit("all", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("all", "triage_safe");
     for d in ["company", "personal"] { assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": d}))["ok"], true, "all-domain patrols keep every domain readable"); }
 
     // Unbound servers (agy chat shares the binding file but has no run token; claude chat passes --actor chat).
     crate::evidence::tests::owner_turn(r, "s_own001", "这是主人在对话里亲口交代的话");
     api.mcp_actor.session = "s_own001".into();
-    api.mcp_binding = binding::McpBinding { binding_file: Some(bpath.clone()), env_token: None, ..Default::default() };
+    api.mcp_binding = mcp_binding::McpBinding { binding_file: Some(bpath.clone()), env_token: None, ..Default::default() };
     assert!(listed(&mut api) && propose(&mut api, "主人周末不处理工作消息")["ok"] == true);
-    api.mcp_binding = binding::McpBinding::default();
+    api.mcp_binding = mcp_binding::McpBinding::default();
     api.mcp_actor.actor = "chat".into();
     assert!(listed(&mut api) && propose(&mut api, "主人习惯先看结论再看细节")["ok"] == true);
     // No session, no cited evidence: nothing to back the proposal.
@@ -221,17 +221,17 @@ fn memory_proposals_are_chat_only() {
 
     // A process started with a run token but without a valid matching binding refuses every tool (fail closed).
     let refused = |api: &mut Api, method: &str, params: Value| handle(api, &json!({"id": 9, "method": method, "params": params})).unwrap()["error"]["code"] == -32001;
-    let other = binding::new_run_token().unwrap();
+    let other = mcp_binding::new_run_token().unwrap();
     for b in [
-        binding::McpBinding { binding_file: Some(bpath.clone()), env_token: Some(other), ..Default::default() },
-        binding::McpBinding { binding_file: Some(r.join("missing.json")), env_token: Some("t".repeat(32)), ..Default::default() },
-        binding::McpBinding { binding_file: None, env_token: Some("t".repeat(32)), ..Default::default() },
+        mcp_binding::McpBinding { binding_file: Some(bpath.clone()), env_token: Some(other), ..Default::default() },
+        mcp_binding::McpBinding { binding_file: Some(r.join("missing.json")), env_token: Some("t".repeat(32)), ..Default::default() },
+        mcp_binding::McpBinding { binding_file: None, env_token: Some("t".repeat(32)), ..Default::default() },
     ] {
         api.mcp_binding = b;
         assert!(refused(&mut api, "tools/call", json!({"name": "zeno_get_todos", "arguments": {"domain": "personal"}})));
         assert!(refused(&mut api, "resources/read", json!({"uri": "zeno://rules/triage"})));
     }
-    api.mcp_binding = binding::McpBinding { binding_file: Some(bpath), env_token: Some("  ".into()), ..Default::default() };
+    api.mcp_binding = mcp_binding::McpBinding { binding_file: Some(bpath), env_token: Some("  ".into()), ..Default::default() };
     assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "personal"}))["ok"], true, "no token: unbound chat");
 }
 
@@ -268,7 +268,7 @@ fn workbench_sessions_propose_memory_but_other_background_runs_cannot() {
     let propose = |api: &mut Api, scope: &str, ev: &str, content: &str| call(api, "zeno_propose_memory", json!({"scope": scope, "target": "memory", "kind": "person", "content": content, "evidence_ids": [ev]}));
     let names = |api: &Api| schema::tools(api).unwrap().as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect::<Vec<_>>();
     // Todo workbench of `company`: its own workspace, another one, or global.
-    api.mcp_binding = binding::McpBinding::explicit("company", binding::PERM_TODO_ADE);
+    api.mcp_binding = mcp_binding::McpBinding::explicit("company", mcp_binding::PERM_TODO_ADE);
     assert!(names(&api).iter().any(|n| n == "zeno_propose_memory"));
     let own = propose(&mut api, "company", "wx3:cin", "同事负责网关项目");
     assert_eq!((own["ok"].as_bool(), own["proposal"]["scope"].as_str(), own["proposal"]["target"].as_str(), own["proposal"]["created_by"].as_str()), (Some(true), Some("company"), Some("domain_memory"), Some("todo_ade")), "{own}");
@@ -277,10 +277,10 @@ fn workbench_sessions_propose_memory_but_other_background_runs_cannot() {
     let pool = propose(&mut api, "personal", "wx3:cin", "同事年底忙网关上线");
     assert_eq!((pool["ok"].as_bool(), pool["proposal"]["scope"].as_str()), (Some(true), Some("global")), "the default workspace's memory is the global one: {pool}");
     // Task-card sessions (unattended, proposal-bound) and patrol / triage runs still cannot.
-    api.mcp_binding = binding::McpBinding::explicit("company", binding::PERM_TODO_ADE).with_session(Some("ms_1"), Some("prop_1"));
+    api.mcp_binding = mcp_binding::McpBinding::explicit("company", mcp_binding::PERM_TODO_ADE).with_session(Some("ms_1"), Some("prop_1"));
     assert!(!names(&api).iter().any(|n| n == "zeno_propose_memory"));
     assert!(s(&propose(&mut api, "global", "wx3:pin", "群友负责转发群消息")["error"]).contains("仅限对话"));
-    api.mcp_binding = binding::McpBinding::explicit("company", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("company", "triage_safe");
     assert!(!names(&api).iter().any(|n| n == "zeno_propose_memory"));
     assert!(s(&propose(&mut api, "global", "wx3:pin", "群友负责转发群消息")["error"]).contains("仅限对话"));
 }
@@ -318,7 +318,7 @@ fn memory_tools_compute_origin_from_session_and_scope_reads() {
     let fact = propose(&mut api, json!({"scope": "personal", "target": "domain_memory", "kind": "person", "until": "2099-12-31", "content": "群友负责转发", "evidence_ids": ["wx3:pin"]}));
     assert_eq!((op(&fact)["by"].as_str(), op(&fact)["op"]["until"].as_str()), (Some("inbound"), Some("2099-12-31")));
     // Background runs still cannot propose.
-    api.mcp_binding = binding::McpBinding::explicit("personal", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("personal", "triage_safe");
     assert!(s(&propose(&mut api, rule("巡检不应提议"))["error"]).contains("仅限对话"));
 
     // zeno_get_memory: bound runs see only their domain; unbound picks one domain or the labelled all-view.
@@ -331,7 +331,7 @@ fn memory_tools_compute_origin_from_session_and_scope_reads() {
     let own = get(&mut api, json!({"query": "网关"}));
     assert!(own["scope"] == "personal" && s(&own["memory"]).contains("咖啡馆") && !s(&own["memory"]).contains("健身房") && !s(&own["memory"]).contains("年底上线"), "{own}");
     assert!(s(&get(&mut api, json!({"domain": "company"}))["error"]).contains("只处理工作区"));
-    api.mcp_binding = binding::McpBinding::default();
+    api.mcp_binding = mcp_binding::McpBinding::default();
     let company = get(&mut api, json!({"domain": "工作"}));
     assert!(s(&company["memory"]).contains("年底上线") && s(&company["memory"]).contains("（已归档）旧网关"), "{company}");
     let all = get(&mut api, json!({"query": "网关"}));
@@ -357,12 +357,12 @@ fn decisions_tool_returns_only_the_bound_domain() {
     assert_eq!(ids(&call(&mut api, "zeno_get_decisions", json!({"domain": "工作"}))), vec!["om_c1"]);
     assert_eq!(ids(&call(&mut api, "zeno_get_decisions", json!({"domain": "company", "days": 14}))), vec!["om_c1"]);
 
-    api.mcp_binding = binding::McpBinding::explicit("personal", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("personal", "triage_safe");
     let bound = call(&mut api, "zeno_get_decisions", json!({}));
     assert_eq!((bound["scope"].as_str(), ids(&bound)), (Some("personal"), vec!["wx3:p1".to_string()]));
     let cross = call(&mut api, "zeno_get_decisions", json!({"domain": "company"}));
     assert!(cross["ok"] == false && s(&cross["error"]).contains("只处理工作区") && cross.get("items").is_none());
-    api.mcp_binding = binding::McpBinding::explicit("nope", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("nope", "triage_safe");
     assert_eq!(call(&mut api, "zeno_get_decisions", json!({}))["ok"], false);
 }
 
@@ -381,15 +381,15 @@ fn calendar_and_draft_reply_respect_run_domain_binding() {
     assert_eq!(crate::outbox::list(root.path(), Some("work"), None).unwrap().len(), 1);
     for bad in ["all", "nope"] { assert_eq!(call(&mut api, "zeno_draft_reply", draft(bad))["ok"], false); }
 
-    api.mcp_binding = binding::McpBinding::explicit("work", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("work", "triage_safe");
     assert!(gated(&call(&mut api, "zeno_calendar_events", json!({}))) && gated(&call(&mut api, "zeno_draft_reply", draft("personal"))));
     assert_eq!(call(&mut api, "zeno_draft_reply", draft("work"))["ok"], true);
 
-    api.mcp_binding = binding::McpBinding::explicit("me", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("me", "triage_safe");
     assert!(!gated(&call(&mut api, "zeno_calendar_events", json!({}))) && gated(&call(&mut api, "zeno_draft_reply", draft("work"))));
     assert_eq!(call(&mut api, "zeno_draft_reply", draft("personal"))["ok"], true);
 
-    api.mcp_binding = binding::McpBinding::explicit("all", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("all", "triage_safe");
     assert!(!gated(&call(&mut api, "zeno_calendar_events", json!({}))));
     assert_eq!(call(&mut api, "zeno_draft_reply", draft("work"))["ok"], true);
     assert_eq!(crate::outbox::list(root.path(), None, None).unwrap().len(), 4);
@@ -403,7 +403,7 @@ fn calendar_and_draft_reply_respect_run_domain_binding() {
 #[test]
 fn calendar_access_follows_domain_config() {
     let gated = |api: &mut Api, d: &str| {
-        api.mcp_binding = binding::McpBinding::explicit(d, "triage_safe");
+        api.mcp_binding = mcp_binding::McpBinding::explicit(d, "triage_safe");
         s(&call(api, "zeno_calendar_events", json!({}))["error"]).contains("无权读取")
     };
     let root = testkit::root_with_domains(json!([{"id": "home", "is_default": true}, {"id": "work"}]));
@@ -443,7 +443,7 @@ fn bg_triage_blocks_completing_todo_with_running_task_session() {
     ));
 
     let mut api = Api::new(r);
-    api.mcp_binding = binding::McpBinding::explicit("work", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("work", "triage_safe");
     let tid = s(&call(&mut api, "zeno_add_todo", json!({"domain": "work", "title": "排查 svc 异常"}))["id"]);
     let p = crate::proposals::create_session_proposal(r, crate::proposals::CreateSessionProposalInput {
         domain: "work".into(), todo_id: Some(tid.clone()), repo_hint: "svc".into(),
@@ -503,17 +503,17 @@ fn get_inbox_unreviewed_ledger_and_tagged_journal() {
     assert!(journal().get("e2").is_none());
     api.mcp_actor = McpActor::default();
 
-    let tok = binding::new_run_token().unwrap();
+    let tok = mcp_binding::new_run_token().unwrap();
     let bpath = r.join("agy_binding.json");
-    binding::write_binding_file(&bpath, "work", "triage_safe", 600, &tok, Some("e_agy")).unwrap();
-    api.mcp_binding = binding::McpBinding { binding_file: Some(bpath), env_token: Some(tok.clone()), ..Default::default() };
+    mcp_binding::write_binding_file(&bpath, "work", "triage_safe", 600, &tok, Some("e_agy")).unwrap();
+    api.mcp_binding = mcp_binding::McpBinding { binding_file: Some(bpath), env_token: Some(tok.clone()), ..Default::default() };
     for bad in [json!({"domain":"work","only_unreviewed":true}), json!({"domain":"work","only_unreviewed":true,"run_token":"0".repeat(32)}), json!({"domain":"personal","only_unreviewed":true,"run_token":tok})] {
         call(&mut api, "zeno_get_inbox", bad);
         assert!(journal().get("e_agy").is_none());
     }
     call(&mut api, "zeno_get_inbox", json!({"domain":"work","only_unreviewed":true,"run_token":tok}));
     assert!(journal().get("e_agy").is_some());
-    api.mcp_binding = binding::McpBinding::default();
+    api.mcp_binding = mcp_binding::McpBinding::default();
 
     tl::set_test_disabled(true);
     let off = call(&mut api, "zeno_get_inbox", json!({"domain":"work","only_unreviewed":true}));
@@ -813,7 +813,7 @@ fn notes_tools_create_in_inbox_and_propose_edits() {
 
     // Bound background run cannot save notes and cannot read other domains' notes.
     api.mcp_actor = McpActor::default();
-    api.mcp_binding = binding::McpBinding::explicit("personal", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("personal", "triage_safe");
     assert_eq!(call(&mut api, "zeno_save_note", json!({"domain": "personal", "title": "t", "content": "c"}))["ok"], false);
     assert!(s(&call(&mut api, "zeno_read_note", json!({"domain": "work", "path": "Specs/Auth.md"}))["error"]).contains("只处理工作区"));
 }
@@ -828,7 +828,7 @@ fn todo_ade_mcp_saves_and_updates_draft_in_place_with_workbench_note() {
     // Unbound / chat / triage_safe runs cannot call zeno_save_todo_draft.
     assert_eq!(call(&mut api, "zeno_save_todo_draft", json!({"domain": "work", "todo_id": tid, "channel": "wechat", "to": "王五", "text": "周五给"}))["ok"], false);
 
-    api.mcp_binding = binding::McpBinding::explicit("work", binding::PERM_TODO_ADE);
+    api.mcp_binding = mcp_binding::McpBinding::explicit("work", mcp_binding::PERM_TODO_ADE);
     let listed: Vec<String> = handle(&mut api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"]
         .as_array().unwrap().iter().map(|t| s(&t["name"])).collect();
     assert!(listed.contains(&"zeno_save_todo_draft".to_string()));
@@ -914,7 +914,7 @@ fn omitted_domain_resolves_to_the_bound_then_focused_then_default_domain() {
     assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["domain"], "personal");
     assert_eq!(call(&mut api, "zeno_add_todo", json!({"title": "默认域", "message_id": "wx3:d1"}))["domain"], "personal");
     // Bound to `work`: the bound domain, never the default; explicit other domains stay refused.
-    api.mcp_binding = binding::McpBinding::explicit("work", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("work", "triage_safe");
     for (tool, args) in [("zeno_get_todos", json!({})), ("zeno_get_inbox", json!({})), ("zeno_search_history", json!({"query": "x"}))] {
         let out = call(&mut api, tool, args);
         assert!(out["ok"] == true && (out["domain"] == "work" || out.get("domain").is_none()), "{tool}: {out}");
@@ -925,24 +925,24 @@ fn omitted_domain_resolves_to_the_bound_then_focused_then_default_domain() {
     assert!(!std::fs::read_to_string(r.join("todos/personal.md")).unwrap_or_default().contains("绑定域"));
     assert!(s(&call(&mut api, "zeno_get_todos", json!({"domain": "personal"}))["error"]).contains("只处理工作区"));
     // A binding that does not resolve is refused instead of widening to the default domain.
-    api.mcp_binding = binding::McpBinding::explicit("company-gone", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("company-gone", "triage_safe");
     assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["ok"], false);
     assert_eq!(call(&mut api, "zeno_add_todo", json!({"title": "不应写入", "message_id": "wx3:x1"}))["ok"], false);
     // An `all`-bound background run has no single domain: with several domains an omitted domain is refused.
-    api.mcp_binding = binding::McpBinding::explicit("all", "triage_safe");
+    api.mcp_binding = mcp_binding::McpBinding::explicit("all", "triage_safe");
     assert!(s(&call(&mut api, "zeno_get_todos", json!({}))["error"]).contains("必须显式传 domain"));
     assert_eq!(call(&mut api, "zeno_add_todo", json!({"title": "不应落默认域", "message_id": "wx3:a1"}))["ok"], false);
     assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "work"}))["domain"], "work");
-    api.mcp_binding = binding::McpBinding::default();
+    api.mcp_binding = mcp_binding::McpBinding::default();
     api.mcp_actor = McpActor { triage_event: "evt_1".into(), ..Default::default() };
     assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["ok"], false, "triage-tagged run must name the domain");
     api.mcp_actor = McpActor::default();
     // ...but on a single-domain root there is nothing to mis-route: the sole domain.
     let mut fresh_api = Api::new(fresh.path());
-    fresh_api.mcp_binding = binding::McpBinding::explicit("all", "triage_safe");
+    fresh_api.mcp_binding = mcp_binding::McpBinding::explicit("all", "triage_safe");
     assert_eq!(call(&mut fresh_api, "zeno_get_todos", json!({}))["domain"], "personal");
     // Unbound chat focused on `work`: the focused domain.
-    api.mcp_binding = binding::McpBinding::default();
+    api.mcp_binding = mcp_binding::McpBinding::default();
     crate::session_store::seed_chat(r, json!({"id": "s_focus_work01", "domain": "work", "messages": []}));
     api.mcp_actor = McpActor { actor: "chat".into(), session: "s_focus_work01".into(), ..Default::default() };
     assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["domain"], "work");
@@ -1009,7 +1009,7 @@ fn chats_and_to_do_sessions_reach_every_workspace_and_runs_from_outside_only_the
     assert_eq!(call(&mut api, "zeno_read_note", json!({"path": "Specs/Plan.md"}))["ok"], true);
     // The owner's own conversation about `lab`, and the session of one of its to-dos: every workspace, `lab` when none is named.
     for todo_session in [false, true] {
-        (api.mcp_actor, api.mcp_binding) = if todo_session { (McpActor::default(), binding::McpBinding::explicit("lab", binding::PERM_TODO_ADE)) } else { (chat("s_lab01"), binding::McpBinding::default()) };
+        (api.mcp_actor, api.mcp_binding) = if todo_session { (McpActor::default(), mcp_binding::McpBinding::explicit("lab", mcp_binding::PERM_TODO_ADE)) } else { (chat("s_lab01"), mcp_binding::McpBinding::default()) };
         for (tool, args) in &elsewhere {
             let out = call(&mut api, tool, args.clone());
             assert!(!s(&out["error"]).contains("只处理工作区"), "{tool} {args}: {out}");
@@ -1020,7 +1020,7 @@ fn chats_and_to_do_sessions_reach_every_workspace_and_runs_from_outside_only_the
         assert_eq!(call(&mut api, "zeno_get_decisions", json!({"domain": "all"}))["count"], 2);
     }
     assert!(std::fs::read_to_string(r.join("todos/studio.md")).unwrap().contains("来自别处"));
-    api.mcp_binding = binding::McpBinding::default();
+    api.mcp_binding = mcp_binding::McpBinding::default();
 
     // Reads over several workspaces cover all of them in a conversation that names none.
     api.mcp_actor = chat("s_pool01");
@@ -1124,7 +1124,7 @@ fn todo_ade_prepare_worktree_attaches_live_branch_and_keeps_cwd() {
     let mut api = Api::new(r);
     assert_eq!(call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "gateway"}))["ok"], false, "unbound call refused");
 
-    api.mcp_binding = binding::McpBinding::explicit("work", binding::PERM_TODO_ADE)
+    api.mcp_binding = mcp_binding::McpBinding::explicit("work", mcp_binding::PERM_TODO_ADE)
         .with_session(Some(&sid), Some(&pid));
     assert_eq!(call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "nowhere"}))["ok"], false, "only registered repositories");
 

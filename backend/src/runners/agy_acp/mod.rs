@@ -115,7 +115,7 @@ impl AcpMcpServer {
             .env
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
-            .chain([(crate::mcp::ENV_UNBOUND, "0")])
+            .chain([(crate::mcp_binding::ENV_UNBOUND, "0")])
             .map(|(k, v)| json!({"name": k, "value": v}))
             .collect();
         json!({
@@ -197,7 +197,7 @@ fn lease(root: &Path, binary: &Path, profile: Profile) -> Result<Lease<WarmSessi
         "--app-data-dir", "antigravity-cli", "--dangerously-skip-permissions",
     ].map(str::to_string).to_vec();
     let mut launch = Launch::new(root, binary, args, profile);
-    launch.env(crate::mcp::ENV_UNBOUND, "1");
+    launch.env(crate::mcp_binding::ENV_UNBOUND, "1");
     slot.lease(&PROTOCOL, launch, |client| {
         sweep_tool_descriptions(&util::expand("~/.gemini"));
         initialize(client)

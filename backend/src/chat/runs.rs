@@ -110,7 +110,7 @@ pub(super) fn active_run_logs() -> Vec<Arc<RunLog>> {
 
 /// A UUID: the claude CLI echoes the `uuid` we send with each injected message.
 fn steer_uuid() -> String {
-    util::uuid_v4(&crate::mcp::binding::new_run_token()
+    util::uuid_v4(&crate::mcp_binding::new_run_token()
         .unwrap_or_else(|_| util::sha256(format!("{:?}{}", Instant::now(), SESSION_SEQ.fetch_add(1, Ordering::Relaxed)), 32)))
 }
 

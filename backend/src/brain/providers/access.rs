@@ -201,7 +201,7 @@ pub fn ensure_agy_workspace_mcp(root: &Path) -> Result<()> {
     let mut doc = existing.clone().unwrap_or_else(|| json!({}));
     if !doc.is_object() { doc = json!({}); }
     if !doc["mcpServers"].is_object() { doc["mcpServers"] = json!({}); }
-    let binding_file = crate::mcp::binding::run_binding_path(root);
+    let binding_file = crate::mcp_binding::run_binding_path(root);
     // Generated file: drop a pre-rename entry so agy does not start the server twice.
     if let Some(servers) = doc["mcpServers"].as_object_mut() { servers.remove(crate::legacy::LEGACY_MCP_SERVER_KEY); }
     doc["mcpServers"]["zeno"] = json!({

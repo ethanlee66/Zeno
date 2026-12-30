@@ -22,7 +22,7 @@ struct Args {
 fn main() {
     let a = Args::parse();
     let result = runtime::install_signal_cleanup().and_then(|_| {
-        zeno::mcp::binding::clear_stale_run_binding(&a.root);
+        zeno::mcp_binding::clear_stale_run_binding(&a.root);
         router::run(&a.root, &router::Options {
             mode: a.mode, session: a.session, dry_run: a.dry_run, seed: a.seed, force: a.force, skip_sync: a.skip_sync,
             wechat_watched: a.wechat_watched, wechat_changed: a.wechat_changed,

@@ -244,7 +244,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::Api;
+    use crate::api_context::Api;
     use test_support::{enabled_root, paired};
 
     #[test]

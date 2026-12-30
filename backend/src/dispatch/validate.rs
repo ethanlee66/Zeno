@@ -1,8 +1,8 @@
 //! What Ask Zeno may dispatch, and where a new topic goes (design §7.2, §7.3). There is no approval step behind this:
 //! whatever is not refused here runs.
-use super::{store::{self, Dispatch, NewTopic, State, Target}, turns::TurnBinding};
+use super::store::{self, Dispatch, NewTopic, State, Target};
 use crate::{
-    config::Domains,
+    chat_turns::TurnBinding, config::Domains,
     domain_pick, events, i18n, projects,
     proposals::ActionProposal,
     runners,

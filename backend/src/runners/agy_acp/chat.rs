@@ -5,10 +5,10 @@ use super::{
 };
 use crate::{
     brain::{BrainConfig, ChatPermissionMode, providers},
-    dispatch::turns,
+    chat_turns,
     events,
     i18n::Locale,
-    runners::{questions::{Question, choice_text}, trim_opt, valid_session_id, worktree_mgr},
+    mcp_binding, runners::{questions::{Question, choice_text}, trim_opt, valid_session_id, worktree_mgr},
     runtime,
     usage::TokenUsage,
     util,
@@ -126,19 +126,19 @@ pub fn try_execute_chat_acp(
     }
     let mut mcp_env = vec![
         ("ZENO_ROOT".into(), root.to_string_lossy().into_owned()),
-        (crate::mcp::ENV_MCP_ACTOR.into(), "chat".into()),
+        (crate::mcp_binding::ENV_MCP_ACTOR.into(), "chat".into()),
     ];
     if util::valid_store_id(session_id.trim()) {
-        mcp_env.push((crate::mcp::ENV_CHAT_SESSION.into(), session_id.trim().into()));
+        mcp_env.push((crate::mcp_binding::ENV_CHAT_SESSION.into(), session_id.trim().into()));
     }
     if let Some(bsid) = channels.bind_session_id.as_deref().filter(|s| valid_session_id(s)) {
-        mcp_env.push((crate::mcp::binding::ENV_BIND_SESSION_ID.into(), bsid.into()));
+        mcp_env.push((crate::mcp_binding::ENV_BIND_SESSION_ID.into(), bsid.into()));
     }
     // The same in every turn of the topic, also in one that may not dispatch (the server refuses it): the tool server
     // stays as it is from turn to turn.
-    if let Some(url) = turns::url() {
-        mcp_env.push((turns::ENV_NONCE.into(), turns::nonce_of(session_id)));
-        mcp_env.push((turns::ENV_URL.into(), url));
+    if let Some(url) = chat_turns::url() {
+        mcp_env.push((mcp_binding::ENV_NONCE.into(), chat_turns::nonce_of(session_id)));
+        mcp_env.push((mcp_binding::ENV_URL.into(), url));
     }
     let mcp_servers = vec![AcpMcpServer {
         command: providers::mcp_binary_path().to_string_lossy().into_owned(),

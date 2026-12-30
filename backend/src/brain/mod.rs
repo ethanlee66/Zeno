@@ -532,13 +532,13 @@ fn dispatch_local_cli(
 
 /// MCP binding of one background CLI run (patrol): agy gets a per-run token + binding file, other CLIs
 /// explicit `--bind-domain` args. Bound MCP servers refuse other domains (unless bound to `all`) and chat-only tools.
-pub struct RunBinding { domain: String, pub token: Option<String>, _guard: Option<crate::mcp::binding::BindingGuard> }
+pub struct RunBinding { domain: String, pub token: Option<String>, _guard: Option<crate::mcp_binding::BindingGuard> }
 
 impl RunBinding {
     pub fn acquire(root: &Path, cfg: &BrainConfig, domain: &str, triage_event: Option<&str>) -> Result<Self> {
-        let token = if cfg.provider == "agy" { Some(crate::mcp::binding::new_run_token()?) } else { None };
+        let token = if cfg.provider == "agy" { Some(crate::mcp_binding::new_run_token()?) } else { None };
         let ttl = cfg.timeout_seconds.saturating_add(120);
-        let guard = token.as_deref().map(|tok| crate::mcp::binding::write_run_binding(root, domain, crate::mcp::binding::PERM_TRIAGE, ttl, tok, triage_event)).transpose()?;
+        let guard = token.as_deref().map(|tok| crate::mcp_binding::write_run_binding(root, domain, crate::mcp_binding::PERM_TRIAGE, ttl, tok, triage_event)).transpose()?;
         Ok(Self { domain: domain.into(), token, _guard: guard })
     }
     /// Runs `prompt` with `domain`'s read scope (§10A) and this binding.
@@ -856,22 +856,22 @@ mod tests {
 
     #[test]
     fn agy_patrol_carries_the_binding_token_and_agy_chat_does_not() {
-        // Keep run-binding files out of the real per-user state dir (only `mcp::binding` reads this variable).
+        // Keep run-binding files out of the real per-user state dir (only `mcp_binding` reads this variable).
         let state = std::env::temp_dir().join(format!("zeno-test-state-{}", std::process::id()));
         unsafe { std::env::set_var("ZENO_STATE_DIR", &state) };
         let root = crate::testkit::root_work_personal();
         let r = root.path();
-        assert!(crate::mcp::binding::run_binding_path(r).starts_with(&state));
+        assert!(crate::mcp_binding::run_binding_path(r).starts_with(&state));
         let (env_out, file_out) = (r.join("env_token.txt"), r.join("binding_seen.json"));
         let fake = write_exec_script(r, "fake-agy.sh", &format!(
             "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$ZENO_RUN_TOKEN\" > '{}'\ncp '{}' '{}' 2>/dev/null || rm -f '{}'\nprintf '%s\\n' '{{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",\"response\":\"ok\"}}}}'\n",
-            env_out.display(), crate::mcp::binding::run_binding_path(r).display(), file_out.display(), file_out.display()));
+            env_out.display(), crate::mcp_binding::run_binding_path(r).display(), file_out.display(), file_out.display()));
         util::write_json(&r.join("config/brain.json"), &json!({"mode": "local_cli", "provider": "agy", "binary": fake, "single_shot_triage": false, "coalesce_window_seconds": 0})).unwrap();
 
         assert!(dispatch(r, &json!({}), "company", "manual_console_triage", &json!({}), None, false));
         let (tok, file) = (util::read_text(&env_out).unwrap(), util::read_json(&file_out));
         assert!(tok.len() >= 32 && file["run_token"] == tok.as_str() && file["domain"] == "company", "patrol MCP must see its own binding token");
-        assert!(!crate::mcp::binding::run_binding_path(r).exists(), "binding file removed after the run");
+        assert!(!crate::mcp_binding::run_binding_path(r).exists(), "binding file removed after the run");
 
         assert!(dispatch(r, &json!({}), "all", "manual_console_triage", &json!({}), None, false));
         let (tok, file) = (util::read_text(&env_out).unwrap(), util::read_json(&file_out));
@@ -904,7 +904,7 @@ mod tests {
         let plain = providers::build_invocation(root, &cfg, bin, &mcp, None, "hi", "work", false, &Default::default()).unwrap();
         assert!(plain.args.iter().any(|a| a.starts_with("mcp_servers.zeno.args=[\"--root\"")) && !plain.args.iter().any(|a| a.contains("--bind-domain")));
         let mut args = vec!["--root".to_string(), root.to_string_lossy().into_owned()];
-        args.extend(crate::mcp::binding::explicit_args("work", "triage_safe"));
+        args.extend(crate::mcp_binding::explicit_args("work", "triage_safe"));
         util::write_json(&mcp, &json!({"mcpServers": {"zeno": {"command": "x", "args": args}}})).unwrap();
         let bound = providers::build_invocation(root, &cfg, bin, &mcp, None, "hi", "work", false, &Default::default()).unwrap();
         assert!(bound.args.iter().any(|a| a.starts_with("mcp_servers.zeno.args=") && a.contains("\"--bind-domain\",\"work\"")));

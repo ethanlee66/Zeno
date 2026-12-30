@@ -1,6 +1,6 @@
 use crate::dispatch::tools as dispatch_tools;
 use crate::{
-    actions, api::Api, chat_rows, domain_map,
+    actions, api_context::Api, chat_rows, domain_map,
     events::{array, date, message_domain, object},
     external_refs::ExternalTracker,
     inbox_rows, overview, rules, sources,

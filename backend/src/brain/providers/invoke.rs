@@ -178,7 +178,7 @@ pub fn tags_triage_run(cfg: &BrainConfig) -> bool {
 }
 
 /// `bind_domain`: MCP binding passed as explicit args (`all` for all-domain patrols). `run_token`: the agy run-binding
-/// token, exported as `mcp::binding::ENV_RUN_TOKEN` to this run's MCP server only.
+/// token, exported as `mcp_binding::ENV_RUN_TOKEN` to this run's MCP server only.
 #[allow(clippy::too_many_arguments)]
 pub fn execute_with_binding(
     root: &Path, cfg: &BrainConfig, prompt: &str, domain: &str, is_probe: bool, bind_domain: Option<&str>, triage_event: Option<&str>, run_token: Option<&str>,
@@ -189,7 +189,7 @@ pub fn execute_with_binding(
     let binary = resolve_binary(root, requested)
         .ok_or_else(|| format!("未找到 CLI 可执行文件：{requested}（请确认已安装并在 PATH / 自定义路径中可用）"))?;
     let mut mcp_args = vec!["--root".to_string(), root.to_string_lossy().into_owned()];
-    if let Some(b) = bind_domain.filter(|_| !is_probe) { mcp_args.extend(crate::mcp::binding::explicit_args(b, crate::mcp::binding::PERM_TRIAGE)); }
+    if let Some(b) = bind_domain.filter(|_| !is_probe) { mcp_args.extend(crate::mcp_binding::explicit_args(b, crate::mcp_binding::PERM_TRIAGE)); }
     if let Some(event) = triage_event.map(str::trim).filter(|e| !e.is_empty() && !is_probe) {
         mcp_args.extend(["--triage-event".into(), event.into()]);
     }
@@ -210,14 +210,14 @@ pub fn execute_with_binding(
     let started = Instant::now();
     let cwd = scope.workdir.as_deref().unwrap_or(root);
     let mut env = cli_env(root);
-    if let Some(tok) = run_token { env.insert(crate::mcp::binding::ENV_RUN_TOKEN.into(), tok.into()); }
+    if let Some(tok) = run_token { env.insert(crate::mcp_binding::ENV_RUN_TOKEN.into(), tok.into()); }
     // Background runs never inherit a chat actor marker (it would give their MCP server the chat tool subset).
     let stripped: Vec<&str> = STRIPPED_ENV.iter().copied().chain([
-        crate::mcp::ENV_MCP_ACTOR,
-        crate::dispatch::turns::ENV_NONCE,
-        crate::dispatch::turns::ENV_URL,
-        crate::mcp::binding::ENV_BIND_SESSION_ID,
-        crate::mcp::binding::ENV_BIND_PROPOSAL_ID,
+        crate::mcp_binding::ENV_MCP_ACTOR,
+        crate::mcp_binding::ENV_NONCE,
+        crate::mcp_binding::ENV_URL,
+        crate::mcp_binding::ENV_BIND_SESSION_ID,
+        crate::mcp_binding::ENV_BIND_PROPOSAL_ID,
     ]).collect();
     let out = runtime::run_with_env(root, &inv.args, timeout as f64, Some(cwd), inv.stdin.as_deref(), &env, &stripped);
     Ok(CliRunResult::from_parsed(parse_output_full(&cfg.provider, out.code, &out.stdout, &out.stderr), out.code, round_dur(started), inv.preview, false))

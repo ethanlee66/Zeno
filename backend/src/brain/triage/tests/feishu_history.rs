@@ -123,7 +123,7 @@ fn feishu_history_recovers_missing_source_and_serves_mcp_evidence_once() {
         })
     };
     crate::sync::feishu::sync_with(r, &col, &mut json!({}), &Value::Null, &fetch, Some("ou_me")).unwrap();
-    let mut api = crate::api::Api::new(r);
+    let mut api = crate::api_context::Api::new(r);
     api.mcp_actor.triage_event = "evt_backfill".into();
     let mut inbox = || {
         let response = crate::mcp::handle(

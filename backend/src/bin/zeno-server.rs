@@ -20,7 +20,10 @@ use std::{
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::{Semaphore, mpsc}, time::timeout};
-use zeno::{api::Api, chat_runlog::{Frame, Subscriber}, context::Context, hooks, plugin_package::{Kind, MAX_ZIP_BYTES}, runners::package, sync::plugin};
+use zeno::{
+    api_context::Api, chat_runlog::{Frame, Subscriber}, context::Context, hooks, plugin_package::{Kind, MAX_ZIP_BYTES},
+    runners::package, sync::plugin,
+};
 
 #[path = "zeno-server/hooks_listener.rs"]
 mod hooks_listener;
@@ -641,7 +644,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     eprintln!("zeno-server: data root {} (source: {}), code dir {}", root.display(), if args.demo { "demo" } else { root_source }, zeno::runtime::code_dir().display());
     zeno::root_init::refresh_managed_files(&root);
-    zeno::mcp::binding::clear_stale_run_binding(&root);
+    zeno::mcp_binding::clear_stale_run_binding(&root);
     // First: the settings steps look for todo ids in conversations. Without them the rest of Zeno still works.
     if let Err(e) = zeno::session_store::open_at_start(&root) { zeno::events::eprint("error", &format!("conversations are not available: {e}")); }
     match zeno::settings_migration::run(&root) {
@@ -663,7 +666,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     let port = listener.local_addr()?.port();
     zeno::chat::set_permission_url(format!("http://127.0.0.1:{port}/api/chat/permission/request"));
-    zeno::dispatch::turns::set_url(format!("http://127.0.0.1:{port}/api/chat/dispatch"));
+    zeno::chat_turns::set_url(format!("http://127.0.0.1:{port}/api/chat/dispatch"));
     let held = zeno::chat_queue::pause_all_on_startup(&root);
     if held > 0 { println!("Ask Zeno queue: {held} session queue(s) paused after restart"); }
     // Dispatched work: repair after a restart, start what waits, harvest what ended and report it.

@@ -1,37 +1,8 @@
 //! MCP JSON-RPC over stdio and HTTP, sharing domain-safe native services.
-pub mod binding;
 pub mod schema;
 pub mod tools;
-use crate::{api::Api, domain_map, events::object, i18n::Locale, memory, prompts, util::s};
+use crate::{api_context::Api, domain_map, events::object, i18n::Locale, mcp_binding::TOOL_NAMES, memory, prompts, util::s};
 use serde_json::{Value, json};
-
-/// `chat_env`: the server inherited `ENV_MCP_ACTOR=chat` (agy chat, which shares the workspace MCP config and so cannot
-/// pass `--actor chat`). It only drives the chat tool subset; `is_chat` (audit, permission prompts) stays `--actor` only.
-#[derive(Clone, Debug, Default)]
-pub struct McpActor {
-    pub actor: String, pub session: String, pub run_nonce: String, pub permission_url: String, pub triage_event: String, pub chat_env: bool,
-    /// The chat turn's dispatch channel (`crate::dispatch::turns`): registry nonce and the server's endpoint.
-    pub dispatch_nonce: String, pub dispatch_url: String,
-    /// Started by a shared agent process ([`ENV_UNBOUND`]): the server does not know whose turn a call belongs to.
-    pub unbound: bool,
-}
-impl McpActor {
-    pub fn is_chat(&self) -> bool { self.actor == "chat" }
-    /// Any Ask Zeno chat run (claude `--actor chat` or agy via the inherited env).
-    pub fn is_chat_run(&self) -> bool { self.is_chat() || self.chat_env }
-    /// This chat run may use `zeno_dispatch`.
-    pub fn can_dispatch(&self) -> bool { self.is_chat_run() && !self.dispatch_nonce.trim().is_empty() && !self.dispatch_url.trim().is_empty() }
-}
-
-/// Exported (value `chat`) to an agy chat run only; its MCP server inherits it. Background runs strip it.
-pub const ENV_MCP_ACTOR: &str = "ZENO_MCP_ACTOR";
-
-/// Ask Zeno session id exported to an agy chat run (its MCP server inherits it; read by `zeno-mcp --chat-session`).
-pub const ENV_CHAT_SESSION: &str = "ZENO_CHAT_SESSION";
-
-/// `1` in the environment of a shared agent process (`agy acp`): the Zeno server it starts by itself from the workspace
-/// config serves all its conversations, so it refuses every call. The server of a conversation gets `0`.
-pub const ENV_UNBOUND: &str = "ZENO_MCP_UNBOUND";
 
 pub const PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -88,7 +59,7 @@ pub fn handle(api: &mut Api, msg: &Value) -> Option<Value> {
         params["uri"] = json!(canonical);
     }
     if id.is_null() && method.starts_with("notifications/") { return None; }
-    if method == "tools/call" && !schema::NAMES.contains(&s(&params["name"]).as_str()) {
+    if method == "tools/call" && !TOOL_NAMES.contains(&s(&params["name"]).as_str()) {
         let name = s(&params["name"]);
         let msg = match crate::legacy::removed(&name) { Some(why) => format!("Tool removed: {name} ({why})"), None => format!("Unknown tool: {name}") };
         return Some(error(id, -32601, msg));

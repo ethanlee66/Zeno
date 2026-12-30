@@ -2,10 +2,10 @@
 use super::{
     hooks, queue,
     store::{self, Dispatch, Refused, State},
-    turns, validate, views,
+    validate, views,
 };
 use crate::{
-    http::{Http, error, error_code, error_tr},
+    chat_turns, http::{Http, error, error_code, error_tr},
     chat, i18n, proposals,
     sessions::queue as session_queue,
     util::{self, Result, s},
@@ -25,7 +25,7 @@ pub fn dispatch_api(root: &Path, body: &Value) -> Result<Http> {
     let items = body["items"].as_array().cloned().unwrap_or_default();
     Ok(match super::dispatch(root, &nonce, &items) {
         Ok(done) => {
-            for f in done.iter().filter_map(|o| o.frame.clone()) { turns::announce(&nonce, f); }
+            for f in done.iter().filter_map(|o| o.frame.clone()) { chat_turns::announce(&nonce, f); }
             (200, json!({"ok": true, "results": done.into_iter().map(|o| o.result).collect::<Vec<_>>()}))
         }
         Err((code, why)) => error_code(400, code, why),

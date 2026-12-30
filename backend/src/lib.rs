@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod api;
+pub mod api_context;
 pub mod artifacts;
 pub mod attachments;
 pub mod bindings_migration;
@@ -15,6 +16,7 @@ pub mod chat_queue;
 pub mod chat_rows;
 pub mod chat_runlog;
 pub mod chat_followup;
+pub mod chat_turns;
 pub mod config;
 pub mod config_api;
 pub mod context;
@@ -46,6 +48,7 @@ pub mod legacy;
 pub mod local_path;
 pub mod logs;
 pub mod mcp;
+pub mod mcp_binding;
 pub mod memory;
 pub mod merge_watch;
 pub mod next_input;

@@ -33,7 +33,7 @@ pub fn default_worktree_root(root: &Path) -> PathBuf {
     if cfg!(test) {
         root.join("worktrees")
     } else {
-        crate::mcp::binding::state_dir().join("worktrees")
+        crate::mcp_binding::state_dir().join("worktrees")
     }
 }
 

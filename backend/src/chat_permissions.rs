@@ -83,7 +83,7 @@ impl RunGuard {
 impl Drop for RunGuard { fn drop(&mut self) { self.broker.end_run(&self.nonce); } }
 
 fn random_hex() -> String {
-    crate::mcp::binding::new_run_token().unwrap_or_else(|_| crate::util::sha256(format!("{:?}{}", Instant::now(), std::process::id()).as_bytes(), 32))
+    crate::mcp_binding::new_run_token().unwrap_or_else(|_| crate::util::sha256(format!("{:?}{}", Instant::now(), std::process::id()).as_bytes(), 32))
 }
 
 fn allow(input: &Value) -> Value { json!({"behavior": "allow", "updatedInput": input}) }

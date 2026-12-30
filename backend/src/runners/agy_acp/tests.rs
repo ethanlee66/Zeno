@@ -251,7 +251,7 @@ fn every_setup_of_the_tool_server_has_a_name_of_its_own() {
     assert!(a.unique_name() != b.unique_name() && a.unique_name() != server("s_a", "2").unique_name());
     let sent = a.to_json();
     assert_eq!(s(&sent["name"]), a.unique_name());
-    assert!(sent["env"].as_array().unwrap().contains(&json!({"name": crate::mcp::ENV_UNBOUND, "value": "0"})), "{sent}");
+    assert!(sent["env"].as_array().unwrap().contains(&json!({"name": crate::mcp_binding::ENV_UNBOUND, "value": "0"})), "{sent}");
     // Shown and recorded under the common name.
     let call = |server: &str| parse_acp_tool(&json!({"toolCallId": "t", "name": "call_mcp_tool", "args": {"ServerName": server, "ToolName": "zeno_dispatch"}})).server_name;
     assert_eq!((call(&a.unique_name()).as_deref(), call("zeno_search").as_deref()), (Some("zeno"), Some("zeno_search")));

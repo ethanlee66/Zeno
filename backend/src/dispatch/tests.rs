@@ -1,9 +1,6 @@
-use super::{
-    turns::TurnGuard,
-    *,
-};
+use super::*;
 use crate::{
-    next_input, proposals,
+    chat_turns::{self, TurnBinding, TurnGuard}, next_input, proposals,
     runners::managed_cli,
     sessions::{self, queue as session_queue},
     testkit::{root_with_domains, set_external_runner, write_exec_script, write_repos},
@@ -37,7 +34,7 @@ impl Env {
     fn turn_of(&self, sid: &str, domain: &str, todo: Option<&str>) -> (TurnGuard, TurnBinding) {
         let run_id = format!("r_{}", util::sha256(format!("{sid}{domain}{:?}", std::time::Instant::now()), 16));
         let turn = TurnBinding { session_id: sid.into(), run_id, domain: domain.into(), todo_id: todo.map(str::to_string), origin: "console".into() };
-        (turns::register(turn.clone(), None), turn)
+        (chat_turns::register(turn.clone(), None), turn)
     }
     /// One item from a turn of its own in session `sid`, seeing every workspace.
     fn send(&self, sid: &str, item: Value) -> Value {
@@ -143,7 +140,7 @@ fn one_bad_item_does_not_stop_the_others_and_a_linked_to_do_is_continued_not_dou
     let d = e.rec(&s(&res[1]["dispatch_id"]));
     assert!(d.state == State::Running && d.index == 1 && d.run_id == turn.run_id && d.chat_session == "s_disp02", "{d:?}");
     // The reply keeps what it sent off.
-    let frames = turns::frames(&g.nonce);
+    let frames = chat_turns::frames(&g.nonce);
     assert!(frames.len() == 1 && frames[0]["dispatch_id"] == json!(d.id) && frames[0]["todo_id"] == json!(tid) && frames[0]["run_id"] == json!(turn.run_id));
     // Another topic's child is not this one's to address.
     assert_eq!(e.send("s_other2", json!({"topic_id": d.child_id, "message": "插一句"}))["state"], "refused");

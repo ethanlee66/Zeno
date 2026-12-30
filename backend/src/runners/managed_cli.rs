@@ -738,8 +738,8 @@ pub fn execute_chat_runner_turn(
     let _ = fs::remove_file(turn_cancel_path(root, &slot_session_id, meta.turn_count));
     let mut transient_env = BTreeMap::new();
     if let Some((nonce, url)) = dispatch_env {
-        transient_env.insert(crate::dispatch::turns::ENV_NONCE.into(), nonce.to_string());
-        transient_env.insert(crate::dispatch::turns::ENV_URL.into(), url.to_string());
+        transient_env.insert(crate::mcp_binding::ENV_NONCE.into(), nonce.to_string());
+        transient_env.insert(crate::mcp_binding::ENV_URL.into(), url.to_string());
     }
     let turn = meta.turn_count.max(1);
     let (stdout_log, stderr_log) = turn_log_paths(root, &slot_session_id, turn);

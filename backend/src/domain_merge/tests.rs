@@ -536,7 +536,7 @@ fn merge_into_a_normal_non_default_space_appends_domain_memory() {
 fn http_endpoint_dry_run_apply_and_conflict() {
     let root = seeded();
     let r = root.path();
-    let mut api = crate::api::Api::new(r);
+    let mut api = crate::api_context::Api::new(r);
     let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "tag": null})).unwrap();
     assert_eq!(st, 200, "{v}");
     assert!(v["dry_run"] == true && v["plan"]["tag"].is_null() && v["versions"]["domains"].is_string() && v["notices"].is_array());
@@ -746,7 +746,7 @@ fn an_abandoned_merge_is_not_resumed() {
 fn http_abandon() {
     let root = seeded();
     let r = root.path();
-    let mut api = crate::api::Api::new(r);
+    let mut api = crate::api_context::Api::new(r);
     let (st, v) = api.post("/api/config/merge", &json!({"from": "family", "abandon": true})).unwrap();
     assert_eq!((st, s(&v["code"])), (404, "not_found".into()), "{v}");
     apply_until(r, &args(FROM), Some(2), &|| Ok(()), &|_| ()).unwrap();

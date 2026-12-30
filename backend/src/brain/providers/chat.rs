@@ -177,7 +177,7 @@ pub fn build_chat_invocation_with_session(
             push_add_dirs(&mut args, access);
             push_opt_flag(&mut args, "--model", model);
             push_opt_flag(&mut args, "--effort", effort);
-            let zeno_tools: Vec<String> = crate::mcp::schema::NAMES.iter()
+            let zeno_tools: Vec<String> = crate::mcp_binding::TOOL_NAMES.iter()
                 .map(|n| format!("mcp__zeno__{n}")).filter(|t| t != CHAT_PERMISSION_PROMPT_TOOL).collect();
             args.extend(["--allowedTools".into(), zeno_tools.join(",")]);
             if !full_access {
@@ -216,7 +216,7 @@ pub fn build_chat_invocation_with_session(
 
 pub struct ChatPermissionChannel { pub nonce: String, pub url: String }
 
-/// The chat run's dispatch channel (`crate::dispatch::turns`): its registry nonce and the server's endpoint.
+/// The chat run's dispatch channel (`crate::chat_turns`): its registry nonce and the server's endpoint.
 pub struct ChatDispatchChannel { pub nonce: String, pub url: String }
 
 /// Per-run channels a chat CLI's MCP server talks back on (all optional), plus per-turn extra read-only dirs.
@@ -326,8 +326,8 @@ pub fn execute_chat(
             env.insert(crate::chat_permissions::ENV_PERMISSION_URL.into(), json!(p.url));
         }
         if let Some(sp) = channels.dispatch.as_ref() {
-            env.insert(crate::dispatch::turns::ENV_NONCE.into(), json!(sp.nonce));
-            env.insert(crate::dispatch::turns::ENV_URL.into(), json!(sp.url));
+            env.insert(crate::mcp_binding::ENV_NONCE.into(), json!(sp.nonce));
+            env.insert(crate::mcp_binding::ENV_URL.into(), json!(sp.url));
         }
         if !env.is_empty() { server["env"] = Value::Object(env); }
         (Some(util::write_temp_json("zeno-chat-mcp-", &json!({"mcpServers": {"zeno": server}}))?), None)
@@ -339,14 +339,14 @@ pub fn execute_chat(
     // agy shares the workspace MCP config, so the chat identity and session reach its MCP server only through the
     // inherited env.
     if cfg.provider == "agy" {
-        extra.insert(crate::mcp::ENV_MCP_ACTOR.into(), "chat".into());
-        if util::valid_store_id(session_id.trim()) { extra.insert(crate::mcp::ENV_CHAT_SESSION.into(), session_id.trim().into()); }
+        extra.insert(crate::mcp_binding::ENV_MCP_ACTOR.into(), "chat".into());
+        if util::valid_store_id(session_id.trim()) { extra.insert(crate::mcp_binding::ENV_CHAT_SESSION.into(), session_id.trim().into()); }
         if let Some(bsid) = channels.bind_session_id.as_deref().filter(|s| crate::runners::valid_session_id(s)) {
-            extra.insert(crate::mcp::binding::ENV_BIND_SESSION_ID.into(), bsid.into());
+            extra.insert(crate::mcp_binding::ENV_BIND_SESSION_ID.into(), bsid.into());
         }
         if let Some(sp) = channels.dispatch.as_ref() {
-            extra.insert(crate::dispatch::turns::ENV_NONCE.into(), sp.nonce.clone());
-            extra.insert(crate::dispatch::turns::ENV_URL.into(), sp.url.clone());
+            extra.insert(crate::mcp_binding::ENV_NONCE.into(), sp.nonce.clone());
+            extra.insert(crate::mcp_binding::ENV_URL.into(), sp.url.clone());
         }
     }
     let started = Instant::now();

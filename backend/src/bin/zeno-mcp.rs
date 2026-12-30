@@ -1,6 +1,6 @@
 use clap::{CommandFactory, FromArgMatches, Parser};
 use std::{io::{self, BufRead, Read, Write}, path::PathBuf};
-use zeno::{api::Api, mcp, runtime};
+use zeno::{api_context::Api, mcp, mcp_binding, runtime};
 
 #[derive(Parser)]
 #[command(about = "Native Zeno MCP server (newline-delimited JSON-RPC over stdio)")]
@@ -41,19 +41,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // stderr only: stdout is the JSON-RPC channel.
     eprintln!("zeno-mcp: data root {} (source: {})", root.display(), zeno::legacy::root_source(&matches, "root"));
     let mut api = Api::new(root);
-    api.mcp_binding = mcp::binding::McpBinding {
+    api.mcp_binding = mcp_binding::McpBinding {
         domain: args.bind_domain, permission_mode: args.bind_permission_mode, binding_file: args.binding_file,
-        env_token: std::env::var(mcp::binding::ENV_RUN_TOKEN).ok(),
+        env_token: std::env::var(mcp_binding::ENV_RUN_TOKEN).ok(),
         session_id: args.bind_session_id,
         proposal_id: args.bind_proposal_id,
     };
-    api.mcp_actor = mcp::McpActor {
+    api.mcp_actor = mcp_binding::McpActor {
         actor: args.actor.unwrap_or_default(), session: args.chat_session.unwrap_or_default(),
         run_nonce: args.chat_run_nonce.unwrap_or_default(),
         permission_url: args.chat_permission_url.unwrap_or_default(), triage_event: args.triage_event.unwrap_or_default(),
-        chat_env: std::env::var(mcp::ENV_MCP_ACTOR).is_ok_and(|v| v.trim() == "chat"),
+        chat_env: std::env::var(mcp_binding::ENV_MCP_ACTOR).is_ok_and(|v| v.trim() == "chat"),
         dispatch_nonce: args.chat_dispatch_nonce.unwrap_or_default(), dispatch_url: args.chat_dispatch_url.unwrap_or_default(),
-        unbound: std::env::var(mcp::ENV_UNBOUND).is_ok_and(|v| v.trim() == "1"),
+        unbound: std::env::var(mcp_binding::ENV_UNBOUND).is_ok_and(|v| v.trim() == "1"),
     };
     let (stdin, mut out) = (io::stdin(), io::stdout().lock());
     let mut input = stdin.lock();

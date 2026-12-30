@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn mcp_serves_legacy_tool_names_and_uris_but_lists_only_new_names() {
-        use crate::{api::Api, mcp::handle, util::{self, s}};
+        use crate::{api_context::Api, mcp::handle, util::{self, s}};
         use serde_json::json;
         let root = util::test_root();
         let mut api = Api::new(root.path());

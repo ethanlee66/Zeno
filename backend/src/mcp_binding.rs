@@ -1,4 +1,5 @@
-//! Run-scoped MCP binding tying a `zeno-mcp` process to a single background triage domain.
+//! What ties a `zeno-mcp` process to the run or chat it serves: the run-scoped binding of a background triage domain, who
+//! calls ([`McpActor`]), the environment both sides agree on and the names of the tools.
 use crate::{platform, runtime, util::{self, Result}};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::{Path, PathBuf}};
@@ -150,6 +151,50 @@ pub fn clear_stale_run_binding(root: &Path) {
 pub fn explicit_args(domain: &str, permission_mode: &str) -> Vec<String> {
     vec!["--bind-domain".into(), domain.into(), "--bind-permission-mode".into(), permission_mode.into()]
 }
+
+/// `chat_env`: the server inherited `ENV_MCP_ACTOR=chat` (agy chat, which shares the workspace MCP config and so cannot
+/// pass `--actor chat`). It only drives the chat tool subset; `is_chat` (audit, permission prompts) stays `--actor` only.
+#[derive(Clone, Debug, Default)]
+pub struct McpActor {
+    pub actor: String, pub session: String, pub run_nonce: String, pub permission_url: String, pub triage_event: String, pub chat_env: bool,
+    /// The chat turn's dispatch channel (`crate::chat_turns`): registry nonce and the server's endpoint.
+    pub dispatch_nonce: String, pub dispatch_url: String,
+    /// Started by a shared agent process ([`ENV_UNBOUND`]): the server does not know whose turn a call belongs to.
+    pub unbound: bool,
+}
+
+impl McpActor {
+    pub fn is_chat(&self) -> bool { self.actor == "chat" }
+    /// Any Ask Zeno chat run (claude `--actor chat` or agy via the inherited env).
+    pub fn is_chat_run(&self) -> bool { self.is_chat() || self.chat_env }
+    /// This chat run may use `zeno_dispatch`.
+    pub fn can_dispatch(&self) -> bool { self.is_chat_run() && !self.dispatch_nonce.trim().is_empty() && !self.dispatch_url.trim().is_empty() }
+}
+
+/// Exported (value `chat`) to an agy chat run only; its MCP server inherits it. Background runs strip it.
+pub const ENV_MCP_ACTOR: &str = "ZENO_MCP_ACTOR";
+
+/// Ask Zeno session id exported to an agy chat run (its MCP server inherits it; read by `zeno-mcp --chat-session`).
+pub const ENV_CHAT_SESSION: &str = "ZENO_CHAT_SESSION";
+
+/// `1` in the environment of a shared agent process (`agy acp`): the Zeno server it starts by itself from the workspace
+/// config serves all its conversations, so it refuses every call. The server of a conversation gets `0`.
+pub const ENV_UNBOUND: &str = "ZENO_MCP_UNBOUND";
+
+pub const TOOL_NAMES: &[&str] = &[
+    "zeno_status", "zeno_sync", "zeno_list_domains", "zeno_get_inbox",
+    "zeno_search_wechat", "zeno_get_message_context", "zeno_get_todos", "zeno_add_todo", "zeno_complete_todo",
+    "zeno_update_todo", "zeno_attach_artifact",
+    "zeno_propose_memory", "zeno_propose_skill", "zeno_get_memory",
+    "zeno_search_history", "zeno_search_notes", "zeno_read_note", "zeno_save_note",
+    "zeno_calendar_events", "zeno_draft_reply", "zeno_save_todo_draft", "zeno_prepare_worktree",
+    "zeno_get_decisions", "permission_prompt", "zeno_dispatch", "zeno_work_overview", "zeno_read_session", "zeno_show_html",
+    "zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source",
+];
+
+pub const ENV_NONCE: &str = "ZENO_CHAT_DISPATCH_NONCE";
+
+pub const ENV_URL: &str = "ZENO_CHAT_DISPATCH_URL";
 
 #[cfg(test)]
 mod tests {

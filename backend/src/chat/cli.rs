@@ -11,7 +11,7 @@ use super::{
     valid_session_id,
 };
 use crate::{
-    brain::{self, providers}, chat_attachments::{self, StoredAttachment}, chat_permissions, dispatch::turns,
+    brain::{self, providers}, chat_attachments::{self, StoredAttachment}, chat_permissions, chat_turns,
     events::redact, i18n::Locale, prompts::{self, steer_engine_text}, util,
 };
 use serde_json::{Value, json};
@@ -100,7 +100,7 @@ fn run_task_runner_chat(
     full_prompt: &str,
     resumed_prompt: Option<&str>,
     staged_dir: Option<&Path>,
-    spawn: Option<&turns::TurnGuard>,
+    spawn: Option<&chat_turns::TurnGuard>,
     st: &mut TurnState,
     emit: &mut dyn FnMut(&str, Value),
 ) -> std::result::Result<(), TurnError> {
@@ -110,7 +110,7 @@ fn run_task_runner_chat(
 
     let native_ctx = local_pref.native_context(run_cfg.chat_permission_mode);
 
-    let spawn_pair = spawn.and_then(|g| turns::url().map(|url| (g.nonce.clone(), url)));
+    let spawn_pair = spawn.and_then(|g| chat_turns::url().map(|url| (g.nonce.clone(), url)));
     let spawn_ref = spawn_pair.as_ref().map(|(n, u)| (n.as_str(), u.as_str()));
     let mut gate = CliDeltaGate::default();
     let run_once = |rid: Option<&str>, prompt_str: &str, gate: &mut CliDeltaGate, tools: &mut Vec<ChatToolRecord>, trace: &mut TraceState, saw_retry: &mut bool, emit: &mut dyn FnMut(&str, Value)| {
@@ -260,7 +260,7 @@ fn run_task_runner_chat(
     Ok(())
 }
 
-pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissions::ChatEventSink>>, spawn: Option<&turns::TurnGuard>, st: &mut TurnState, emit: &mut dyn FnMut(&str, Value)) -> std::result::Result<(), TurnError> {
+pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissions::ChatEventSink>>, spawn: Option<&chat_turns::TurnGuard>, st: &mut TurnState, emit: &mut dyn FnMut(&str, Value)) -> std::result::Result<(), TurnError> {
     let stop = || ctx.run_cancel.is_cancelled();
     let local_pref = &ctx.pref;
     let mut run_cfg = chat_cli_config(&ctx.cfg, local_pref);
@@ -269,7 +269,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         run_cfg.timeout_seconds = providers::EXTERNAL_CHAT_TIMEOUT_SECONDS;
     }
     let external = crate::runners::is_external(&local_pref.provider);
-    let can_dispatch = spawn.is_some() && turns::url().is_some();
+    let can_dispatch = spawn.is_some() && chat_turns::url().is_some();
     let permission_rules = &if external { external_permission_rules(ctx.loc, run_cfg.chat_permission_mode).to_string() } else {
         format!("{}\n{}",
             cli_permission_rules(ctx.loc, &run_cfg, sink.as_ref().and_then(|s| s.permission_url()).is_some()),
@@ -372,7 +372,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         .then(|| format!("chat-{}", ctx.session_id));
     let mut channels = providers::ChatChannels {
         permission: run_guard.as_ref().and_then(|g| sink.as_ref().and_then(|s| s.permission_url()).map(|url| providers::ChatPermissionChannel { nonce: g.nonce.clone(), url })),
-        dispatch: spawn.and_then(|g| turns::url().map(|url| providers::ChatDispatchChannel { nonce: g.nonce.clone(), url })),
+        dispatch: spawn.and_then(|g| chat_turns::url().map(|url| providers::ChatDispatchChannel { nonce: g.nonce.clone(), url })),
         extra_read_dirs,
         bind_session_id,
         session_resume: (!ctx.is_external_channel).then(|| resume_id.clone()),

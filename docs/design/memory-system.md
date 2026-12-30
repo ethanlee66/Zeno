@@ -449,7 +449,7 @@ validate.rs 逐条校验，不合格丢弃并记录原因：
 | 并发写覆盖 | 每域文件锁 + 正文哈希乐观校验 | `files/` |
 | 拍板写入未知域 ID | 写入前校验 | `briefs.rs` / `todos.rs` |
 | 夜间写入轮换掉他域备份 | 备份名含目标文件（如 `memory-review-memory-domains-<域>.md-<时间>.json`），每个文件各保留最近 20 份 | `memory/files/` |
-| 后台运行的 MCP 绑定失效后按对话放行 | 带 `ZENO_RUN_TOKEN` 启动却找不到有效且匹配的绑定（缺失 / 不匹配 / 过期 / 进程已退出）时拒绝全部工具与资源调用；不带令牌的进程（对话）不受影响 | `mcp/binding.rs`、`mcp/mod.rs` |
+| 后台运行的 MCP 绑定失效后按对话放行 | 带 `ZENO_RUN_TOKEN` 启动却找不到有效且匹配的绑定（缺失 / 不匹配 / 过期 / 进程已退出）时拒绝全部工具与资源调用；不带令牌的进程（对话）不受影响 | `mcp_binding.rs`、`mcp/mod.rs` |
 | 巡检/聚焦域对话的 CLI 可读全仓库 | 按域收紧可读路径（§10A） | `brain/providers/access.rs`、`brain/scope_paths.rs` |
 
 **残余风险**：agy 后台运行（巡检 / 分拣）的域隔离依赖 agy 把自身环境变量（`ZENO_RUN_TOKEN`）传给它启动的 MCP 服务器；已在 agy 1.5.26 上探针验证。若某版本 agy 不再传递环境变量，后台运行的 MCP 进程会表现为不带令牌的对话进程（不受绑定约束），升级 agy 后须重新跑探针。

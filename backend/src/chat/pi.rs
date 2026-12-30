@@ -9,7 +9,7 @@ use super::{
     },
 };
 use crate::{
-    brain::fast, dispatch::{tools as dispatch_tools, turns}, events::redact, i18n::Locale,
+    brain::fast, chat_turns, dispatch::tools as dispatch_tools, events::redact, i18n::Locale,
     prompts::{self, steer_engine_text},
     usage::TokenUsage, util::{self, first_str, s},
 };
@@ -22,7 +22,7 @@ use std::{
 fn dispatch(
     root: &Path,
     ctx: &TurnCtx,
-    spawn: Option<&turns::TurnGuard>,
+    spawn: Option<&chat_turns::TurnGuard>,
     st: &mut TurnState,
     emit: &mut dyn FnMut(&str, Value),
     tc: fast::ToolCall,
@@ -146,8 +146,8 @@ fn release(
 }
 
 /// The turn really sent work off, so its reply may say so. A report turn talks about what earlier turns sent.
-fn verified(ctx: &TurnCtx, spawn: Option<&turns::TurnGuard>) -> bool {
-    ctx.followup.is_some() || spawn.is_some_and(|g| !turns::frames(&g.nonce).is_empty())
+fn verified(ctx: &TurnCtx, spawn: Option<&chat_turns::TurnGuard>) -> bool {
+    ctx.followup.is_some() || spawn.is_some_and(|g| !chat_turns::frames(&g.nonce).is_empty())
 }
 
 /// A run that stops early keeps what was streamed: with text, the error is stored with it, like a failed CLI run.
@@ -250,7 +250,7 @@ fn pi_endpoint(provider: &str, base: &str) -> (&'static str, String) {
 pub(super) fn run(
     root: &Path,
     ctx: &TurnCtx,
-    spawn: Option<&turns::TurnGuard>,
+    spawn: Option<&chat_turns::TurnGuard>,
     st: &mut TurnState,
     emit: &mut dyn FnMut(&str, Value),
 ) -> std::result::Result<(), TurnError> {

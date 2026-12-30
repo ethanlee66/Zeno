@@ -41,7 +41,7 @@ fn tool(loc: Locale, name: &'static str, properties: Value, required: &[&str]) -
     Tool { name, description: prompts::text(loc, &format!("ctool.{name}")), parameters }
 }
 
-/// `zeno_dispatch`, offered only to turns registered in [`super::turns`].
+/// `zeno_dispatch`, offered only to turns registered in [`crate::chat_turns`].
 pub fn dispatch_tool(loc: Locale) -> Tool {
     let d = |key: &str| prompts::text(loc, &format!("ctool.zeno_dispatch.{key}"));
     let text = |key: &str| json!({"type": "string", "description": d(key)});

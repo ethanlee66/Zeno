@@ -151,7 +151,7 @@ pub(crate) fn bound_mcp_spec_for_session(
         "--bind-domain".into(),
         dom.to_string(),
         "--bind-permission-mode".into(),
-        crate::mcp::binding::PERM_TODO_ADE.into(),
+        crate::mcp_binding::PERM_TODO_ADE.into(),
     ];
     if let Some(sid) = trim_opt(session_id) {
         args.extend(["--bind-session-id".into(), sid.to_string()]);
@@ -204,12 +204,12 @@ pub(crate) fn session_env_and_strip_for(
     let mut env = BTreeMap::new();
     if let Some(spec) = bound_mcp_spec_for_session(root, raw_domain, session_id, proposal_id) {
         env.insert("ZENO_ROOT".into(), root.to_string_lossy().into_owned());
-        env.insert(crate::mcp::binding::ENV_BIND_DOMAIN.into(), spec.domain);
-        env.insert(crate::mcp::binding::ENV_BIND_PERMISSION_MODE.into(), crate::mcp::binding::PERM_TODO_ADE.into());
+        env.insert(crate::mcp_binding::ENV_BIND_DOMAIN.into(), spec.domain);
+        env.insert(crate::mcp_binding::ENV_BIND_PERMISSION_MODE.into(), crate::mcp_binding::PERM_TODO_ADE.into());
         if let Some(sid) = trim_opt(session_id) {
-            env.insert(crate::mcp::binding::ENV_BIND_SESSION_ID.into(), sid.to_string());
+            env.insert(crate::mcp_binding::ENV_BIND_SESSION_ID.into(), sid.to_string());
             if let Some(pid) = trim_opt(proposal_id) {
-                env.insert(crate::mcp::binding::ENV_BIND_PROPOSAL_ID.into(), pid.to_string());
+                env.insert(crate::mcp_binding::ENV_BIND_PROPOSAL_ID.into(), pid.to_string());
                 return (env, RUNNER_SESSION_STRIP_WITH_PROPOSAL);
             }
             return (env, RUNNER_SESSION_STRIP_NO_PROPOSAL);
@@ -227,11 +227,11 @@ pub(crate) fn session_env_and_strip_for_meta(
     if meta.is_chat() && let Some(chat_sid) = meta.resolved_chat_session_id() {
         let mut env = BTreeMap::new();
         env.insert("ZENO_ROOT".into(), root.to_string_lossy().into_owned());
-        env.insert(crate::mcp::ENV_MCP_ACTOR.into(), "chat".into());
+        env.insert(crate::mcp_binding::ENV_MCP_ACTOR.into(), "chat".into());
         if crate::util::valid_store_id(chat_sid) {
-            env.insert(crate::mcp::ENV_CHAT_SESSION.into(), chat_sid.to_string());
+            env.insert(crate::mcp_binding::ENV_CHAT_SESSION.into(), chat_sid.to_string());
         }
-        env.insert(crate::mcp::binding::ENV_BIND_SESSION_ID.into(), meta.session_id.clone());
+        env.insert(crate::mcp_binding::ENV_BIND_SESSION_ID.into(), meta.session_id.clone());
         return (env, RUNNER_CHAT_STRIP_ENV);
     }
     let (mut env, strip) = session_env_and_strip_for(

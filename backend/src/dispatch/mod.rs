@@ -5,7 +5,7 @@
 //! **dispatch record** follows one message until the turn it caused has ended and was reported. The sessions
 //! themselves stay ordinary task sessions (`crate::proposals`), sent to through `crate::sessions`.
 //!
-//! - [`turns`]: which chat turns may dispatch. - [`validate`]: what is refused, and the workspace of a new topic.
+//! - `crate::chat_turns`: which chat turns may dispatch. - [`validate`]: what is refused, and the workspace of a new topic.
 //! - [`queue`]: starting within `max_running`, and repair after a restart. - [`hooks`]: state changes.
 //! - [`tools`]: the chat tools. - [`views`]: what the console and the phone read. - [`api`]: the HTTP endpoints.
 //!
@@ -16,7 +16,6 @@ pub(crate) mod hooks;
 pub mod queue;
 pub mod store;
 pub mod tools;
-pub mod turns;
 mod validate;
 pub mod views;
 
@@ -28,7 +27,7 @@ pub use store::{Dispatch, State, listed_targets};
 pub use validate::{ACCEPTANCE_RANGE, MESSAGE_MAX_CHARS};
 
 use crate::{
-    chat, i18n,
+    chat, chat_turns::{self, TurnBinding}, i18n,
     proposals::ActionProposal,
     session_store::dispatch::Records,
     sessions::Scope,
@@ -38,7 +37,6 @@ use crate::{
 use serde_json::{Value, json};
 use std::path::Path;
 use store::{Checks, Refused};
-use turns::TurnBinding;
 
 /// One item's answer and, when it was accepted, the `spawn` frame for the run log.
 pub struct Outcome { pub result: Value, pub frame: Option<Value> }
@@ -46,14 +44,14 @@ pub struct Outcome { pub result: Value, pub frame: Option<Value> }
 /// `zeno_dispatch` for the registered turn `nonce`: every item is judged on its own. `Err`: the turn may not dispatch
 /// at all (`(code, owner-facing reason)`). Returns at once: accepted items are `waiting` and start off this call.
 pub fn dispatch(root: &Path, nonce: &str, items: &[Value]) -> std::result::Result<Vec<Outcome>, (&'static str, String)> {
-    let Some(turn) = turns::binding(nonce) else { return Err(("unknown_run", validate::text(root, "unknown_run", &[]))) };
+    let Some(turn) = chat_turns::binding(nonce) else { return Err(("unknown_run", validate::text(root, "unknown_run", &[]))) };
     if queue::settings(root).paused { return Err(("paused", validate::text(root, "paused", &[]))); }
     if items.is_empty() { return Err(("invalid_items", validate::text(root, "empty", &[]))); }
     let mut out = vec![];
     for item in items {
         let one = accept(root, &turn, item);
         // On the turn at once: a parallel call has to see it for the numbering.
-        if let Some(f) = &one.frame { turns::push_frame(nonce, f.clone()); }
+        if let Some(f) = &one.frame { chat_turns::push_frame(nonce, f.clone()); }
         out.push(one);
     }
     queue::pump_async(root);

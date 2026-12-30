@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     brain::{self, providers}, chat_attachments::{self, ChatAttachment}, chat_permissions, chat_queue,
-    chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber}, dispatch::{tools as dispatch_tools, turns},
+    chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber}, chat_turns, dispatch::tools as dispatch_tools,
     events::{array, date}, i18n::Locale, prompts::{self, steer_engine_text}, proposals, runners::{ModelCatalog, registry},
     session_store::{self, chat as store_chat}, task_models, task_session::SESSION_DIR,
     testkit::{root_with_domains, write_exec_script}, todos::Todos, util::{self, iso_now, s},
@@ -891,10 +891,10 @@ fn fast_brain_inlines_document_text_as_untrusted_blocks_under_one_budget() {
 #[test]
 fn permission_prompt_and_todo_write_audit() {
     let root = two_domain_root();
-    let mut api = crate::api::Api::new(root.path().to_path_buf());
+    let mut api = crate::api_context::Api::new(root.path().to_path_buf());
     let args = json!({"tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "t1"});
     assert!(crate::mcp::tools::call(&mut api, "permission_prompt", &args).unwrap()["behavior"] == "deny" && !crate::mcp::schema::tools(&api).unwrap().to_string().contains("\"permission_prompt\""));
-    api.mcp_actor = crate::mcp::McpActor { actor: "chat".into(), session: "s_sync".into(), ..Default::default() };
+    api.mcp_actor = crate::mcp_binding::McpActor { actor: "chat".into(), session: "s_sync".into(), ..Default::default() };
     assert!(crate::mcp::schema::tools(&api).unwrap().to_string().contains("\"permission_prompt\"") && crate::mcp::tools::call(&mut api, "permission_prompt", &args).unwrap()["message"] == chat_permissions::NON_INTERACTIVE_MESSAGE);
 
     let added = crate::mcp::tools::call(&mut api, "zeno_add_todo", &json!({"domain": "work", "title": "聊天里新增"})).unwrap();
@@ -2077,7 +2077,7 @@ fn fast_brain_dispatches_only_in_registered_turns_without_waiting_for_the_owner(
     assert!(done["run_id"] == json!(log.run_id) && done["spawns"][0]["dispatch_id"] == json!(rec.id), "{done}");
     let raw = session_store::read(r, |c| session_store::get_chat(c, "s_fastspawn")).unwrap().unwrap().messages;
     assert!(raw[0].get("spawns").is_none() && raw[1]["spawns"][0].get("state").is_none(), "empty fields are not written");
-    assert_eq!(turns::registered_for("s_fastspawn"), 0, "unregistered when the turn ended");
+    assert_eq!(chat_turns::registered_for("s_fastspawn"), 0, "unregistered when the turn ended");
 
     // Feishu, webhook and in-process turns and report turns are never offered the tool.
     for (channel, interactive) in [("feishu_bot", false), ("inbound_hook", false), ("desktop", false), ("desktop", true)] {
@@ -2245,9 +2245,9 @@ fn phase4_ask_zeno_runs_codex_and_agy_sandbox_resumes_natively_and_prepares_work
     assert!(agy_args.contains("--resume agy-conv-88"), "{agy_args}");
 
     // 4. `zeno_prepare_worktree` inside a focused Ask Zeno session creates an isolated branch and links into `/api/worktrees`.
-    let mut mcp_api = crate::api::Api::new(r);
-    mcp_api.mcp_actor = crate::mcp::McpActor { actor: "chat".into(), session: "s_agy_sb1".into(), ..Default::default() };
-    mcp_api.mcp_binding = crate::mcp::binding::McpBinding::default().with_session(Some("chat-s_agy_sb1"), None);
+    let mut mcp_api = crate::api_context::Api::new(r);
+    mcp_api.mcp_actor = crate::mcp_binding::McpActor { actor: "chat".into(), session: "s_agy_sb1".into(), ..Default::default() };
+    mcp_api.mcp_binding = crate::mcp_binding::McpBinding::default().with_session(Some("chat-s_agy_sb1"), None);
     let wt = crate::mcp::tools::call(&mut mcp_api, "zeno_prepare_worktree", &json!({"domain": "work", "repo": "work-svc"})).unwrap();
     assert_eq!((&wt["ok"], &wt["mode"]), (&json!(true), &json!("worktree")), "{wt}");
     let wt_path = s(&wt["worktree_path"]);
@@ -2505,9 +2505,9 @@ fn a_topic_works_in_repositories_of_several_workspaces_and_stays_where_it_belong
     ]));
     write_stream_stub(r, "claude", &[stream_delta("开始。"), "SLEEP".into(), json!({"type": "result", "is_error": false, "result": "开始。完成。", "num_turns": 1}).to_string()], "");
     let prepare = |sid: &str, args: Value| {
-        let mut api = crate::api::Api::new(r);
-        api.mcp_actor = crate::mcp::McpActor { actor: "chat".into(), session: sid.into(), ..Default::default() };
-        api.mcp_binding = crate::mcp::binding::McpBinding::default().with_session(Some(&format!("chat-{sid}")), None);
+        let mut api = crate::api_context::Api::new(r);
+        api.mcp_actor = crate::mcp_binding::McpActor { actor: "chat".into(), session: sid.into(), ..Default::default() };
+        api.mcp_binding = crate::mcp_binding::McpBinding::default().with_session(Some(&format!("chat-{sid}")), None);
         let out = crate::mcp::tools::call(&mut api, "zeno_prepare_worktree", &args).unwrap();
         (out["ok"] == true, s(&out["domain"]))
     };

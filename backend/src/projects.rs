@@ -325,7 +325,7 @@ fn workspace_dir(root: &Path, dom_id: &str) -> PathBuf { workspace_root(root).jo
 
 /// `<Zeno state dir>/session-workspaces` (under `root` in tests): parent of every domain's session directories.
 pub fn workspace_root(root: &Path) -> PathBuf {
-    if cfg!(test) { root.join("session-workspaces") } else { crate::mcp::binding::state_dir().join("session-workspaces") }
+    if cfg!(test) { root.join("session-workspaces") } else { crate::mcp_binding::state_dir().join("session-workspaces") }
 }
 
 /// Legacy non-git shared scratch directory (`<Zeno state dir>/session-workspaces/<domain>/`): only cards drafted before

@@ -212,7 +212,7 @@ pub fn create_unnoted(root: &Path, input: NewDraft) -> Result<Draft> {
     let _lock = lock(root)?;
     let now = util::iso_now();
     let draft = Draft {
-        id: format!("od_{}", &crate::mcp::binding::new_run_token()?[..16]),
+        id: format!("od_{}", &crate::mcp_binding::new_run_token()?[..16]),
         domain: domain.clone(), channel, to, text, intent, todo_id, source_ids,
         status: "draft".into(), created_at: now.clone(), updated_at: now, voice: input.voice, unvoiced: input.unvoiced,
     };

@@ -1,7 +1,7 @@
 //! "Ask Zeno": the conversational assistant with SSE streaming and restricted tool calling.
 use crate::{
     chat_permissions, chat_queue, chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
-    dispatch::turns, events::{self, redact}, http::Http, i18n::Locale, prompts, util::{self, Result, first_str, s},
+    chat_turns, events::{self, redact}, http::Http, i18n::Locale, prompts, util::{self, Result, first_str, s},
 };
 use serde_json::{Value, json};
 use std::{cell::RefCell, path::Path, sync::{Arc, LazyLock, OnceLock, atomic::{AtomicU64, Ordering}}};
@@ -102,7 +102,7 @@ pub(crate) struct Launch {
     interactive: bool,
     pre_claim: Option<RunCancel>,
     queued: bool,
-    /// Never registered for dispatching (`dispatch::turns`), e.g. a report turn. Interactive owner turns
+    /// Never registered for dispatching (`chat_turns`), e.g. a report turn. Interactive owner turns
     /// (console stream, queued message) register by default.
     no_spawn: bool,
     /// A report turn (`crate::chat_followup`).
@@ -158,7 +158,7 @@ fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch,
     let _turn = ctx.followup.is_none().then(|| crate::evidence::begin_chat_turn(root, &ctx.session_id, &ctx.domain, &ctx.origin_channel, &util::redact_secrets(&ctx.user_msg))
         .map_err(|e| events::log_warn(root, &format!("Ask Zeno: in-flight turn marker failed: {e}"))).ok()).flatten();
     // Interactive owner turns may dispatch; the guard unregisters the turn however it ends.
-    let spawn = (launch.interactive && !launch.no_spawn).then(|| turns::register(turns::TurnBinding {
+    let spawn = (launch.interactive && !launch.no_spawn).then(|| chat_turns::register(chat_turns::TurnBinding {
         session_id: ctx.session_id.clone(), run_id: log.run_id.clone(), domain: ctx.domain.clone(),
         todo_id: ctx.effective_todo_id.clone(), origin: launch.origin.clone(),
     }, Some(log.clone() as Arc<dyn chat_permissions::ChatEventSink>)));
@@ -167,7 +167,7 @@ fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch,
         else if ctx.pref.engine == "fast_brain" { pi::run(root, &ctx, spawn.as_ref(), &mut st, emit) }
         else { run_local_cli(root, &ctx, sink, spawn.as_ref(), &mut st, emit) };
     st.run_id = log.run_id.clone();
-    st.spawns = spawn.as_ref().map(|g| turns::frames(&g.nonce)).unwrap_or_default().iter()
+    st.spawns = spawn.as_ref().map(|g| chat_turns::frames(&g.nonce)).unwrap_or_default().iter()
         .map(SpawnItem::from_frame).collect();
     drop(spawn);
     if let Err(e) = ran {
@@ -367,7 +367,7 @@ pub fn handoff_session(root: &Path, body: &Value) -> Result<Http> {
     let (Some(flags), Some(log)) = with_coord(|c| (c.active.get(&sid).cloned(), c.logs.get(&sid).cloned())) else { return no_run() };
     // A report turn is Zeno's own text: there is no request of the owner to move.
     if flags.cancel.load(Ordering::Relaxed) || log.is_closed() || log.user["role"] == ROLE_SUBAGENT_REPORT { return no_run(); }
-    let turn = crate::dispatch::turns::TurnBinding {
+    let turn = crate::chat_turns::TurnBinding {
         session_id: sid.clone(), run_id: log.run_id.clone(), domain: log.domain.clone(), todo_id: log.todo_id.clone(), origin: "handoff".into(),
     };
     if let Some(why) = crate::dispatch::hand_off_refusal(root, &turn) { return Ok(crate::http::error_code(409, "dispatch_refused", why)); }

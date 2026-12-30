@@ -10,9 +10,6 @@ use std::{
     sync::{Arc, LazyLock, Mutex, OnceLock},
 };
 
-pub const ENV_NONCE: &str = "ZENO_CHAT_DISPATCH_NONCE";
-pub const ENV_URL: &str = "ZENO_CHAT_DISPATCH_URL";
-
 /// What a registered turn is bound to (taken from the turn itself, never from the model).
 #[derive(Clone, Debug, Default)]
 pub struct TurnBinding {
@@ -41,7 +38,7 @@ pub fn url() -> Option<String> { URL.get().cloned() }
 /// The nonce of a topic: the same for all its turns until the server restarts, so that a tool server which outlives a
 /// turn goes on working. It only counts while an owner turn of the topic is registered.
 pub fn nonce_of(session_id: &str) -> String {
-    static SECRET: LazyLock<String> = LazyLock::new(|| crate::mcp::binding::new_run_token()
+    static SECRET: LazyLock<String> = LazyLock::new(|| crate::mcp_binding::new_run_token()
         .unwrap_or_else(|_| crate::util::sha256(format!("{:?}{}", std::time::Instant::now(), std::process::id()), 64)));
     crate::util::sha256(format!("{}|{}", *SECRET, session_id.trim()), 64)
 }

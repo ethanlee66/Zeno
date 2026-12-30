@@ -66,7 +66,7 @@ fn dir(root: &Path) -> PathBuf { root.join("state/chat_queue") }
 fn path(root: &Path, sid: &str) -> PathBuf { dir(root).join(format!("{sid}.json")) }
 fn valid_item_id(id: &str) -> bool { util::is_match(r"^q_[0-9a-f]{16}$", id) }
 fn new_item_id() -> String {
-    let hex = crate::mcp::binding::new_run_token().unwrap_or_else(|_| util::sha256(format!("{:?}{}", Instant::now(), std::process::id()), 32));
+    let hex = crate::mcp_binding::new_run_token().unwrap_or_else(|_| util::sha256(format!("{:?}{}", Instant::now(), std::process::id()), 32));
     format!("q_{}", &hex[..16])
 }
 fn lock() -> std::sync::MutexGuard<'static, ()> { QUEUE_LOCK.lock().unwrap_or_else(|e| e.into_inner()) }

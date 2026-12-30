@@ -11,12 +11,11 @@ use super::{
     trim_opt,
 };
 use crate::{
-    api::Api,
-    brain::{self, BrainConfig, FastBrainConfig, fast::{self, ChatToolDef, ChatTurnMessage, ImagePart}},
+    api_context::Api, brain::{self, BrainConfig, FastBrainConfig, fast::{self, ChatToolDef, ChatTurnMessage, ImagePart}},
     doc_extract::{self, Ooxml, PdfText, ZIP_MAGIC},
     events::redact,
-    mcp::{self, binding::McpBinding},
-    prompts::steer_engine_text, sessions::steer::TurnSteers,
+    mcp,
+    mcp_binding::{self, McpBinding}, prompts::steer_engine_text, sessions::steer::TurnSteers,
     usage::TokenUsage,
     util::{self, Result, s},
 };
@@ -71,7 +70,7 @@ pub(crate) fn configured_provider_id(root: &Path) -> String {
 fn build_bound_api(root: &Path, meta: &ManagedSessionMeta) -> Result<Api> {
     let mut api = Api::new(root.to_path_buf());
     if meta.is_chat() {
-        api.mcp_actor = mcp::McpActor {
+        api.mcp_actor = mcp_binding::McpActor {
             actor: "chat".into(),
             session: meta.resolved_chat_session_id().unwrap_or("").to_string(),
             ..Default::default()
@@ -82,7 +81,7 @@ fn build_bound_api(root: &Path, meta: &ManagedSessionMeta) -> Result<Api> {
     let Some(dom) = trim_opt(meta.domain.as_deref()).filter(|d| !d.eq_ignore_ascii_case("all")) else {
         return Err("Fast Brain 工作台会话缺少有效单域绑定".into());
     };
-    api.mcp_binding = McpBinding::explicit(dom, mcp::binding::PERM_TODO_ADE)
+    api.mcp_binding = McpBinding::explicit(dom, mcp_binding::PERM_TODO_ADE)
         .with_session(Some(&meta.session_id), meta.proposal_id.as_deref());
     Ok(api)
 }

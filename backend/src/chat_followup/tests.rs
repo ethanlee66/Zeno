@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     brain::fast::test_support::{canned_server, sse},
     chat::ROLE_SUBAGENT_REPORT,
-    dispatch::turns::{self, TurnBinding},
+    chat_turns::{self, TurnBinding},
     session_store,
     testkit::root_with_domains,
     util::{iso_now, s},
@@ -46,7 +46,7 @@ impl Env {
     /// Dispatches `titles` as new topics from one turn of session `sid` (all started at once): run id, session ids.
     fn batch(&self, sid: &str, titles: &[&str]) -> (String, Vec<String>) {
         let run_id = format!("r_{}", util::sha256(format!("{sid}{titles:?}{:?}", Instant::now()), 16));
-        let g = turns::register(TurnBinding { session_id: sid.into(), run_id: run_id.clone(), domain: "work".into(), todo_id: None, origin: "console".into() }, None);
+        let g = chat_turns::register(TurnBinding { session_id: sid.into(), run_id: run_id.clone(), domain: "work".into(), todo_id: None, origin: "console".into() }, None);
         let items: Vec<Value> = titles.iter().map(|t| json!({"new": {"title": t, "acceptance": ["给出推荐", "注明来源", "列出风险"]}, "message": format!("{t}：调研")})).collect();
         let ids = dispatch::dispatch(&self.root, &g.nonce, &items).unwrap().into_iter().map(|o| {
             assert_eq!(s(&o.result["state"]), "waiting", "{}", o.result);
@@ -561,7 +561,7 @@ fn a_finished_piece_is_reported_before_the_next_one_starts() {
     let e = env(); let r = e.r();
     let (_, ids) = e.batch("s_fu0090", &["先完成"]);
     util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"queue": {"max_running": 1}}})).unwrap();
-    let g = turns::register(TurnBinding { session_id: "s_fu0091".into(), run_id: "r_next".into(), domain: "work".into(), todo_id: None, origin: "console".into() }, None);
+    let g = chat_turns::register(TurnBinding { session_id: "s_fu0091".into(), run_id: "r_next".into(), domain: "work".into(), todo_id: None, origin: "console".into() }, None);
     let next = dispatch::dispatch(r, &g.nonce, &[json!({"new": {"title": "等名额", "acceptance": ["甲", "乙", "丙"]}, "message": "调研"})]).unwrap().remove(0);
     let waiting = s(&next.result["dispatch_id"]);
     assert_eq!(store::dispatch(r, &waiting).unwrap().state, State::Waiting);
