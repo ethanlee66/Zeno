@@ -24,11 +24,9 @@ const BACKEND_FOUNDATION = new Set([
   "websocket", "wechat_policy",
 ]);
 
-// Size of the largest group of top-level backend modules that all depend on each other. May only decrease. The order the
-// modules are meant to have, each using only what is before it: foundation, records (stored types), stores and
-// collectors, brain (engines), runners, the session core, then triage, router and api. The group that is left is the
-// session core: chats and task sessions with their runners, queue and dispatch, and the tools an agent calls on them.
-const BACKEND_CYCLE_RATCHET = 15;
+// The order of the top-level backend modules, each using only what is before it (no loops, rule backend-module-cycle):
+// foundation, records (stored types), stores and collectors, brain (engines), runners, proposals, sessions, dispatch, chat,
+// chat_followup, then mcp, triage, router and api.
 
 // The project's former name may appear only at explicit compatibility sites (docs/MIGRATING.md): in whole files that
 // exist to accept or migrate it …
@@ -361,31 +359,20 @@ function crateRootRefs(parsed, moduleDepth) {
   return refs;
 }
 
-/** The largest strongly connected group of `graph` (Map of module -> Set of modules), sorted. */
-function largestCycle(graph) {
-  const index = new Map();
-  const low = new Map();
-  const stack = [];
-  let best = [];
-  const visit = (v) => {
-    index.set(v, index.size);
-    low.set(v, index.get(v));
-    stack.push(v);
-    for (const w of graph.get(v)) {
-      if (!index.has(w)) {
-        visit(w);
-        low.set(v, Math.min(low.get(v), low.get(w)));
-      } else if (stack.includes(w)) {
-        low.set(v, Math.min(low.get(v), index.get(w)));
+/** Shortest way from `start` back to itself in `graph` (Map of module -> Map of used module -> where), [] when none. */
+function loopThrough(graph, start) {
+  const cameFrom = new Map([[start, null]]);
+  for (const module of cameFrom.keys()) {
+    for (const next of graph.get(module).keys()) {
+      if (next === start) {
+        const loop = [];
+        for (let m = module; m !== null; m = cameFrom.get(m)) loop.unshift(m);
+        return loop;
       }
+      if (!cameFrom.has(next)) cameFrom.set(next, module);
     }
-    if (low.get(v) === index.get(v)) {
-      const group = stack.splice(stack.indexOf(v));
-      if (group.length > best.length) best = group;
-    }
-  };
-  for (const v of graph.keys()) if (!index.has(v)) visit(v);
-  return best.length > 1 ? best.sort() : [];
+  }
+  return [];
 }
 
 // ---------------------------------------------------------------------------
@@ -561,27 +548,27 @@ function checkBackend() {
     }
   }
 
-  // Rule 6: the foundation uses nothing above it. Rule 7: the largest dependency cycle does not grow.
-  const graph = new Map(crateRefs.map(({ from }) => [from, new Set()]));
+  // Rule 6: the foundation uses nothing above it. Rule 7: no module uses itself through others.
+  const graph = new Map(crateRefs.map(({ from }) => [from, new Map()]));
   for (const { rel, from, rawLines, refs } of crateRefs) {
     for (const { name, line } of refs) {
       if (name === from || !graph.has(name)) continue;
-      graph.get(from).add(name);
-      if (BACKEND_FOUNDATION.has(from) && !BACKEND_FOUNDATION.has(name)) {
-        layerHits.push({ file: rel, line, snippet: `[${from} -> ${name}] ${rawLines[line - 1].trim()}` });
-      }
+      const hit = { file: rel, line, snippet: `[${from} -> ${name}] ${rawLines[line - 1].trim()}` };
+      if (!graph.get(from).has(name)) graph.get(from).set(name, hit);
+      if (BACKEND_FOUNDATION.has(from) && !BACKEND_FOUNDATION.has(name)) layerHits.push(hit);
     }
   }
-  const cycle = largestCycle(graph);
-  if (cycle.length > BACKEND_CYCLE_RATCHET) {
-    cycleHits.push({
-      file: "backend/src",
-      line: 1,
-      snippet: `${cycle.length} modules depend on each other (ratchet ceiling ${BACKEND_CYCLE_RATCHET})`,
+  const reported = new Set();
+  for (const module of graph.keys()) {
+    if (reported.has(module)) continue;
+    const loop = loopThrough(graph, module);
+    loop.forEach((m, i) => {
+      reported.add(m);
+      cycleHits.push(graph.get(m).get(loop[(i + 1) % loop.length]));
     });
   }
 
-  return { legacyHits, testPathHits, sessionFileHits, lineHits, lineRatchetStats, layerHits, cycleHits, cycle, srcCount: srcFiles.length, testCount: integTestFiles.length };
+  return { legacyHits, testPathHits, sessionFileHits, lineHits, lineRatchetStats, layerHits, cycleHits, srcCount: srcFiles.length, testCount: integTestFiles.length };
 }
 
 function scanTestPathLine(rel, lineNo, cleanLine, rawLine, hits) {
@@ -1030,6 +1017,13 @@ const STRICT_RULES = [
     fix: "Modules in BACKEND_FOUNDATION (scripts/check-guardrails.mjs) may only use each other: move the code that needs the upper module up into it, or the shared part down into the foundation.",
   },
   {
+    id: "backend-module-cycle",
+    title: "Top-level backend/src modules that use each other",
+    hits: backend.cycleHits,
+    max: 0,
+    fix: "The uses listed below form a loop. Return the value to the caller, pass in what is needed, or move the shared part into a module below both (order: comment at BACKEND_FOUNDATION).",
+  },
+  {
     id: "web-structured-toast",
     title: "Structured toast tone contract (no regex tone guessing)",
     hits: toastHits,
@@ -1067,13 +1061,6 @@ const RATCHET_RULES = [
     max: 0,
     fix: `Split large modules so non-test backend/src/**/*.rs files stay <= ${BACKEND_MAX_LINES} lines and ratcheted legacy files never grow above BACKEND_FILE_LINE_RATCHET in scripts/check-guardrails.mjs.`,
   },
-  {
-    id: "backend-module-cycle",
-    title: "Largest dependency cycle among top-level backend/src modules",
-    hits: backend.cycleHits,
-    max: 0,
-    fix: "A new `crate::` use closed a loop: let the caller pass the value in, or move the shared part into a module both can use. List the cycle with `node scripts/check-guardrails.mjs --verbose`.",
-  },
 ];
 
 const failures = [];
@@ -1105,13 +1092,6 @@ if (shrinkable.length > 0 || verbose) {
     const note = delta > 0 ? `  (${delta} below ceiling — lower baseline in scripts/check-guardrails.mjs)` : "";
     console.log(`        ${String(s.lines).padStart(4)} / ${String(s.limit).padEnd(4)}  ${s.file}${note}`);
   }
-}
-
-if (backend.cycle.length < BACKEND_CYCLE_RATCHET || verbose) {
-  const delta = BACKEND_CYCLE_RATCHET - backend.cycle.length;
-  const note = delta > 0 ? `  (${delta} below ceiling — lower BACKEND_CYCLE_RATCHET in scripts/check-guardrails.mjs)` : "";
-  console.log(`\nBackend modules in the largest cycle: ${backend.cycle.length} / ${BACKEND_CYCLE_RATCHET}${note}`);
-  if (verbose) console.log(`  ${backend.cycle.join(", ")}`);
 }
 
 if (failures.length > 0) {

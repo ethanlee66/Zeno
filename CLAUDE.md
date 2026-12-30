@@ -16,7 +16,7 @@ For working **on Zeno's codebase** (runtime agent manuals live in `templates/roo
 
 | Rule | Automated Gate |
 |---|---|
-| Prompt `zh-CN`/`en` file & `{placeholder}` sync, backend legacy prefix isolation (`backend/src/legacy.rs` only), backend non-test file cap (1200 lines + ratchets), backend foundation modules using nothing above them + module-cycle ratchet, backend test temp-root isolation, web structured `ToastOptions` tone guard, desktop `i18n.ts` parity & sensitive `console.*` log guard, former project name only at its compatibility sites | `node scripts/check-guardrails.mjs` |
+| Prompt `zh-CN`/`en` file & `{placeholder}` sync, backend legacy prefix isolation (`backend/src/legacy.rs` only), backend non-test file cap (1200 lines + ratchets), backend foundation modules using nothing above them + no two backend modules using each other, directly or through others, backend test temp-root isolation, web structured `ToastOptions` tone guard, desktop `i18n.ts` parity & sensitive `console.*` log guard, former project name only at its compatibility sites | `node scripts/check-guardrails.mjs` |
 | Web UI design tokens, Radix controls, Tailwind v4 `ring-inset`, `slate-*`/`rounded-2xl`/`useEffect`/timer ratchets | `pnpm --dir web check:ui` |
 | No hardcoded CJK strings outside `web/src/i18n` | `node web/scripts/check-i18n.mjs --max 0` |
 | Rust lint & compiler warnings | `cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings` |
