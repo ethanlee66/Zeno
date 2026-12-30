@@ -10,6 +10,7 @@ test("the next step of an engine", () => {
   assert.equal(connectStep(engine({ signed_in: false })), "sign_in");
   assert.equal(connectStep(engine()), "ready");
   assert.equal(connectStep(engine({ signed_in: null })), "ready", "a CLI that cannot say must not block the owner");
+  assert.equal(connectStep(engine({ signed_in: null, failed: { phase: "signing_in", detail: "x" } })), "sign_in", "a failed sign-in stays visible");
   assert.equal(connectStep(engine({ installed: false, signed_in: null, running: "installing" })), "busy");
 });
 

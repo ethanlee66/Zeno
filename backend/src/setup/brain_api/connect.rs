@@ -17,6 +17,7 @@ const SIGN_IN_SECONDS: f64 = 900.0;
 const STATUS_SECONDS: f64 = 15.0;
 const STATUS_TTL: Duration = Duration::from_secs(20);
 
+#[derive(Clone)]
 struct Engine {
     id: &'static str,
     binary: &'static str,
@@ -85,8 +86,8 @@ fn run_cli(root: &Path, binary: &Path, args: &[&str], seconds: f64, cancel: &Ato
 }
 
 /// `None`: this version of the CLI cannot say.
-fn probe_signed_in(root: &Path, engine: &Engine, binary: &Path) -> Option<bool> {
-    match run_cli(root, binary, engine.status, STATUS_SECONDS, &AtomicBool::new(false)).code { 0 => Some(true), 1 => Some(false), _ => None }
+fn probe_signed_in(root: &Path, engine: &Engine, binary: &Path, cancel: &AtomicBool) -> Option<bool> {
+    match run_cli(root, binary, engine.status, STATUS_SECONDS, cancel).code { 0 => Some(true), 1 => Some(false), _ => None }
 }
 
 /// The last line a program printed, which is where these say what went wrong.
@@ -107,21 +108,21 @@ fn connect(root: &Path, engine: &Engine, cancel: &AtomicBool) -> std::result::Re
             found
         }
     };
-    if probe_signed_in(root, engine, &binary) == Some(true) || cancel.load(Ordering::Relaxed) { return Ok(()); }
+    if cancel.load(Ordering::Relaxed) || probe_signed_in(root, engine, &binary, cancel) == Some(true) || cancel.load(Ordering::Relaxed) { return Ok(()); }
     if let Some(entry) = entries().get_mut(&key(root, engine)) { entry.running = Some(Phase::SigningIn); }
     let out = run_cli(root, &binary, engine.sign_in, SIGN_IN_SECONDS, cancel);
     if out.code == 0 { Ok(()) } else { fail(Phase::SigningIn, last_words(&out)) }
 }
 
-fn start(root: &Path, engine: Engine) {
-    let (key, cancel) = (key(root, &engine), Arc::new(AtomicBool::new(false)));
+fn start(root: &Path, engine: &Engine) {
+    let (key, cancel) = (key(root, engine), Arc::new(AtomicBool::new(false)));
     let first = if resolve_binary(root, engine.binary).is_some() { Phase::SigningIn } else { Phase::Installing };
     {
         let mut all = entries();
         if all.get(&key).is_some_and(|e| e.running.is_some()) { return; }
         all.insert(key.clone(), Entry { running: Some(first), cancel: cancel.clone(), ..Default::default() });
     }
-    let root = root.to_path_buf();
+    let (root, engine) = (root.to_path_buf(), engine.clone());
     std::thread::spawn(move || {
         let result = connect(&root, &engine, &cancel);
         // Cancelling is the owner's own choice, not a failure.
@@ -141,7 +142,7 @@ fn describe(root: &Path, engine: &Engine) -> Value {
         (None, ..) | (_, Some(_), _) => None,
         (_, _, Some((at, known))) if at.elapsed() < STATUS_TTL => known,
         (Some(binary), ..) => {
-            let known = probe_signed_in(root, engine, binary);
+            let known = probe_signed_in(root, engine, binary, &AtomicBool::new(false));
             // A job that started meanwhile has its own entry; only a finished one takes the answer.
             let mut all = entries();
             let entry = all.entry(key(root, engine)).or_default();
@@ -166,16 +167,17 @@ fn describe_all(root: &Path, list: &[Engine]) -> Value {
 /// `GET /api/brain/connect`, console port only.
 pub fn status_api(root: &Path) -> Result<Http> { Ok((200, describe_all(root, &engines()))) }
 
-/// `POST /api/brain/connect {id, cancel?}`, console port only, after an explicit click. Answers at once; the job goes on.
+/// `POST /api/brain/connect {id, cancel?}`, console port only, after an explicit click. Answers at once with
+/// this engine alone (the others may need a slow check); the job goes on.
 pub fn connect_api(root: &Path, body: &Value) -> Result<Http> {
     let id = s(&body["id"]);
     let Some(engine) = engines().into_iter().find(|e| e.id == id) else { return Ok(error(400, "unknown engine")) };
     if body["cancel"] == true {
         cancel(root, &engine);
     } else {
-        start(root, engine);
+        start(root, &engine);
     }
-    status_api(root)
+    Ok((200, json!({"ok": true, "engine": describe(root, &engine)})))
 }
 
 #[cfg(test)]
@@ -225,8 +227,8 @@ mod tests {
         let install = format!("wait_until -e '{}'\nmkdir -p '{b}' && cp '{a}'/* '{b}'/", ready.display(), b = r.join("bin").display(), a = r.join("aside").display());
         let make = || engine(r, &install);
         assert_eq!(describe(r, &make()), json!({"id": "codex", "installed": false, "signed_in": null, "running": null, "failed": null}));
-        start(r, make());
-        start(r, make());
+        start(r, &make());
+        start(r, &make());
         assert_eq!(describe(r, &make())["running"], "installing");
         std::fs::write(&ready, "").unwrap();
         let end = wait(r, &make(), idle);
@@ -240,11 +242,11 @@ mod tests {
         let root = util::test_root();
         let r = root.path();
         let e = engine(r, "echo 'Fatal: no connection' >&2; exit 1");
-        start(r, engine(r, "echo 'Fatal: no connection' >&2; exit 1"));
+        start(r, &e);
         assert_eq!(wait(r, &e, idle)["failed"], json!({"phase": "installing", "detail": "Fatal: no connection"}));
         // Installed by other means: goes straight to signing in, and a new attempt forgets the old failure.
         program(r, "echo 'access denied' >&2; exit 3");
-        start(r, engine(r, "exit 9"));
+        start(r, &e);
         let end = wait(r, &e, idle);
         assert_eq!((&end["failed"], &end["signed_in"]), (&json!({"phase": "signing_in", "detail": "access denied"}), &json!(false)));
     }
@@ -256,7 +258,7 @@ mod tests {
         let r = root.path();
         let e = engine(r, "exit 9");
         program(r, "sleep 60");
-        start(r, engine(r, "exit 9"));
+        start(r, &e);
         wait(r, &e, |v| v["running"] == "signing_in");
         cancel(r, &e);
         let end = wait(r, &e, idle);

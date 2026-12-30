@@ -77,12 +77,14 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
   const [fastTesting, setFastTesting] = useState(false);
   const [fastTestResult, setFastTestResult] = useState<BrainTestResponse | null>(null);
 
-  const load = useCallback(async (preserveDraft = false) => {
+  /** `redetect` only looks for the CLIs again: the draft keeps the version it is based on, so saving still notices a conflict. */
+  const load = useCallback(async (redetect = false) => {
     setLoading(true); setError("");
     try {
       const res = await fetchBrainSettings(), norm = cloneConfig(res.config);
+      if (redetect) { setData((p) => p && { ...p, providers: res.providers }); return; }
       setData(res); setVersion(res.version); setFastKeyConfigured(Boolean(res.fast_key_configured)); setSavedConfig(norm);
-      if (!preserveDraft) { setDraft(norm); setExtraArgsText(norm.extra_args.join("\n")); setCustomArgsText(norm.custom.args.join("\n")); }
+      setDraft(norm); setExtraArgsText(norm.extra_args.join("\n")); setCustomArgsText(norm.custom.args.join("\n"));
     } catch (err) { setError(errMsg(err, tr().settings.brain.loadFailed)); }
     finally { setLoading(false); }
   }, []);

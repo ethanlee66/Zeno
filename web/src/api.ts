@@ -211,7 +211,7 @@ export const saveFastBrainKey = (payload: { keychain_service?: string; api_key?:
 type EngineConnections = OkErr & { engines: EngineConnection[] };
 export const fetchEngineConnections = (signal?: AbortSignal) => get<EngineConnections>("/api/brain/connect", undefined, "brain", signal);
 /** Downloads the engine if it is missing and signs in; the answer comes at once, the job goes on. */
-export const connectEngine = (id: EngineConnection["id"], cancel = false) => post<EngineConnections>("/api/brain/connect", { id, cancel }, "brain");
+export const connectEngine = (id: EngineConnection["id"], cancel = false) => post<OkErr & { engine: EngineConnection }>("/api/brain/connect", { id, cancel }, "brain");
 export const testFastBrain = (fastBrain?: FastBrainConfig) => post<BrainTestResponse>("/api/brain/fast/test", fastBrain ? { fast_brain: fastBrain } : {});
 
 // ---------------- Source Discovery & Keychain ----------------

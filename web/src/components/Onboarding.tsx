@@ -7,7 +7,7 @@ import type { BrainConfig, BrainProviderId, BrainTestResponse, FastBrainConfig, 
 import { errMsg } from "../utils/common";
 import type { ToastFn } from "../utils/useTodoActions";
 import { DemoBanner, OnboardingCommandLine, readWelcomeDismissed, writeWelcomeDismissed } from "./DemoBanner";
-import { isConnectable, useEngineConnections } from "./engineConnect";
+import { connectStep, isConnectable, useEngineConnections } from "./engineConnect";
 import { EngineConnectRow } from "./EngineConnectRow";
 import { FieldError } from "./FormBits";
 import {
@@ -62,10 +62,10 @@ function normalizeLoadedFast(raw?: Partial<FastBrainConfig> | null): FastBrainCo
 
 type EngineTab = "cli" | "fast";
 
-/** The model, path and arguments saved for another CLI mean nothing to this one. */
+/** The model, effort, path and arguments saved for another CLI mean nothing to this one. */
 const withCli = (base: BrainConfig, provider: BrainProviderId): BrainConfig => ({
   ...base, mode: "local_cli", provider,
-  ...(base.provider === provider ? {} : { model: "", binary: "", extra_args: [] }),
+  ...(base.provider === provider ? {} : { model: "", effort: "", binary: "", extra_args: [] }),
 });
 
 /**
@@ -140,7 +140,7 @@ export function WelcomePanel({
   }, [open]);
 
   const connections = useEngineConnections(open, (id) => { setSelectedCli(id); setProbeRes(null); setFieldErr(""); });
-  const cliReady = connections.list.some((c) => c.id === selectedCli && c.installed && !c.running);
+  const cliReady = connections.list.some((c) => c.id === selectedCli && connectStep(c) === "ready");
   const needsApiKey = fast.provider !== "ollama" && !isLocalUrl(fast.base_url || FAST_PRESETS[2].base_url);
   const activePreset = customFast ? undefined : presetOf(fast);
 

@@ -10,12 +10,12 @@ export const CONNECTABLE_ENGINES = ["claude", "codex", "agy"] as const satisfies
 export type ConnectableEngine = (typeof CONNECTABLE_ENGINES)[number];
 export const isConnectable = (id: string): id is ConnectableEngine => (CONNECTABLE_ENGINES as readonly string[]).includes(id);
 
-/** What the owner can do next with an engine. A CLI that cannot say whether it is signed in counts as ready. */
+/** What the owner can do next with an engine. A CLI that cannot say whether it is signed in counts as ready, unless its last sign-in failed. */
 export type ConnectStep = "download" | "sign_in" | "busy" | "ready";
 export function connectStep(c: EngineConnection): ConnectStep {
   if (c.running) return "busy";
   if (!c.installed) return "download";
-  return c.signed_in === false ? "sign_in" : "ready";
+  return c.signed_in === false || (c.signed_in === null && c.failed) ? "sign_in" : "ready";
 }
 
 /** Engines whose job ended well between two answers. */
@@ -45,7 +45,10 @@ export function useEngineConnections(active: boolean, onReady: (id: ConnectableE
 
   const act = async (id: ConnectableEngine, cancel = false) => {
     setError("");
-    try { show((await connectEngine(id, cancel)).engines); } catch (err) { setError(errMsg(err, tr().onboarding.connect.startFailed)); }
+    try {
+      const { engine } = await connectEngine(id, cancel);
+      show(last.current.map((c) => (c.id === id ? engine : c)));
+    } catch (err) { setError(errMsg(err, tr().onboarding.connect.startFailed)); }
   };
   return { list, error, act };
 }
