@@ -2,15 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { load } from "./load.mjs";
 
-const { canRetryDispatch, childStatus, childrenSummary, dispatchStatus, foldChildren } = await load("src/components/ask/childTopics.ts");
+const { canRetryDispatch, childStatus, childrenSummary, dispatchStatus, isSettled } = await load("src/components/ask/childTopics.ts");
 const child = (id, state, unseen = false) => ({ id, state, unseen });
 
-test("only finished and seen children fold away, order kept", () => {
+test("only finished and seen children are settled", () => {
   const list = [child("a", "completed"), child("b", "running"), child("c", "completed", true), child("d", "needs_owner"), child("e", "failed"), child("f", "stopped"), child("g", "queued")];
-  const { shown, folded } = foldChildren(list);
-  assert.deepEqual(shown.map((c) => c.id), ["b", "c", "d", "e", "g"]);
-  assert.deepEqual(folded.map((c) => c.id), ["a", "f"]);
-  assert.deepEqual(foldChildren(list, "a").shown.map((c) => c.id), ["a", "b", "c", "d", "e", "g"]);
+  assert.deepEqual(list.filter(isSettled).map((c) => c.id), ["a", "f"]);
 });
 
 test("one status stands for a folded list: the owner first, then work, then news", () => {

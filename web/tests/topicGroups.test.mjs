@@ -20,11 +20,17 @@ test("topics are grouped by calendar day, not by 24 hours, also across a new yea
   assert.deepEqual([pinned[0].group, pinned[0].items.map((x) => x.id)], ["pinned", ["today", "week"]]);
 });
 
+test("a topic taken up again counts from the start of the running turn", () => {
+  const topic = { id: "old", updated_at: at(2025, 11, 1), active_at: at(2026, 0, 3, 0, 20) };
+  assert.deepEqual(groupTopics([topic], now).map((g) => g.group), ["today"]);
+});
+
 test("a row shows only what its group does not say", () => {
   assert.equal(rowTime(at(2026, 0, 3, 0, 1), now), "00:01");
   assert.equal(rowTime(at(2026, 0, 2, 23, 59), now, "yesterday"), "23:59");
   assert.equal(rowTime(at(2026, 0, 2, 23, 59), now, "pinned"), "01-02");
-  assert.equal(rowTime(at(2025, 11, 28, 9), now), "2025-12-28");
+  assert.equal(rowTime(at(2025, 11, 28, 9), now), "12-28");
+  assert.equal(rowTime(at(2024, 11, 28, 9), now), "2024");
   assert.equal(rowTime(at(2026, 0, 3), new Date(2026, 0, 9)), "01-03");
   assert.equal(rowTime("", now), "");
 });

@@ -402,7 +402,6 @@ const ask = {
       queued: "排队中", running: "处理中", needs_owner: "等你定", result: "有结果", done: "已完成", failed: "失败", stopped: "已停止", expired: "没有执行",
     },
     todoMark: "待办",
-    doneRow: (n: number) => `已完成 ${n} 条`,
     childrenOf: (title: string) => `「${title}」的子话题`,
     showChildren: (n: number) => `展开 ${n} 条子话题`,
     hideChildren: "收起子话题",

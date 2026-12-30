@@ -123,13 +123,16 @@ pub fn list_sessions(root: &Path, domain: Option<&str>) -> Result<Value> {
         .transpose()?;
     let (mut main_item, mut items, mut seen) = (None, vec![], HashSet::new());
     let (asking, pinned) = (store_chat::open_questions(root)?, store_chat::pinned(root)?);
+    let live = active_run_logs();
     for (sess, message_count) in store_chat::headers(root)? {
         let is_main = sess.id == MAIN_SESSION_ID;
         seen.insert(sess.id.clone());
         if !is_main && filter_dom.as_ref().is_some_and(|d| &sess.domain != d) { continue; }
+        // `updated_at` moves when the reply is stored; a chat the owner takes up again counts from the start of the turn.
+        let started = live.iter().find(|l| l.session_id == sess.id).map(|l| &l.started_at);
         let row = json!({
             "id": sess.id, "domain": sess.domain, "todo_id": sess.todo_id, "title": sess.title,
-            "created_at": sess.created_at, "updated_at": sess.updated_at, "message_count": message_count,
+            "created_at": sess.created_at, "updated_at": sess.updated_at, "active_at": started.map_or(&sess.updated_at, |at| at.max(&sess.updated_at)), "message_count": message_count,
             "is_main": is_main, "archived_count": sess.archived_count, "has_summary": sess.rolling_summary.as_deref().is_some_and(|t| !t.trim().is_empty()),
             "last_compacted_at": sess.last_compacted_at, "running": session_running(&sess.id),
             "pending_permission": chat_permissions::broker().has_pending(&sess.id), "pending_question": asking.contains(&sess.id), "queue_count": session_queue_count(root, &sess.id),
@@ -138,20 +141,20 @@ pub fn list_sessions(root: &Path, domain: Option<&str>) -> Result<Value> {
         if is_main { main_item = Some(row); } else { items.push(row); }
     }
     // Include brand-new sessions whose first turn is still running (not yet stored).
-    for log in active_run_logs() {
+    for log in live {
         if !seen.insert(log.session_id.clone()) { continue; }
         let is_main = log.session_id == MAIN_SESSION_ID;
         if !is_main && filter_dom.as_ref().is_some_and(|d| &log.domain != d) { continue; }
         let row = json!({
             "id": log.session_id, "domain": log.domain, "todo_id": log.todo_id, "title": live_session_title(&log),
-            "created_at": log.started_at, "updated_at": log.started_at, "message_count": 0,
+            "created_at": log.started_at, "updated_at": log.started_at, "active_at": log.started_at, "message_count": 0,
             "is_main": is_main, "archived_count": 0, "has_summary": false, "last_compacted_at": Value::Null,
             "running": true, "pending_permission": chat_permissions::broker().has_pending(&log.session_id),
             "queue_count": session_queue_count(root, &log.session_id),
         });
         if is_main { main_item = Some(row); } else { items.push(row); }
     }
-    items.sort_by(|a, b| s(&b["updated_at"]).cmp(&s(&a["updated_at"])));
+    items.sort_by(|a, b| s(&b["active_at"]).cmp(&s(&a["active_at"])));
     if let Some(m) = main_item { items.insert(0, m); }
     let mut out = json!({"ok": true, "sessions": items, "max_concurrent": chat_max_concurrent()});
     crate::dispatch::api::add_children(root, &mut out);

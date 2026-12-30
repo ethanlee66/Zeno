@@ -25,12 +25,8 @@ export const isWorking = (state: SpawnState | ChildState): boolean => isUnfinish
 /** Only these can be sent again. */
 export const canRetryDispatch = (state: SpawnState): boolean => state === "failed" || state === "not_started" || state === "stopped";
 
-/** Splits a source topic's children, in dispatch order: those always listed, and the ones behind "N done". */
-export function foldChildren(children: ChildView[], openId?: string): { shown: ChildView[]; folded: ChildView[] } {
-  const shown: ChildView[] = [], folded: ChildView[] = [];
-  for (const c of children) (isUnfinished(c.state) || c.state === "failed" || c.unseen || c.id === openId ? shown : folded).push(c);
-  return { shown, folded };
-}
+/** Finished and seen: nothing in it asks for a look any more. A failure keeps asking. */
+export const isSettled = (c: Pick<ChildView, "state" | "unseen">): boolean => !isUnfinished(c.state) && c.state !== "failed" && !c.unseen;
 
 /** The one status that stands for all of them when the list is folded away; null when nothing asks for a look. */
 export function childrenSummary(children: ChildView[]): "needs_owner" | "running" | "failed" | "result" | null {

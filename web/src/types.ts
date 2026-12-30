@@ -596,6 +596,8 @@ export interface ChatSessionSummary {
   id: string; domain: DomainScope; todo_id?: string | null; title: string; created_at: string; updated_at: string;
   message_count: number; is_main: boolean; archived_count?: number; has_summary?: boolean; last_compacted_at?: string | null;
   running?: boolean; pending_permission?: boolean; queue_count?: number; pinned?: boolean;
+  /** `updated_at`, or the start of the running turn. The list is ordered by it; unread marks compare `updated_at`. */
+  active_at?: string;
   /** Child topics in dispatch order. */
   children?: ChildView[];
 }

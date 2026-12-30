@@ -397,7 +397,6 @@ const ask = {
       queued: "Queued", running: "Working", needs_owner: "Needs you", result: "New result", done: "Done", failed: "Failed", stopped: "Stopped", expired: "Never ran",
     },
     todoMark: "To-do",
-    doneRow: (n: number) => `${n} done`,
     childrenOf: (title: string) => `Child threads of "${title}"`,
     showChildren: (n: number) => (n === 1 ? "Show 1 child thread" : `Show ${n} child threads`),
     hideChildren: "Hide child threads",

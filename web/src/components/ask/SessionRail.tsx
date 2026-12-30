@@ -10,9 +10,9 @@ import { readJsonStorage, writeJsonStorage } from "../../utils/common";
 import { ZenoLogo } from "../ZenoLogo";
 import { Button, ContextMenu, Popover, PopoverContent, PopoverTrigger, RunningSpinner, Tooltip } from "../ui";
 import { ChildrenToggle, ChildTopicRows, FOCUS } from "./ChildTopicRows";
-import { allChildren, foldChildren, isWorking } from "./childTopics";
+import { allChildren, isSettled, isWorking } from "./childTopics";
 import { RenameInput } from "./RenameInput";
-import { groupTopics, rowTime, type TopicGroup } from "./topicGroups";
+import { activeAt, groupTopics, rowTime, type TopicGroup } from "./topicGroups";
 import { MAIN_SESSION_ID } from "./useAskZeno";
 
 const COLLAPSED_KEY = "zeno.ask.collapsedTopics";
@@ -37,9 +37,12 @@ export interface SessionListProps {
   onRenameChild: (id: string, title: string) => Promise<boolean>;
 }
 
-/** What a row needs to say at its right end; null when nothing is going on. */
-function sessionStatus(t: Messages["ask"]["sessions"], { running, pendingPermission, unread }: { running?: boolean; pendingPermission?: boolean; unread?: boolean }) {
-  if (pendingPermission) return <span className="text-xs font-medium whitespace-nowrap text-amber-800">{t.waitingPermission}</span>;
+/** The last column has one width in every row, so the arrows before it line up; wider text goes before the arrow. */
+const END_CLS = "flex w-11 shrink-0 items-center justify-end pr-1.5 text-xs font-normal whitespace-nowrap text-stone-400 tabular-nums";
+
+/** The mark in a row's last column; null when nothing is going on, or when the row's note says it. */
+function sessionMark(t: Messages["ask"]["sessions"], { running, pendingPermission, unread }: { running?: boolean; pendingPermission?: boolean; unread?: boolean }) {
+  if (pendingPermission) return null;
   if (running) return <Tooltip content={t.running}><RunningSpinner label={t.running} /></Tooltip>;
   if (unread) {
     return (
@@ -60,7 +63,7 @@ function SessionRows({
   const t = useT().ask.sessions;
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<string[]>(() => { const saved = readJsonStorage<unknown>(COLLAPSED_KEY, []); return Array.isArray(saved) ? saved.map(String) : []; });
-  /** Topics whose finished children are listed; these start folded away. */
+  /** Topics with only finished children start folded; these were opened. */
   const [doneOpen, setDoneOpen] = useState<string[]>([]);
   const toggleChildren = (id: string) => {
     const next = toggled(collapsed.filter((x) => x === id || sessions.some((s) => s.id === x)), id);
@@ -70,16 +73,16 @@ function SessionRows({
   const childrenOf = (s: ChatSessionSummary, title: string) => {
     const rows = s.children ?? [];
     if (!rows.length) return { toggle: null, list: null };
-    // With nothing but finished children the topic's own arrow opens them, and only the open one stays in view.
-    const allDone = foldChildren(rows).shown.length === 0, showDone = doneOpen.includes(s.id);
-    const folded = allDone ? !showDone : collapsed.includes(s.id);
-    const items = allDone && !showDone ? rows.filter((c) => c.id === openTopic?.id) : rows;
+    // The list folds by itself once all of it is done; the open child stays in view then.
+    const allDone = rows.every(isSettled);
+    const folded = allDone ? !doneOpen.includes(s.id) : collapsed.includes(s.id);
+    const items = allDone && folded ? rows.filter((c) => c.id === openTopic?.id) : rows;
     return {
       toggle: <ChildrenToggle items={rows} collapsed={folded} onToggle={() => (allDone ? toggleDone : toggleChildren)(s.id)} />,
       list: items.length > 0 && (allDone || !folded) && (
         <ChildTopicRows
-          items={items} sourceTitle={title} openId={openTopic?.id} compact={compact} plain={allDone} doneOpen={showDone}
-          onToggleDone={() => toggleDone(s.id)} onOpen={onOpenChild} onRemove={onRemoveChild} onRename={onRenameChild}
+          items={items} sourceTitle={title} openId={openTopic?.id} compact={compact}
+          onOpen={onOpenChild} onRemove={onRemoveChild} onRename={onRenameChild}
         />
       ),
     };
@@ -91,7 +94,7 @@ function SessionRows({
   const parallels = sessions.filter((s) => !s.is_main && s.id !== MAIN_SESSION_ID);
   const mainSelected = !openTopic && activeId === MAIN_SESSION_ID && !isNewDraft;
   const mainRunning = activeId === MAIN_SESSION_ID && !isNewDraft ? streaming || main.running : main.running;
-  const mainStatus = sessionStatus(t, { running: mainRunning, pendingPermission: main.pending_permission, unread: unreadIds.has(MAIN_SESSION_ID) });
+  const mainMark = sessionMark(t, { running: mainRunning, pendingPermission: main.pending_permission, unread: unreadIds.has(MAIN_SESSION_ID) });
   const mainChildren = childrenOf(main, t.main);
   const now = new Date();
   const rowCls = (selected: boolean) => cn(
@@ -100,7 +103,11 @@ function SessionRows({
       ? cn("font-medium text-stone-950", compact ? "bg-pill" : "bg-white shadow-pill-active")
       : "text-stone-700 hover:bg-pill/80 hover:text-stone-950 data-[state=open]:bg-pill/80",
   );
-  const queueCount = (n = 0) => n > 0 && <span className="shrink-0 text-xs font-normal text-stone-500">{t.queued(n)}</span>;
+  /** One note at most, so the title keeps its room; the approval is what holds the queue up. */
+  const note = (s: ChatSessionSummary) => {
+    if (s.pending_permission) return <span className="shrink-0 text-xs font-medium text-amber-800">{t.waitingPermission}</span>;
+    return !!s.queue_count && <span className="shrink-0 text-xs font-normal text-stone-500">{t.queued(s.queue_count)}</span>;
+  };
 
   const topicRow = (s: ChatSessionSummary, group: TopicGroup) => {
     const current = activeId === s.id && !isNewDraft;
@@ -134,11 +141,11 @@ function SessionRows({
                 </Tooltip>
               )}
               <span className="flex-1" />
-              {queueCount(s.queue_count)}
+              {note(s)}
             </button>
             {children.toggle}
-            <span className="flex min-w-9 shrink-0 items-center justify-end pr-1.5 pl-0.5 text-xs font-normal text-stone-400 tabular-nums">
-              {sessionStatus(t, { running, pendingPermission: s.pending_permission, unread }) ?? rowTime(s.updated_at, now, group)}
+            <span className={END_CLS}>
+              {sessionMark(t, { running, pendingPermission: s.pending_permission, unread }) ?? rowTime(activeAt(s), now, group)}
             </span>
           </div>
         </ContextMenu>
@@ -159,10 +166,10 @@ function SessionRows({
           >
             <ZenoLogo size={20} animated={false} trackCursor={false} />
             <span className="min-w-0 flex-1 truncate text-sm font-medium">{t.main}</span>
-            {queueCount(main.queue_count)}
+            {note(main)}
           </button>
-          {mainStatus && <span className="flex shrink-0 items-center px-1.5">{mainStatus}</span>}
           {mainChildren.toggle}
+          {(mainMark || mainChildren.toggle) && <span className={END_CLS}>{mainMark}</span>}
         </div>
         {mainChildren.list}
       </div>
