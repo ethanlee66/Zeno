@@ -10,7 +10,7 @@ use crate::{
     prompts,
     records::task::{AttachmentNote, Candidate, DeliveryFile, INPUT_CHAT, INPUT_LOCAL, INPUT_SOURCE, InputRef, SESSION_DIR, TaskDelivery},
     untrusted::{self, BEGIN, END},
-    util::{self, Result, clip},
+    util::{self, Result},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -704,33 +704,6 @@ pub(crate) fn reply_target(root: &Path, domain: &str, source_ids: &[String]) -> 
         }
     }
     None
-}
-
-/// Feeds a delivery's reply-draft section into the outbox as a *draft* (never sent), with the same gates as the
-/// coding loop's reply draft: `auto_draft_reply`, a linked todo, a locatable source message.
-/// The session's own text is saved at once (marked `unvoiced`) so the harvest never waits for a model;
-/// rewriting it in the owner's voice follows in the background. Returns (draft id, error).
-pub fn draft_reply(root: &Path, domain: &str, todo_id: Option<&str>, source_ids: &[String], md: &str) -> (Option<String>, Option<String>) {
-    let Some(text) = reply_section(md) else { return (None, None) };
-    if !crate::records::coding_loop::load(root).auto_draft_reply { return (None, None); }
-    let Some(tid) = todo_id.filter(|t| !t.trim().is_empty()) else { return (None, Some("未关联待办，不生成对外回复草稿".into())) };
-    // A message newer than the last search is not indexed yet.
-    let _ = crate::search::sync_index(root);
-    let Some((to, channel, sids)) = reply_target(root, domain, source_ids) else {
-        return (None, Some("未关联可定位的本域来源消息，不生成对外回复草稿".into()));
-    };
-    let draft = crate::outbox::NewDraft {
-        domain: domain.into(), channel, to, text: clip(&text, crate::outbox::MAX_TEXT_CHARS - 1), intent: "任务会话交付中的回复草稿".into(),
-        todo_id: Some(tid.into()), source_ids: sids, unvoiced: true, ..Default::default()
-    };
-    match crate::outbox::create(root, draft) {
-        Ok(d) => {
-            let id = d.id.clone();
-            crate::draft_compose::rewrite_in_background(root, d);
-            (Some(id), None)
-        }
-        Err(e) => (None, Some(crate::events::redact(&e, 240))),
-    }
 }
 
 /// A servable archived deliverable.

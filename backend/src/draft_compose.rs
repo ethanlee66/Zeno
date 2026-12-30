@@ -1,5 +1,5 @@
 //! The one composing step behind every reply draft (docs/design/reply-voice.md): Ask Zeno (`zeno_draft_reply`), to-do
-//! sessions (`zeno_save_todo_draft`), deliveries (`task_session::draft_reply`) and to-do cards (`triage::todo_cards`).
+//! sessions (`zeno_save_todo_draft`), deliveries ([`draft_reply`]) and to-do cards (`triage::todo_cards`).
 //! Fresh tool-less sandboxed single shot (the configured brain's `Need::Text` engine, see `brain::oneshot::plan`) with
 //! target-domain context only: the points, the owner's own messages as tone reference ([`crate::reply_voice`]) and the
 //! messages being answered. The output is checked against its sources.
@@ -7,7 +7,7 @@ use crate::{
     brain::{self, BrainConfig, providers},
     events, i18n::Locale, memory, outbox::{self, Level, VoiceInfo}, prompts,
     reply_voice::{self, Voice},
-    search,
+    search, task_session,
     todos::Todos,
     usage::{self, UsageRow},
     util::{self, Result},
@@ -348,6 +348,33 @@ static BACKGROUND: Mutex<Vec<JoinHandle<()>>> = Mutex::new(vec![]);
 /// Background rewrites run one after another: a harvest can finish several sessions at once.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
+/// Feeds a delivery's reply-draft section into the outbox as a *draft* (never sent), with the same gates as the
+/// coding loop's reply draft: `auto_draft_reply`, a linked todo, a locatable source message.
+/// The session's own text is saved at once (marked `unvoiced`) so the harvest never waits for a model;
+/// rewriting it in the owner's voice follows in the background. Returns (draft id, error).
+pub fn draft_reply(root: &Path, domain: &str, todo_id: Option<&str>, source_ids: &[String], md: &str) -> (Option<String>, Option<String>) {
+    let Some(text) = task_session::reply_section(md) else { return (None, None) };
+    if !crate::records::coding_loop::load(root).auto_draft_reply { return (None, None); }
+    let Some(tid) = todo_id.filter(|t| !t.trim().is_empty()) else { return (None, Some("未关联待办，不生成对外回复草稿".into())) };
+    // A message newer than the last search is not indexed yet.
+    let _ = search::sync_index(root);
+    let Some((to, channel, sids)) = task_session::reply_target(root, domain, source_ids) else {
+        return (None, Some("未关联可定位的本域来源消息，不生成对外回复草稿".into()));
+    };
+    let draft = outbox::NewDraft {
+        domain: domain.into(), channel, to, text: util::clip(&text, outbox::MAX_TEXT_CHARS - 1), intent: "任务会话交付中的回复草稿".into(),
+        todo_id: Some(tid.into()), source_ids: sids, unvoiced: true, ..Default::default()
+    };
+    match outbox::create(root, draft) {
+        Ok(d) => {
+            let id = d.id.clone();
+            rewrite_in_background(root, d);
+            (Some(id), None)
+        }
+        Err(e) => (None, Some(events::redact(&e, 240))),
+    }
+}
+
 /// Rewrites an already saved draft (stored `unvoiced`) without holding up the caller; see [`rewrite_saved`].
 pub fn rewrite_in_background(root: &Path, draft: outbox::Draft) {
     // Unit tests harvest deliveries without a stub engine: never reach for the CLI installed on this machine.
@@ -595,7 +622,7 @@ pub(crate) mod tests {
     #[test]
     fn delivery_drafts_follow_the_owner_switch() {
         let root = root_with_data(); let r = root.path();
-        let deliver = || crate::task_session::draft_reply(r, "work", Some("t_abc123"), &["wx3:w1".into()], "# 结论\n完成\n\n## 回复草稿\n文档今日发出\n");
+        let deliver = || draft_reply(r, "work", Some("t_abc123"), &["wx3:w1".into()], "# 结论\n完成\n\n## 回复草稿\n文档今日发出\n");
         util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"auto_draft_reply": false}})).unwrap();
         assert_eq!(deliver(), (None, None));
         assert!(outbox::list(r, None, None).unwrap().is_empty());

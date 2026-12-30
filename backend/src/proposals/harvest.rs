@@ -152,7 +152,7 @@ pub(super) fn attach_delivery(root: &Path, doc: &mut ActionProposal, md: Option<
         let _ = artifacts::attach(root, &doc.domain, tid, "task_delivery", &title, &body, "session-harvest");
     }
     let Some(md) = md.filter(|_| reply) else { return };
-    let (draft_id, draft_err) = task_session::draft_reply(root, &doc.domain, doc.todo_id.as_deref(), &doc.source_ids, md);
+    let (draft_id, draft_err) = crate::draft_compose::draft_reply(root, &doc.domain, doc.todo_id.as_deref(), &doc.source_ids, md);
     if draft_id.is_none() && draft_err.is_none() { return; }
     if let Some(fresh) = with_locked_proposal(root, &doc.domain.clone(), &doc.id.clone(), false, |f| {
         let Some(del) = f.receipt.as_mut().and_then(|r| r.delivery.as_mut()) else { return false };
