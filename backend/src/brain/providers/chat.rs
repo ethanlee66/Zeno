@@ -7,9 +7,9 @@ use super::{
     mcp_binary_path, parse::{ChatStreamEvent, CliRunResult, StreamLineDecoder, parse_output_full}, resolve_binary,
     round_dur,
 };
-use crate::{brain::{BrainConfig, scope_paths}, records::chat::ChatPermissionMode, runtime, util::{self, Result, s}};
+use crate::{brain::{BrainConfig, scope_paths}, chat_runs::ClaudeSteerPipe, records::chat::ChatPermissionMode, runtime, util::{self, Result}};
 use serde_json::{Value, json};
-use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
+use std::{path::{Path, PathBuf}, time::Instant};
 
 pub(super) const CLAUDE_CHAT_TOOLS: &str = "Read,Glob,Grep,Bash,Edit,Write,WebFetch,WebSearch";
 const CLAUDE_CHAT_DENIED_TOOLS: &[&str] = &["NotebookEdit", "Task", "Agent"];
@@ -227,60 +227,6 @@ pub struct ChatChannels {
     pub extra_read_dirs: Vec<PathBuf>,
     pub bind_session_id: Option<String>,
     pub session_resume: Option<Option<String>>,
-}
-
-/// Silence after a `result` before a still-open steer stdin is closed anyway, so a missed close cannot hang the run.
-/// Closing never loses a steer already written: claude still answers everything queued on stdin before it exits.
-pub const STEER_IDLE_CLOSE: Duration = Duration::from_secs(2);
-
-/// Owner messages injected into a running claude chat over its stream-json stdin, which is kept open for them.
-/// A steer counts as delivered only when the CLI echoes it back (`--replay-user-messages`:
-/// `{"type":"user","isReplay":true,"uuid":<our id>,...}`), which happens when the CLI actually consumes it — mid-turn
-/// (absorbed into the running turn) or right after a `result` (answered in a follow-up turn with its own `result`).
-/// stdin closes on a `result` once every written steer is acknowledged. That decision and every steer write happen
-/// under the same lock, so nothing is written after the close (`send` then returns false and the caller defers it).
-#[derive(Default)]
-pub struct ClaudeSteerPipe { stdin: runtime::LiveStdin, state: std::sync::Mutex<SteerPipeState> }
-
-#[derive(Default)]
-struct SteerPipeState { written: Vec<String>, acked: std::collections::HashSet<String>, saw_result: bool, last_line: Option<Instant> }
-
-impl ClaudeSteerPipe {
-    fn state(&self) -> std::sync::MutexGuard<'_, SteerPipeState> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
-    /// One stream-json user message on the live stdin; false = stdin already closed (nothing written).
-    pub fn send(&self, id: &str, text: &str) -> bool {
-        let mut st = self.state();
-        let line = format!("{}\n", json!({"type": "user", "uuid": id, "message": {"role": "user", "content": [{"type": "text", "text": text}]}}));
-        if !self.stdin.lock().write(&line) { return false; }
-        st.written.push(id.into());
-        true
-    }
-    pub fn is_closed(&self) -> bool { let _st = self.state(); self.stdin.lock().is_closed() }
-    /// Written steers the CLI never acknowledged (meaningful once the run is over).
-    pub fn undelivered(&self) -> Vec<String> {
-        let st = self.state();
-        st.written.iter().filter(|id| !st.acked.contains(*id)).cloned().collect()
-    }
-    fn observe(&self, line: &str) {
-        let mut st = self.state();
-        st.last_line = Some(Instant::now());
-        let trimmed = line.trim();
-        let (replay, result) = (trimmed.contains("\"isReplay\""), trimmed.contains("\"result\""));
-        if !trimmed.starts_with('{') || !(replay || result) { return; }
-        let Ok(doc) = serde_json::from_str::<Value>(trimmed) else { return };
-        match doc["type"].as_str() {
-            Some("user") if doc["isReplay"] == true => { let id = s(&doc["uuid"]); if !id.is_empty() { st.acked.insert(id); } }
-            Some("result") => {
-                st.saw_result = true;
-                if st.written.iter().all(|id| st.acked.contains(id)) { self.stdin.lock().close(); }
-            }
-            _ => {}
-        }
-    }
-    fn tick(&self) {
-        let st = self.state();
-        if st.saw_result && st.last_line.is_some_and(|t| t.elapsed() >= STEER_IDLE_CLOSE) { self.stdin.lock().close(); }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

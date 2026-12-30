@@ -580,7 +580,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
         if !zeno::records::chat::valid_session_id(&sid) { return error_tr(&app.api.root, 400, "invalid_session_id"); }
         let after_seq = body["after_seq"].as_u64().unwrap_or(0);
         let (sub, rx) = sse_channel();
-        match zeno::chat::run_log(&sid) {
+        match zeno::chat_runs::run_log(&sid) {
             // The client followed an earlier run: this one is new to it from the start.
             Some(log) if body["run_id"].as_str().is_some_and(|id| id != log.run_id) => log.attach(0, sub),
             Some(log) => log.attach(after_seq, sub),

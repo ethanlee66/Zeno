@@ -25,7 +25,7 @@
 //!
 //! `GET /api/chat/spawns?session_id=&run_id=` ([`spawns_api`]) lists a batch for the console.
 use crate::{
-    chat_log, http::Http,
+    card_store, chat_log, chat_runs, http::Http,
     chat::{self, FollowupDispatch},
     dispatch::{self, store, views},
     events, i18n, prompts,
@@ -191,7 +191,7 @@ fn ready_batches(root: &Path, session: Option<&str>, now: DateTime<Utc>) -> Vec<
     for (key, batch) in batches {
         match readiness(&batch, now) {
             Some(Ok(items)) => {
-                let idle = !chat::session_running(&key.0);
+                let idle = !chat_runs::session_running(&key.0);
                 with_index(root, |i| {
                     let h = i.holds.entry(key.clone()).or_default();
                     h.since = idle.then(|| h.since.unwrap_or(now));
@@ -314,7 +314,7 @@ impl Drop for Inflight {
 /// Runs the ready follow-ups of `sid` unless a turn holds the session or they are already being run (`now`: the
 /// clock for partial follow-ups, tests). Synchronous under test.
 fn kick(root: &Path, sid: &str, now: Option<DateTime<Utc>>) {
-    if chat::session_running(sid) { return; }
+    if chat_runs::session_running(sid) { return; }
     if !with_index(root, |i| i.inflight.insert(sid.to_string())) { return; }
     let (r, s) = (root.to_path_buf(), sid.to_string());
     let run = move || {
@@ -332,7 +332,7 @@ fn run_followups(root: &Path, sid: &str, now: Option<DateTime<Utc>>) {
     let (start, mut delay) = (Instant::now(), Duration::from_millis(250));
     loop {
         let Some(ready) = ready_batches(root, Some(sid), now.unwrap_or_else(Utc::now)).into_iter().next() else { return };
-        if sid != MAIN_SESSION_ID && !chat::session_exists(root, sid) {
+        if sid != MAIN_SESSION_ID && !chat_log::session_exists(root, sid) {
             // Deleted while the work ran: everything it was owed goes to the main session.
             dispatch::on_topic_deleted(root, sid);
             return kick(root, MAIN_SESSION_ID, now);
@@ -374,7 +374,7 @@ fn mark_reported(root: &Path, items: &[Dispatch]) {
         });
         // An older card remembers it too: the record is cleaned up one day, and the card must not be followed again.
         if let Some(p) = views::session(root, d) && (p.spawn.is_some() || p.chat_followup.is_some()) {
-            proposals::update_proposal(root, &p.domain, &p.id, |p| {
+            card_store::update_proposal(root, &p.domain, &p.id, |p| {
                 let marks = [p.spawn.as_mut().map(|x| &mut x.followup_at), p.chat_followup.as_mut().map(|x| &mut x.followup_at)];
                 marks.into_iter().flatten().fold(false, |new, at| { let first = at.is_none(); at.get_or_insert_with(util::iso_now); new | first })
             });

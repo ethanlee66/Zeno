@@ -268,3 +268,17 @@ pub const MAIN_SESSION_ID: &str = "main";
 
 /// Batch / `run_id` prefix of a session that an older task card started.
 pub const CARD_RUN_PREFIX: &str = "card:";
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct QueueItem {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<ChatAttachment>,
+    pub domain: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_id: Option<String>,
+    pub created_at: String,
+}

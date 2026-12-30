@@ -1,5 +1,5 @@
 use super::*;
-use crate::{api_context::Api, git_tools::tests::{g, repo_with_worktree}, proposals, testkit::root_work_personal, todos::Todos, util};
+use crate::{api_context::Api, card_store, git_tools::tests::{g, repo_with_worktree}, proposals, testkit::root_work_personal, todos::Todos, util};
 use std::{fs, path::PathBuf, process::Command};
 
 struct Env { tmp: tempfile::TempDir, todo: String, repo: PathBuf, wt: PathBuf, base: String }
@@ -33,7 +33,7 @@ fn file(root: &Path, domain: &str, todo: &str, repo: &Value, path: &str) -> Http
 }
 fn todo(root: &Path, domain: &str) -> String { s(&Todos::new(root).add(domain, "active", "P1", "Fix the export", &json!({})).unwrap()["todo"]["id"]) }
 fn session(root: &Path, domain: &str, todo: &str, kind: &str, receipt: Value) -> String {
-    let n = proposals::read_domain_proposals(root, domain).len();
+    let n = card_store::read_domain_proposals(root, domain).len();
     let card = proposals::create_session_proposal(root, proposals::CreateSessionProposalInput {
         domain: domain.into(), todo_id: Some(todo.into()), title: format!("Fix {n}"), prompt: format!("Fix it {n}"), ..Default::default()
     }).unwrap();

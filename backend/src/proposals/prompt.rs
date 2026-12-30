@@ -1,7 +1,8 @@
 //! The text a session starts with, and the plan and summary files it leaves behind.
-use super::{ActionProposal, CREATED_BY_TODO_ADE, SessionProposalPayload, records::domain_dir, valid_proposal_id};
+use super::{ActionProposal, CREATED_BY_TODO_ADE, SessionProposalPayload, valid_proposal_id};
 use crate::{
-    i18n::Locale, projects::{self, ProjectRepo}, prompts, records::task::{self, SESSION_DIR}, task_session, util,
+    card_store::domain_dir, i18n::Locale, projects::{self, ProjectRepo}, prompts, records::task::{self, SESSION_DIR},
+    task_session, util,
 };
 use std::path::{Path, PathBuf};
 

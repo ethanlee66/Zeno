@@ -1108,7 +1108,7 @@ fn todo_ade_prepare_worktree_attaches_live_branch_and_keeps_cwd() {
     assert_eq!(started["proposal"]["payload"]["workspace_kind"], "session_dir");
 
     // Prompt lists domain repos + `zeno_prepare_worktree` instruction, and no worktree exists yet.
-    let p_doc = crate::proposals::read_proposal(r, "work", &pid).unwrap().unwrap();
+    let p_doc = crate::card_store::read_proposal(r, "work", &pid).unwrap().unwrap();
     let initial_cwd = crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap().workspace_path;
     assert!(!crate::runners::worktree_mgr::session_worktree_slot(r, &sid).exists());
 
@@ -1149,7 +1149,7 @@ fn todo_ade_prepare_worktree_attaches_live_branch_and_keeps_cwd() {
     assert_eq!(meta_after.effective_worktree_path().as_deref(), Some(wt_path.as_str()));
     assert_eq!(meta_after.branch.as_deref(), Some(branch.as_str()));
 
-    let prop_after = crate::proposals::read_proposal(r, "work", &pid).unwrap().unwrap();
+    let prop_after = crate::card_store::read_proposal(r, "work", &pid).unwrap().unwrap();
     assert_eq!(prop_after.payload.workspace_kind, "worktree");
     assert_eq!(prop_after.receipt.as_ref().unwrap().worktree_path.as_deref(), Some(wt_path.as_str()));
     assert_eq!(prop_after.receipt.as_ref().unwrap().branch.as_deref(), Some(branch.as_str()));
@@ -1184,7 +1184,7 @@ fn todo_ade_prepare_worktree_attaches_live_branch_and_keeps_cwd() {
     assert_eq!((&direct_again["ok"], &direct_again["mode"]), (&json!(true), &json!("direct")));
     let meta_mid = crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap();
     assert_eq!(meta_mid.effective_worktree_path().as_deref(), Some(wt_path.as_str()), "direct edit must not clobber gateway worktree");
-    let prop_mid = crate::proposals::read_proposal(r, "work", &pid).unwrap().unwrap();
+    let prop_mid = crate::card_store::read_proposal(r, "work", &pid).unwrap().unwrap();
     assert_eq!(prop_mid.receipt.as_ref().unwrap().worktree_path.as_deref(), Some(wt_path.as_str()));
 
     let wt_billing = call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "billing"}));

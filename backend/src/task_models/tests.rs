@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    proposals::{self, CreateSessionProposalInput},
+    card_store, proposals::{self, CreateSessionProposalInput},
     records::{card::ActionProposal, coding_loop, task::{EXPLICIT, RUNNER_DEFAULT, WORKTREE}},
     testkit::{fake_runner_models, root_with_domains, set_runner_models, set_task_models},
     util,
@@ -141,10 +141,10 @@ fn workspace_switch_re_resolves_unless_the_owner_picked_a_model() {
     for k in ["provider", "model", "model_source"] { doc["payload"].as_object_mut().unwrap().remove(k); }
     doc["payload"]["model_options"] = json!({});
     util::write_json(&path, &doc).unwrap();
-    let old = proposals::read_proposal(&r, "work", &old.id).unwrap().unwrap();
+    let old = card_store::read_proposal(&r, "work", &old.id).unwrap().unwrap();
     doc["content_hash"] = json!(proposals::compute_content_hash("work", &old.payload));
     util::write_json(&path, &doc).unwrap();
-    let old = proposals::read_proposal(&r, "work", &old.id).unwrap().unwrap();
+    let old = card_store::read_proposal(&r, "work", &old.id).unwrap().unwrap();
     assert_eq!((old.payload.model_source(), old.payload.model_source.as_str()), (RUNNER_DEFAULT, ""));
     let out = start(&r, &old, json!({"workspace_kind": "session_dir", "open_app": false}));
     assert!(out["proposal"]["payload"]["model"].is_null(), "old cards are not back-filled: {}", out["proposal"]["payload"]);

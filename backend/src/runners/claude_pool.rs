@@ -1,7 +1,7 @@
 //! One resident `claude` stream-json process per session: follow-ups skip the ~4 s cold start, thinking summaries
 //! arrive live and a stop is a `control_request` interrupt. Idle processes end after [`IDLE_TTL`].
 use super::resident::{ChildIo, Steers, TurnStop, read_lines};
-use crate::{brain::providers::STEER_IDLE_CLOSE, runtime, util::{self, s}};
+use crate::{chat_runs::STEER_IDLE_CLOSE, runtime, util::{self, s}};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},

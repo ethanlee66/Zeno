@@ -5,7 +5,8 @@
 //! (never the verify record lock), and `dispatching` is persisted before sending to stop double sends.
 use super::{err, runner_opt};
 use crate::{
-    git_tools::{self, branch_fork_point, rev_parse}, http::Http, events, i18n::Locale, next_input, prompts, proposals,
+    card_store, git_tools::{self, branch_fork_point, rev_parse}, http::Http, events, i18n::Locale, next_input, prompts,
+    proposals,
     records::{card::{ActionProposal, SessionExecutionReceipt}, runner}, runners,
     util::{self, Result, iso_now, redact_secrets, s},
 };
@@ -34,7 +35,7 @@ pub fn plan_hash(root: &Path, p: &ActionProposal) -> String {
 
 /// `GET /api/proposals/:domain/:id/design`
 pub fn api_get(root: &Path, domain: &str, pid: &str) -> Result<Http> {
-    let Some(p) = proposals::read_proposal(root, domain, pid)? else { return Ok(err(404, "not_found", "审批提案不存在")) };
+    let Some(p) = card_store::read_proposal(root, domain, pid)? else { return Ok(err(404, "not_found", "审批提案不存在")) };
     let r = p.receipt.as_ref();
     Ok((200, json!({
         "ok": true, "design_phase": r.and_then(|r| r.design_phase.clone()), "design_warning": r.and_then(|r| r.design_warning.clone()),
@@ -89,13 +90,13 @@ pub(crate) fn start_mark(root: &Path, p: &ActionProposal, repo_path: &str, branc
 
 /// After a design-phase harvest: flag code changes made during the "plan only" phase (cheap git check).
 pub fn on_design_ready(root: &Path, domain: &str, pid: &str) {
-    let Ok(Some(p)) = proposals::read_proposal(root, domain, pid) else { return };
+    let Ok(Some(p)) = card_store::read_proposal(root, domain, pid) else { return };
     if !p.receipt.as_ref().is_some_and(SessionExecutionReceipt::is_design_ready) { return; }
     let changed = changed(root, &p);
     if changed.is_empty() || p.receipt.as_ref().and_then(|r| r.design_base.clone()) == mark(&changed) { return; }
     let files: usize = changed.iter().map(|s| s.files.len()).sum();
     let warning = format!("方案阶段已改动 {files} 个文件（要求只出方案），请先核对");
-    proposals::update_proposal(root, domain, pid, |doc| { doc.receipt.as_mut().is_some_and(|r| { r.design_warning = Some(warning.clone()); true }) });
+    card_store::update_proposal(root, domain, pid, |doc| { doc.receipt.as_mut().is_some_and(|r| { r.design_warning = Some(warning.clone()); true }) });
 }
 
 fn follow_up(loc: Locale, approve: bool, nonce: &str, note: &str) -> String {
@@ -114,8 +115,8 @@ fn follow_up(loc: Locale, approve: bool, nonce: &str, note: &str) -> String {
 pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: bool) -> Result<Http> {
     let note: String = util::clean(&s(&body["note"])).chars().take(NOTE_MAX).collect();
     if !approve && note.trim().is_empty() { return Ok(err(400, "invalid", "请填写修改意见")); }
-    let _lock = proposals::proposal_lock(root, domain, pid)?;
-    let Some(mut doc) = proposals::read_proposal(root, domain, pid)? else { return Ok(err(404, "not_found", "审批提案不存在")) };
+    let _lock = card_store::proposal_lock(root, domain, pid)?;
+    let Some(mut doc) = card_store::read_proposal(root, domain, pid)? else { return Ok(err(404, "not_found", "审批提案不存在")) };
     let Some(r) = doc.receipt.as_ref().filter(|_| doc.status == "executed") else { return Ok(err(400, "invalid", "该提案尚未创建任务会话")) };
     let phase = r.design_phase.clone().unwrap_or_default();
     let stale_dispatch = phase == "dispatching" && super::minutes_since(r.nonce_sent_at.as_deref().unwrap_or("")) >= STALE_DISPATCH_MINUTES;
@@ -138,7 +139,7 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
         (r.design_phase, r.nonce_sent_at) = (Some("dispatching".into()), Some(iso_now()));
     }
     doc.updated_at = iso_now();
-    proposals::save_proposal(root, &doc)?;
+    card_store::save_proposal(root, &doc)?;
     let sent = runners::send_followup_with_meta(root, runner_opt(&runner_id), &session_id, &follow_up(crate::runtime::locale(root), approve, &nonce, &note),
         runners::FollowupMeta { via: Some(next_input::VIA_ZENO), release_ok: approve && next_input::authorizes_release(&note), plan_only: !approve, ..Default::default() });
     let r = doc.receipt.as_mut().unwrap();
@@ -159,7 +160,7 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
         }
     };
     doc.updated_at = iso_now();
-    proposals::save_proposal(root, &doc)?;
+    card_store::save_proposal(root, &doc)?;
     // The answered turn is over; the one it started is reported on its own.
     if resp.is_none() { crate::dispatch::on_design_sent(root, &doc, answered, approve, &note); }
     Ok(match resp {
@@ -238,9 +239,9 @@ mod tests {
         });
         let check = |doc: &mut ActionProposal| {
             doc.receipt.as_mut().unwrap().design_warning = None;
-            proposals::save_proposal(r, doc).unwrap();
+            card_store::save_proposal(r, doc).unwrap();
             on_design_ready(r, &doc.domain, &doc.id);
-            proposals::read_proposal(r, &doc.domain, &doc.id).unwrap().unwrap().receipt.unwrap().design_warning
+            card_store::read_proposal(r, &doc.domain, &doc.id).unwrap().unwrap().receipt.unwrap().design_warning
         };
         assert_eq!(check(&mut doc), None);
 

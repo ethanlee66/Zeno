@@ -5,7 +5,7 @@
 //! nothing gets lost: when the turn ends, is stopped or dies first, the message is simply the next one.
 use super::{Scope, meta_scope, queue, speaker_of};
 use crate::{
-    chat_attachments::reply_images,
+    card_store, chat_attachments::reply_images,
     events,
     next_input::{self, VIA_CARD, VIA_OWNER},
     prompts::{self, steer_engine_text},
@@ -39,7 +39,7 @@ pub(super) fn live_key(root: &Path, scope: &Scope) -> Option<String> {
 pub(super) fn target(root: &Path, scope: &Scope, body: &Value) -> Result<String, &'static str> {
     let (proposal_id, _, session_id) = scope.active(root).ok_or("idle")?;
     let meta = running(root, &session_id).filter(|m| RUNNERS.contains(&m.runner_id.as_str())).ok_or("unsupported")?;
-    let doc = proposals::read_proposal(root, scope.domain(), &proposal_id).ok().flatten().ok_or("unsupported")?;
+    let doc = card_store::read_proposal(root, scope.domain(), &proposal_id).ok().flatten().ok_or("unsupported")?;
     let message = s(&body["message"]);
     let has_files = ["inputs", "extra_inputs"].iter().any(|k| body[*k].as_array().is_some_and(|a| !a.is_empty()));
     if has_files || message.trim().is_empty() { return Err("has_attachments"); }
@@ -72,7 +72,7 @@ impl<'a> TurnSteers<'a> {
     fn engine_text(&self, item: &queue::QueuedTurnItem) -> String {
         let loc = runtime::locale(self.root);
         let planning = self.scope.as_ref().zip(self.meta.proposal_id.as_deref())
-            .and_then(|(scope, id)| proposals::read_proposal(self.root, scope.domain(), id).ok().flatten())
+            .and_then(|(scope, id)| card_store::read_proposal(self.root, scope.domain(), id).ok().flatten())
             .is_some_and(|p| verify::design::blocks_verification(&p));
         let rule = if planning { prompts::text(loc, "session.plan_only") } else { "" };
         steer_engine_text(loc, &format!("{rule}{}", s(&item.payload["message"]).trim()))

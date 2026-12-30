@@ -3,11 +3,12 @@ use super::{
     APPROVED_BY_OWNER, KIND_TASK_SESSION, SessionExecutionReceipt, compute_content_hash,
     create::validate_session_params, harvest::attach_session_artifact, model::SessionParams,
     prompt::{dispatch_prompt_for_doc, session_check_commands}, proposal_lock, read_proposal,
-    records::{conflict, non_empty_value, not_found, proposal_path, resolve_proposal_target}, reference_block,
+    records::{conflict, non_empty_value, not_found, resolve_proposal_target}, reference_block,
     save_proposal, valid_proposal_id,
 };
 use crate::{
-    events::redact, http::Http, next_input, projects, records::{card::CREATED_BY_AUTO_TRIAGE, task},
+    card_store::proposal_path, events::redact, http::Http, next_input, projects,
+    records::{card::CREATED_BY_AUTO_TRIAGE, task},
     runners::{self, StartSessionRequest}, task_session,
     todos::Todos, util::{Result, clip, iso_now, s},
 };

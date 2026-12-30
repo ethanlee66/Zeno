@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    dispatch::store,
-    proposals::CreateSessionProposalInput,
+    card_store::{read_proposal, update_proposal}, dispatch::store,
+    proposals::{self, CreateSessionProposalInput},
     records::{card::{CREATED_BY_DISPATCH, ChatFollowupRef, SessionExecutionReceipt, SpawnRef}, dispatch::State},
     testkit::root_with_domains,
 };
@@ -15,10 +15,10 @@ impl Env {
         let p = proposals::create_session_proposal(self.r(), CreateSessionProposalInput {
             domain: "work".into(), created_by: "ask_zeno".into(), title: title.into(), prompt: "p".into(), workspace_kind: Some("session_dir".into()), ..Default::default()
         }).unwrap();
-        proposals::update_proposal(self.r(), "work", &p.id, |d| { f(d); true });
+        update_proposal(self.r(), "work", &p.id, |d| { f(d); true });
         p.id
     }
-    fn status(&self, id: &str) -> String { proposals::read_proposal(self.r(), "work", id).unwrap().unwrap().status }
+    fn status(&self, id: &str) -> String { read_proposal(self.r(), "work", id).unwrap().unwrap().status }
     fn events(&self) -> Value { util::read_json(&self.root.join(EVENTS)) }
     /// Every file below the root except locks: path → bytes.
     fn snapshot(&self) -> BTreeMap<String, Vec<u8>> {
@@ -123,7 +123,7 @@ fn a_cut_off_run_is_completed_and_newer_values_win() {
     util::write_json(&r.join(EVENTS), &json!({"coding_loop": {"queue": {"max_running": 2}, "auto_mode": {"max_running": 5, "paused": "yes"}}})).unwrap();
     fs::write(r.join("todos/work.md"), "# Work\n\n## 🟡 进行中\n- [ ] 新写的一条\n").unwrap();
     fs::remove_file(r.join("state/auto_queue.json")).unwrap();
-    proposals::update_proposal(r, "work", &pending, |d| { started(d, "sess-late"); true });
+    update_proposal(r, "work", &pending, |d| { started(d, "sess-late"); true });
     plan.apply(r).unwrap();
     assert_eq!(e.events()["coding_loop"], json!({"queue": {"max_running": 2}}), "a value set since then is kept, a broken one is not carried over");
     assert!(fs::read_to_string(r.join("todos/work.md")).unwrap().contains("新写的一条"));

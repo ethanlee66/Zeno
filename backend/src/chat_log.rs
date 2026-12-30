@@ -1,12 +1,13 @@
 //! The chat sessions as a notice board: notices for the main session and the record of what chats changed. Stores only;
-//! never starts or looks at a run.
+//! never starts a run.
 pub(crate) mod text;
 pub(crate) mod window;
 
 use crate::{
-    chat_attachments::reply_images, events, i18n::Locale,
-    records::chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, session_store::{self, chat as store_chat},
-    util::{self, Result, iso_now},
+    chat_attachments::reply_images, chat_runs::{active_run, session_running}, events, i18n::Locale,
+    records::{chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, runner::valid_session_id},
+    session_store::{self, chat as store_chat},
+    util::{self, Lock, Result, iso_now},
 };
 use serde_json::json;
 use std::path::Path;
@@ -100,4 +101,31 @@ fn write_main_events(c: &rusqlite::Connection, loc: Locale, sess: &mut ChatSessi
 pub fn record_chat_action(root: &Path, session: &str, domain: &str, todo_id: &str, title: &str, action: &str, via: &str) {
     let row = json!({"at": iso_now(), "session": session, "domain": domain, "todo_id": todo_id, "title": title.chars().take(160).collect::<String>(), "action": action, "via": via});
     let _ = util::append_jsonl(&root.join(CHAT_ACTIONS_LOG), &[row]);
+}
+
+/// A `system_event` for one chat session (deduplicated by kind + `ref_id` like the main session). The main session
+/// goes through [`append_main_event`]; any other session is written under its turn lock, so an event never races a
+/// running turn's save: `Ok(false)` while a turn holds the session (callers retry later). A session that no longer
+/// exists (see [`session_exists`]), or a duplicate, counts as delivered (`Ok(true)`).
+pub fn append_session_event(root: &Path, session_id: &str, input: MainEventInput) -> Result<bool> {
+    if session_id == MAIN_SESSION_ID { return append_main_event(root, input).map(|_| true); }
+    if !valid_session_id(session_id) { return Ok(true); }
+    let Some(_turn_lock) = Lock::wait(&root.join("state/locks").join(format!("chat-{session_id}.lock")), 1.0)? else { return Ok(false) };
+    if active_run(session_id).is_some() { return Ok(false); }
+    let now_iso = iso_now();
+    let Some(rec) = main_event_record(root, session_id, input, &now_iso) else { return Ok(true) };
+    let repeated = session_store::write(root, |c| {
+        let Some(mut sess) = store_chat::load_on(c, session_id)? else { return Ok(false) };
+        if repeats_event(&sess, &rec) { return Ok(true); }
+        sess.updated_at = now_iso;
+        store_chat::save_on(c, &sess, std::slice::from_ref(&rec))?;
+        Ok(false)
+    })?;
+    if repeated { log_repeated_event(root, &rec); }
+    Ok(true)
+}
+
+/// Whether the session is still there (stored, or its first turn is running); yes while the store cannot tell.
+pub(crate) fn session_exists(root: &Path, session_id: &str) -> bool {
+    valid_session_id(session_id) && (session_running(session_id) || !matches!(store_chat::exists(root, session_id), Ok(false)))
 }

@@ -663,7 +663,7 @@ pub fn export_task_delivery(
     let Some((dom, _)) = config::for_domain(root, domain)? else {
         return Err(format!("域「{domain}」未启用 Obsidian 笔记"));
     };
-    let Some(prop) = crate::proposals::read_proposal(root, &dom, proposal_id)? else {
+    let Some(prop) = crate::card_store::read_proposal(root, &dom, proposal_id)? else {
         return Err("任务会话卡片不存在".into());
     };
     let title = prop.payload.title.clone();

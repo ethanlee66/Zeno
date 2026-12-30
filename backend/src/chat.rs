@@ -1,9 +1,11 @@
 //! "Ask Zeno": the conversational assistant with SSE streaming and restricted tool calling.
 use crate::{
     chat_log::record_chat_action, chat_permissions, chat_queue, chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
-    chat_turns, events::{self, redact}, http::Http, i18n::Locale, prompts,
+    chat_runs::{RunFlags, active_run_logs, run_log, with_coord}, chat_turns, events::{self, redact}, http::Http,
+    i18n::Locale, prompts,
     records::chat::{
-        ChatRecord, ChatSession, ChatThoughtRecord, ChatToolRecord, EnginePref, FOLLOWUP_CHANNEL, FollowupTurn, MAIN_SESSION_ID,
+        ChatRecord, ChatSession, ChatThoughtRecord, ChatToolRecord, EnginePref, FOLLOWUP_CHANNEL, FollowupTurn,
+        MAIN_SESSION_ID,
         ROLE_SUBAGENT_REPORT, SpawnItem, valid_session_id,
     },
     util::{self, Result, first_str, s},
@@ -33,16 +35,15 @@ mod turn;
 mod tests;
 
 pub use engine_pref::engines;
-pub use runs::{ChatTicket, cancel_run, cancel_session_run_with, run_log, session_running, steer_run};
+pub use runs::{ChatTicket, cancel_run, cancel_session_run_with, steer_run};
 pub use sessions::{
-    append_session_event, delete_session, ensure_main_session, get_main_session, get_session,
+    delete_session, ensure_main_session, get_main_session, get_session,
     list_sessions, main_history, rename_session,
 };
 pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_queued};
-pub(crate) use sessions::{session_exists, topic_domain};
+pub(crate) use sessions::topic_domain;
 use cli::run_local_cli;
 use compaction::compact_main_outside_lock;
-use runs::{RunFlags, active_run_logs, with_coord};
 use turn::{TurnCtx, TurnError, TurnState, close_steers, finalize_turn, prepare_turn, turn_metas};
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);

@@ -8,7 +8,7 @@ use super::{
     validate,
 };
 use crate::{
-    http::Http,
+    card_store, http::Http,
     events, next_input, prompts,
     proposals::{self, Relay, Speaker},
     records::{card::{APPROVED_BY_CHAT_AGENT, ActionProposal, CREATED_BY_DISPATCH, KIND_TASK_SESSION}, dispatch::{Child, Dispatch, NewTopic, State}, scope::Scope, task},
@@ -58,7 +58,7 @@ pub fn is_running(p: &ActionProposal) -> bool {
 
 pub fn running_count(root: &Path) -> usize {
     let Ok(reg) = Todos::new(root).registry() else { return 0 };
-    reg.domains.iter().map(|d| proposals::read_domain_proposals(root, &d.id).iter().filter(|p| is_running(p)).count()).sum()
+    reg.domains.iter().map(|d| card_store::read_domain_proposals(root, &d.id).iter().filter(|p| is_running(p)).count()).sum()
 }
 
 /// Running task sessions, plus queued dispatches about to run in a session that is between two turns.
@@ -236,8 +236,8 @@ fn recover_sending(root: &Path, id: &str) {
     let Some(child) = store::child(root, &d.child_id) else { return hooks::not_started(root, id, &crate::i18n::t(root, "dispatch.lost.interrupted", &[])) };
     let domain = child.target.domain.as_str();
     let doc = match (&d.proposal_id, &child.target.todo_id) {
-        (Some(pid), _) => proposals::read_proposal(root, domain, pid).ok().flatten(),
-        (None, Some(_)) => proposals::read_domain_proposals(root, domain).into_iter().find(|p| hooks::matches(root, &d, p)),
+        (Some(pid), _) => card_store::read_proposal(root, domain, pid).ok().flatten(),
+        (None, Some(_)) => card_store::read_domain_proposals(root, domain).into_iter().find(|p| hooks::matches(root, &d, p)),
         _ => None,
     };
     match doc {
@@ -274,7 +274,7 @@ pub fn drain_idle(root: &Path) {
 
 fn recover_running(root: &Path, d: &Dispatch) {
     let Some(child) = store::child(root, &d.child_id) else { return };
-    let doc = d.proposal_id.as_deref().and_then(|pid| proposals::read_proposal(root, &child.target.domain, pid).ok().flatten());
+    let doc = d.proposal_id.as_deref().and_then(|pid| card_store::read_proposal(root, &child.target.domain, pid).ok().flatten());
     let Some(p) = doc else { return hooks::fail(root, &d.id, &crate::i18n::t(root, "dispatch.lost.session_gone", &[])) };
     let Some(r) = p.receipt.as_ref() else { return };
     if r.turn > d.turn.unwrap_or(0) { hooks::superseded(root, &d.id); return; }

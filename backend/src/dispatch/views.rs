@@ -5,8 +5,7 @@ use super::{
     store,
 };
 use crate::{
-    proposals,
-    records::{card::ActionProposal, chat::{MAIN_SESSION_ID, SpawnItem}, dispatch::{Child, Dispatch, State}},
+    card_store, records::{card::ActionProposal, chat::{MAIN_SESSION_ID, SpawnItem}, dispatch::{Child, Dispatch, State}},
     session_store::dispatch::Records, util::clip,
 };
 use serde_json::{Value, json};
@@ -131,5 +130,5 @@ pub fn spawn_item(root: &Path, d: &Dispatch) -> SpawnItem {
 /// Session behind a record, for its files, checklist and directories.
 pub fn session(root: &Path, d: &Dispatch) -> Option<ActionProposal> {
     let c = store::child(root, &d.child_id)?;
-    proposals::read_proposal(root, &c.target.domain, d.proposal_id.as_deref()?).ok().flatten()
+    card_store::read_proposal(root, &c.target.domain, d.proposal_id.as_deref()?).ok().flatten()
 }

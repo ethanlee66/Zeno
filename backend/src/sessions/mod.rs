@@ -12,7 +12,7 @@ mod rewind;
 pub mod steer;
 
 use crate::{
-    http::Http,
+    card_store, http::Http,
     artifacts, dispatch, next_input,
     projects,
     proposals::{self, Speaker},
@@ -42,7 +42,7 @@ impl Scope {
         let (todo_id, proposal_id) = (todo_id.trim(), proposal_id.trim());
         if todo_id.is_empty() && !proposal_id.is_empty() {
             if !valid_proposal_id(proposal_id) { return Ok(Err(crate::http::error(400, "proposal_id 格式无效"))); }
-            return Ok(match proposals::read_proposal(root, &domain, proposal_id)? {
+            return Ok(match card_store::read_proposal(root, &domain, proposal_id)? {
                 Some(p) if p.kind == KIND_TASK_SESSION => Ok(Self::of(&p)),
                 _ => Err(crate::http::error(404, format!("proposal_id {proposal_id} 不属于域 {domain}"))),
             });
@@ -71,7 +71,7 @@ impl Scope {
     pub(crate) fn current_session(&self, root: &Path) -> Result<Option<ActionProposal>> {
         match self {
             Self::Todo { domain, todo_id } => proposals::reusable_session(root, domain, todo_id, None),
-            Self::Session { domain, proposal_id } => proposals::read_proposal(root, domain, proposal_id),
+            Self::Session { domain, proposal_id } => card_store::read_proposal(root, domain, proposal_id),
         }
     }
 }
@@ -201,7 +201,7 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
             return Ok(with_queue((200, dispatched)));
         }
         let active_prop = active
-            .and_then(|(pid, _, _)| proposals::read_proposal(root, scope.domain(), &pid).ok().flatten())
+            .and_then(|(pid, _, _)| card_store::read_proposal(root, scope.domain(), &pid).ok().flatten())
             .map(|p| {
                 let mut v = json!(p);
                 v["session_active"] = json!(true);
@@ -260,7 +260,7 @@ fn with_default_model(root: &Path, scope: &Scope, body: &Value) -> Result<Value>
     obj.remove("model_source");
     if obj.remove("follow_default") != Some(json!(true)) { return Ok(out); }
     for k in ["runner_id", "provider", "model", "model_options"] { obj.remove(k); }
-    let doc = proposals::read_proposal(root, domain, pid)?;
+    let doc = card_store::read_proposal(root, domain, pid)?;
     let runner = doc.as_ref().and_then(|d| d.receipt.as_ref()).map(|r| r.runner_id.clone()).unwrap_or_default();
     if let Some(d) = doc.filter(|_| runner == crate::runners::active_runner_id(root)) {
         let (sel, source) = crate::task_models::resolve(root, d.payload.kind(), None);
@@ -552,7 +552,7 @@ mod tests {
         assert_eq!((&stored["provider"], &stored["model_options"], stored.get("follow_default")), (&json!("claude"), &json!({"effort": "low"}), None));
         general("sonnet");
         crate::runners::run_worker(r, &sid).unwrap();
-        let state = || (crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap(), proposals::read_proposal(r, "work", &pid).unwrap().unwrap());
+        let state = || (crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap(), card_store::read_proposal(r, "work", &pid).unwrap().unwrap());
         let (meta, card) = state();
         assert_eq!((meta.turn_count, meta.model.as_deref(), card.payload.model.as_deref(), card.payload.model_source.as_str()), (2, Some("opus"), Some("opus"), "type_default"));
         // An owner pick on a follow-up is explicit; repeating the current values keeps the source.

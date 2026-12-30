@@ -934,7 +934,7 @@ mod tests {
         let (_, token) = rig.pair(json!(["operate"])).await;
         let ask = |id: &'static str| rig.send(with_send_id(req(Method::POST, "/api/chat/ask", &token, r#"{"domain":"personal","message":"MARKER hello","session_id":"s_phone01"}"#), id));
         let active = || async { json_of(rig.console(Method::GET, "/api/chat/active?session_id=s_phone01", "").await, 200).await["run"].clone() };
-        let idle = || async { for _ in 0..200 { if active().await.is_null() && !zeno::chat::session_running("s_phone01") { return; } tokio::time::sleep(Duration::from_millis(50)).await; } panic!("run did not finish"); };
+        let idle = || async { for _ in 0..200 { if active().await.is_null() && !zeno::chat_runs::session_running("s_phone01") { return; } tokio::time::sleep(Duration::from_millis(50)).await; } panic!("run did not finish"); };
         let rows = || attention::read_after(r, &format!("{}-0", attention::read_after(r, "").unwrap().epoch)).unwrap().events;
         let mut asked = ask("send-0001").await.into_body().into_data_stream();
         read_until(&mut asked, "event: delta").await;

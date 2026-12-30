@@ -2,7 +2,7 @@
 use super::{
     ChatToolRecord, EnginePref, HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, RETRIEVAL_MAX_CHARS,
     engine_pref::chat_cli_config, external::run_external_chat, history::{history_window_indexed, main_context_block},
-    retrieval::retrieval_block_capped, rewind, runs::{DeliveredSteer, SteerMode},
+    retrieval::retrieval_block_capped, rewind, runs::DeliveredSteer,
     system_context::{cli_permission_rules, external_permission_rules}, tools::{audit_snapshot_diff, record_chat_usage, todo_snapshot},
     turn::{
         TraceState, TurnCtx, TurnError, TurnState, deliver_steer, engine_owner_text,
@@ -11,7 +11,8 @@ use super::{
     valid_session_id,
 };
 use crate::{
-    brain::{self, providers}, chat_attachments::{self, StoredAttachment}, chat_permissions, chat_turns,
+    brain::{self, providers}, chat_attachments::{self, StoredAttachment}, chat_permissions, chat_runs::{self, SteerMode},
+    chat_turns,
     events::redact, i18n::Locale, prompts::{self, steer_engine_text},
     records::chat::{ChatPermissionMode, NativeHandle, RULES_REV}, util,
 };
@@ -321,7 +322,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         files: staged_files.iter().filter(|f| !f.meta.is_file()).map(|f| providers::ChatImageFile { path: f.path.clone(), mime: f.meta.mime.clone() }).collect(),
     };
     // Steers sent before the CLI started go into its prompt; later ones reach claude on its live stdin.
-    let pipe = (run_cfg.provider == "claude").then(|| Arc::new(providers::ClaudeSteerPipe::default()));
+    let pipe = (run_cfg.provider == "claude").then(|| Arc::new(chat_runs::ClaudeSteerPipe::default()));
     let early = take_waiting_steers(ctx, st, emit);
     ctx.steer().mode = pipe.clone().map_or(SteerMode::Unsupported, SteerMode::Claude);
     let mut owner_text = engine_owner_text(ctx, &attachment_lines);
@@ -430,7 +431,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     {
         st.trace.reset();
         channels.session_resume = Some(None);
-        let retry_pipe = (run_cfg.provider == "claude").then(|| Arc::new(providers::ClaudeSteerPipe::default()));
+        let retry_pipe = (run_cfg.provider == "claude").then(|| Arc::new(chat_runs::ClaudeSteerPipe::default()));
         ctx.steer().mode = retry_pipe.clone().map_or(SteerMode::Unsupported, SteerMode::Claude);
         run = Some(providers::execute_chat_streaming(root, &run_cfg, &full_prompt, &images, &ctx.session_id, &channels, Some(&stop), retry_pipe, &mut |ev| {
             stream_cb(&mut gate, &mut st.tools_used, &mut st.trace, &mut st.steers, emit, ev);

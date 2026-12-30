@@ -17,7 +17,7 @@ mod parse;
 pub use access::{CHAT_SECRET_PATHS, CHAT_PROTECTED_PATHS, ChatAccess, chat_secret_paths, agy_chat_settings, agy_session_settings, agy_mcp_binding_warning, ensure_agy_workspace_mcp};
 pub(crate) use access::agy_global_has_zeno;
 pub(super) use access::claude_path_rule;
-pub use chat::{chat_binary, chat_access, ChatImages, ChatImageFile, chat_turn_access_with_extra, build_chat_invocation_with_session, ChatPermissionChannel, ChatDispatchChannel, ChatChannels, STEER_IDLE_CLOSE, ClaudeSteerPipe, execute_chat, execute_chat_streaming};
+pub use chat::{chat_binary, chat_access, ChatImages, ChatImageFile, chat_turn_access_with_extra, build_chat_invocation_with_session, ChatPermissionChannel, ChatDispatchChannel, ChatChannels, execute_chat, execute_chat_streaming};
 #[cfg(test)]
 pub use chat::build_chat_invocation;
 pub use invoke::{Invocation, RunScope, build_invocation, execute, tags_triage_run, execute_with_binding};

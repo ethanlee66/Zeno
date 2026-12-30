@@ -2,12 +2,13 @@
 use super::{
     ChatRecord, ChatSession, EnginePref, MAIN_SESSION_ID, chat_max_concurrent,
     old_cards,
-    rewind, runs::{active_run, active_run_logs, with_coord}, session_running, valid_session_id,
+    rewind, valid_session_id,
 };
 use crate::{
     chat_attachments,
-    chat_log::{MainEventInput, append_main_event, log_repeated_event, main_event_record, new_main_session, repeats_event, text::one_line, window::{MAIN_MAX_RECORDS, MAIN_WINDOW_TRIGGER, compact_main_window, dialogue_count, main_split}},
-    chat_permissions, chat_queue, chat_runlog::RunLog, events::redact,
+    chat_log::{new_main_session, text::one_line, window::{MAIN_MAX_RECORDS, MAIN_WINDOW_TRIGGER, compact_main_window, dialogue_count, main_split}},
+    chat_permissions, chat_queue, chat_runlog::RunLog, chat_runs::{active_run_logs, session_running, with_coord},
+    events::redact,
     http::Http, records::chat::NativeHandle, session_store::{self, chat as store_chat}, todos::Todos,
     util::{self, Lock, Result, iso_now, s},
 };
@@ -78,33 +79,6 @@ pub fn ensure_main_session(root: &Path) -> Result<ChatSession> {
 pub fn get_main_session(root: &Path) -> Result<Http> {
     ensure_main_session(root)?;
     get_session(root, MAIN_SESSION_ID)
-}
-
-/// A `system_event` for one chat session (deduplicated by kind + `ref_id` like the main session). The main session
-/// goes through [`append_main_event`]; any other session is written under its turn lock, so an event never races a
-/// running turn's save: `Ok(false)` while a turn holds the session (callers retry later). A session that no longer
-/// exists (see [`session_exists`]), or a duplicate, counts as delivered (`Ok(true)`).
-pub fn append_session_event(root: &Path, session_id: &str, input: MainEventInput) -> Result<bool> {
-    if session_id == MAIN_SESSION_ID { return append_main_event(root, input).map(|_| true); }
-    if !valid_session_id(session_id) { return Ok(true); }
-    let Some(_turn_lock) = Lock::wait(&root.join("state/locks").join(format!("chat-{session_id}.lock")), 1.0)? else { return Ok(false) };
-    if active_run(session_id).is_some() { return Ok(false); }
-    let now_iso = iso_now();
-    let Some(rec) = main_event_record(root, session_id, input, &now_iso) else { return Ok(true) };
-    let repeated = session_store::write(root, |c| {
-        let Some(mut sess) = store_chat::load_on(c, session_id)? else { return Ok(false) };
-        if repeats_event(&sess, &rec) { return Ok(true); }
-        sess.updated_at = now_iso;
-        store_chat::save_on(c, &sess, std::slice::from_ref(&rec))?;
-        Ok(false)
-    })?;
-    if repeated { log_repeated_event(root, &rec); }
-    Ok(true)
-}
-
-/// Whether the session is still there (stored, or its first turn is running); yes while the store cannot tell.
-pub(crate) fn session_exists(root: &Path, session_id: &str) -> bool {
-    valid_session_id(session_id) && (session_running(session_id) || !matches!(store_chat::exists(root, session_id), Ok(false)))
 }
 
 /// Sessions are kept until the owner deletes them; this only sweeps attachments no session (chat or task) or queue still owns

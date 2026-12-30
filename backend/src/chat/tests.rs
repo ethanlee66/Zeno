@@ -4,10 +4,12 @@ use super::{
     system_context::*, tools::*, turn::*,
 };
 use crate::{
-    brain::{self, providers}, chat_attachments,
-    chat_log::{CHAT_ACTIONS_LOG, MainEventInput, append_main_event, new_main_session, text::strip_choice_block, window::{MAIN_KEEP_RECENT, MAIN_KEEP_RECORDS, MAIN_MAX_RECORDS, MAIN_WINDOW_TRIGGER, deterministic_digest_lines, dialogue_count, main_split}},
+    brain, chat_attachments,
+    chat_log::{CHAT_ACTIONS_LOG, MainEventInput, append_main_event, append_session_event, new_main_session, session_exists, text::strip_choice_block, window::{MAIN_KEEP_RECENT, MAIN_KEEP_RECORDS, MAIN_MAX_RECORDS, MAIN_WINDOW_TRIGGER, deterministic_digest_lines, dialogue_count, main_split}},
     chat_permissions, chat_queue,
-    chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber}, chat_turns, dispatch::tools as dispatch_tools,
+    chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
+    chat_runs::{self, SteerMode, SteerSlot, active_run, run_log, with_coord}, chat_turns,
+    dispatch::tools as dispatch_tools,
     events::{array, date}, i18n::Locale, prompts::{self, steer_engine_text}, proposals,
     records::{chat::{AttachmentKind, ChatAttachment, ChatPermissionMode}, task::SESSION_DIR},
     runners::{ModelCatalog, registry},
@@ -1008,7 +1010,7 @@ fn steer_refusals_follow_the_run_state() {
         assert!(code == 409 && doc["code"] == code_want, "{code_want}: {doc}");
     }
     // A claude run takes it on its stdin (buffered until the CLI has its prompt).
-    let pipe = Arc::new(providers::ClaudeSteerPipe::default());
+    let pipe = Arc::new(chat_runs::ClaudeSteerPipe::default());
     { let mut sl = run.flags.steer(); sl.approval_locked = false; sl.mode = SteerMode::Claude(pipe.clone()); }
     let (code, doc) = steer(r, "s_rules01", "再看 B");
     assert!(code == 200 && pipe.undelivered() == vec![s(&doc["steer_id"])]);
@@ -1875,7 +1877,7 @@ fn moving_a_reply_to_the_background_dispatches_only_the_request_and_its_steps() 
     assert_eq!(code, 200, "{doc}");
     let sent = crate::dispatch::store::dispatch(&r, &s(&doc["dispatch"]["id"])).unwrap();
     assert!(sent.chat_session == "s_hand01" && sent.message == "重构 personal-app 的日志模块" && sent.state == crate::records::dispatch::State::Running, "{sent:?}");
-    let card = crate::proposals::read_proposal(&r, "personal", sent.proposal_id.as_deref().unwrap()).unwrap().unwrap();
+    let card = crate::card_store::read_proposal(&r, "personal", sent.proposal_id.as_deref().unwrap()).unwrap().unwrap();
     assert!(card.created_by == crate::records::card::CREATED_BY_DISPATCH && card.status == "executed", "{card:?}");
     let prompt = crate::proposals::build_session_prompt(Locale::ZhCn, &card.payload);
     assert!(prompt.contains("重构 personal-app 的日志模块") && prompt.contains(prompts::text(Locale::ZhCn, "chat.handoff.note")) && prompt.contains("读到第 2 个文件") && prompt.contains("共 3 步"), "{prompt}");

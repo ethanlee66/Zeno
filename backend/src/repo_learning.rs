@@ -7,10 +7,10 @@
 //! The workspace a repository is listed under is never a guess: it is where its remote or its neighbours already belong, and only without either the one workspace it was used in
 //! (more than once when it has no remote: one task in a local folder may have been an experiment or a copy).
 use crate::{
-    config::Domains,
+    card_store, config::Domains,
     events::log,
     git_tools::git_out, projects::{self, RepoEntry},
-    prompts, proposals, records::task, runners,
+    prompts, records::task, runners,
     todos::Todos,
     untrusted,
     util::{self, Lock, Result, redact_secrets, s},
@@ -53,7 +53,7 @@ struct Use { domain: String, path: PathBuf, title: String, at: String }
 
 /// Newest first. A to-do counts once, with the repository it ended up in: the owner may have corrected the first one.
 fn uses(root: &Path, reg: &Domains) -> Vec<Use> {
-    let mut cards: Vec<_> = reg.domains.iter().flat_map(|d| proposals::read_domain_proposals(root, &d.id))
+    let mut cards: Vec<_> = reg.domains.iter().flat_map(|d| card_store::read_domain_proposals(root, &d.id))
         .filter(|p| p.receipt.as_ref().is_some_and(|r| !r.session_id.is_empty())).collect();
     cards.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     let mut todos = HashSet::new();

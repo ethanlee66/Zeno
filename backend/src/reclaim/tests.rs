@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(unix)]
-use crate::{records::card::ActionProposal, task_session};
+use crate::{card_store::read_proposal, records::card::ActionProposal, task_session};
 use std::process::Command;
 
 fn git_cmd(dir: &Path, args: &[&str]) -> std::process::Output {
@@ -78,7 +78,7 @@ impl Fx {
         let opts = worktrees::Options { worktree_roots: vec![self.base.path().join("managed-wt")], refresh: false, spawn_sizes: false, live: live_stub };
         worktrees::inventory(self.r(), domain, &opts).unwrap()
     }
-    fn proposal(&self, domain: &str, id: &str) -> ActionProposal { proposals::read_proposal(self.r(), domain, id).unwrap().unwrap() }
+    fn proposal(&self, domain: &str, id: &str) -> ActionProposal { read_proposal(self.r(), domain, id).unwrap().unwrap() }
     /// Session-directory card whose directory exists under the test workspace root.
     #[cfg(unix)]
     fn session(&self, domain: &str, id: &str, harvested_days_ago: i64, thread: &str) -> PathBuf {

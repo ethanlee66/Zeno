@@ -23,7 +23,6 @@ pub(crate) use hooks::{on_design_sent, on_harvested, on_interrupted, on_edited, 
 pub use hooks::owns_turn;
 pub use queue::pump;
 pub(crate) use queue::{send_kept, send_queued};
-pub use store::listed_targets;
 pub use validate::{ACCEPTANCE_RANGE, MESSAGE_MAX_CHARS};
 
 use crate::{

@@ -147,12 +147,6 @@ pub(crate) fn reparent(root: &Path, from: &str, to: &str) {
     }));
 }
 
-/// Ids (to-do or session) of `domain` that some topic lists: their sessions are exempt from the per-workspace cap.
-pub fn listed_targets(root: &Path, domain: &str) -> Result<HashSet<String>> {
-    Ok(db::read(root, rows::children_on)?.into_iter().filter(|c| c.hidden_at.is_none() && c.target.domain == domain)
-        .filter_map(|c| c.target.todo_id.or(c.target.proposal_id)).collect())
-}
-
 /// Whether something dispatched into a matching workspace has not started. A new topic has no session until it does, so
 /// only these records know about it.
 pub(crate) fn unsent(root: &Path, domain: impl Fn(&str) -> bool) -> Result<bool> {

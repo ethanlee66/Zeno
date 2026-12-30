@@ -1,12 +1,12 @@
-//! Runs in flight: who holds a session, steering a running turn, and cancelling it.
-use super::{SESSION_SEQ, SpawnItem, valid_session_id};
+//! Runs in flight (`crate::chat_runs`): steering a running turn, and cancelling it.
+use super::{SESSION_SEQ, valid_session_id};
 use crate::{
-    brain::providers, chat_permissions, chat_queue::QueueItem, chat_runlog::RunLog, http::Http,
-    prompts::steer_engine_text, util::{self, Result, s},
+    chat_permissions, chat_runs::{RunFlags, SteerMode, active_run, run_log, session_running, with_coord}, http::Http,
+    prompts::steer_engine_text, records::chat::QueueItem, util::{self, Result, s},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap, path::Path, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, Ordering}},
+    path::Path, sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -15,58 +15,8 @@ const MAX_STEERS_PER_TURN: usize = 5;
 /// Small on purpose: steers are written to a CLI's stdin under a lock, so a full pipe must stay impossible.
 pub(super) const STEER_MAX_CHARS: usize = 2000;
 
-#[derive(Default)]
-pub(super) struct RunFlags { pub(super) cancel: Arc<AtomicBool>, pub(super) deleted: AtomicBool, steer: Mutex<SteerSlot>, handoff: Mutex<HandoffSlot> }
-
-impl RunFlags {
-    pub(super) fn steer(&self) -> std::sync::MutexGuard<'_, SteerSlot> { self.steer.lock().unwrap_or_else(|e| e.into_inner()) }
-    pub(super) fn handoff(&self) -> std::sync::MutexGuard<'_, HandoffSlot> { self.handoff.lock().unwrap_or_else(|e| e.into_inner()) }
-}
-
-/// What `POST /api/chat/handoff_session` sent to the background for this run; `sealed` once `finalize_turn` took it.
-#[derive(Default)]
-pub(super) struct HandoffSlot { pub(super) sealed: bool, pub(super) sent: Option<SpawnItem> }
-
-/// How the running turn takes owner messages sent while it is still replying (`POST /api/chat/steer`).
-#[derive(Default)]
-pub(super) enum SteerMode {
-    /// Engine not started yet: steers wait in `pending` and ride along with the first engine request.
-    #[default]
-    Preparing,
-    /// Fast Brain: `pending` is drained between tool-loop iterations.
-    Fast,
-    /// claude CLI: written straight to the run's live stdin.
-    Claude(Arc<providers::ClaudeSteerPipe>),
-    /// agy / other CLIs: the client interrupts and restarts instead.
-    Unsupported,
-    /// The reply is finishing: new steers are deferred (the client queues them for after the turn).
-    Closed,
-}
-
-#[derive(Default)]
-pub(super) struct SteerSlot {
-    pub(super) mode: SteerMode,
-    /// Accepted (id, text) not yet handed to an engine.
-    pub(super) pending: Vec<(String, String)>,
-    /// Every accepted steer this turn (id → owner text).
-    pub(super) accepted: HashMap<String, String>,
-    /// The turn already produced a task card or draft: a steered "好" must never read as its approval.
-    pub(super) approval_locked: bool,
-    pub(super) started_iso: String,
-    /// Steers taken from the queue (id and item, in the order they were sent): back to it unless the reply took them.
-    pub(super) queued: Vec<(String, QueueItem)>,
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct DeliveredSteer { pub(super) id: String, pub(super) text: String, pub(super) at: usize }
-#[derive(Default)]
-pub(super) struct PendingTurns { count: usize, stop_at: Option<Instant> }
-#[derive(Default)]
-pub(super) struct RunCoordinator { pub(super) active: HashMap<String, Arc<RunFlags>>, pub(super) pending: HashMap<String, PendingTurns>, pub(super) logs: HashMap<String, Arc<RunLog>> }
-
-static RUN_COORD: LazyLock<Mutex<RunCoordinator>> = LazyLock::new(|| Mutex::new(RunCoordinator::default()));
-/// `f` never starts a store call: a store transaction may be waiting for the coordinator (`delete_session`).
-pub(super) fn with_coord<T>(f: impl FnOnce(&mut RunCoordinator) -> T) -> T { f(&mut RUN_COORD.lock().unwrap_or_else(|e| e.into_inner())) }
 
 pub struct ChatTicket { session_id: Option<String>, requested_at: Instant }
 
@@ -92,20 +42,6 @@ impl Drop for ChatTicket {
             });
         }
     }
-}
-
-pub(super) fn active_run(session_id: &str) -> Option<Arc<RunFlags>> { with_coord(|c| c.active.get(session_id).cloned()) }
-/// A turn currently holds this session (claimed, possibly still preparing).
-pub fn session_running(session_id: &str) -> bool { with_coord(|c| c.active.contains_key(session_id)) }
-/// The session's live run log (also briefly after its terminal frame, until the run releases it).
-pub fn run_log(session_id: &str) -> Option<Arc<RunLog>> { with_coord(|c| c.logs.get(session_id).cloned()) }
-pub(super) fn active_run_logs() -> Vec<Arc<RunLog>> {
-    with_coord(|c| {
-        c.logs.iter()
-            .filter(|(sid, log)| !log.is_closed() && !c.active.get(*sid).is_some_and(|f| f.deleted.load(Ordering::Relaxed)))
-            .map(|(_, log)| log.clone())
-            .collect()
-    })
 }
 
 /// A UUID: the claude CLI echoes the `uuid` we send with each injected message.

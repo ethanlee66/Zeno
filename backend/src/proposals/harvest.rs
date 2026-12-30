@@ -2,11 +2,12 @@
 use super::{
     ActionProposal, CREATED_BY_TODO_ADE, KIND_TASK_SESSION, SESSION_LIVE_WINDOW_DAYS, SessionExecutionReceipt,
     design_plan_path, is_recent, model::ParsedSessionResult, prompt::{DESIGN_PLAN_MAX, write_session_summary},
-    proposal_lock, read_domain_proposals, read_proposal, records::{non_empty_str, runner_opt, with_locked_proposal},
+    proposal_lock, read_domain_proposals, read_proposal, records::{non_empty_str, runner_opt},
     save_proposal,
 };
 use crate::{
-    artifacts, events, i18n::Locale, projects, records::runner::{self, SessionSnapshot, SessionState}, runners,
+    artifacts, card_store::with_locked_proposal, events, i18n::Locale, projects,
+    records::runner::{self, SessionSnapshot, SessionState}, runners,
     task_session, todos::Todos, util::{self, Result, clip, iso_now},
 };
 use serde_json::{Value, json};
@@ -326,8 +327,8 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, turn: u32, parsed: &Pars
 pub(super) fn post_finished_event(root: &Path, doc: &ActionProposal, input: crate::chat_log::MainEventInput) {
     match crate::chat_log::result_route(doc.session_id.as_deref(), doc.todo_id.as_deref()) {
         crate::chat_log::ResultRoute::Nowhere => {}
-        crate::chat_log::ResultRoute::Session(sid) if crate::chat::session_exists(root, sid)
-            && crate::chat::append_session_event(root, sid, input.clone()).unwrap_or(false) => {}
+        crate::chat_log::ResultRoute::Session(sid) if crate::chat_log::session_exists(root, sid)
+            && crate::chat_log::append_session_event(root, sid, input.clone()).unwrap_or(false) => {}
         _ => { let _ = crate::chat_log::append_main_event(root, input); }
     }
 }

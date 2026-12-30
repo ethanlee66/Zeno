@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    git_tools::tests::g, testkit::write_repos, domain_pick::tests::marker_root,
+    card_store::read_domain_proposals, git_tools::tests::g, testkit::write_repos, domain_pick::tests::marker_root,
     draft_compose::tests::{calls, fake_agy, fake_replies}, prompts::{assert_en, assert_zh_snapshot, en_root},
 };
 use chrono::Duration as Ago;
@@ -29,7 +29,7 @@ fn answer(body: &str, actions: &[&str], points: &str) -> String {
 /// The record of a to-do's session, as its last turn left it.
 fn session(r: &Path, todo: &str, status: &str, finished: &str, result: &str) {
     let store = r.join("state/proposals/work");
-    let id = match proposals::read_domain_proposals(r, "work").into_iter().find(|p| p.todo_id.as_deref() == Some(todo)) {
+    let id = match read_domain_proposals(r, "work").into_iter().find(|p| p.todo_id.as_deref() == Some(todo)) {
         Some(p) => p.id,
         None => proposals::create_session_proposal(r, proposals::CreateSessionProposalInput { domain: "work".into(), todo_id: Some(todo.into()), title: "做".into(), prompt: "做".into(), ..Default::default() }).unwrap().id,
     };

@@ -8,7 +8,7 @@ use super::{
     views,
 };
 use crate::{
-    i18n::{self, Locale},
+    card_store, i18n::{self, Locale},
     next_input, prompts,
     proposals,
     records::{card::{ActionProposal, KIND_TASK_SESSION}, dispatch::{Dispatch, State, Target}, runner::SessionMessage},
@@ -80,7 +80,7 @@ fn domain_fails(e: &str) -> Value { json!({"ok": false, "error": crate::events::
 
 /// The latest started session of every to-do of `domain`: `(state, conclusion)` by to-do.
 fn sessions_by_todo(root: &Path, domain: &str) -> HashMap<String, (&'static str, Option<String>)> {
-    let mut list = proposals::read_domain_proposals(root, domain);
+    let mut list = card_store::read_domain_proposals(root, domain);
     list.retain(|p| p.kind == KIND_TASK_SESSION && matches!(p.status.as_str(), "executing" | "executed" | "failed"));
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let mut out = HashMap::new();

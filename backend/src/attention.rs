@@ -169,7 +169,7 @@ mod tests {
             id: "p_card0001".into(), kind: crate::records::card::KIND_TASK_SESSION.into(), domain: "personal".into(), status: "executed".into(),
             payload: SessionProposalPayload { title: marker.into(), prompt: marker.into(), ..Default::default() }, ..Default::default()
         };
-        crate::proposals::save_proposal(r, &card).unwrap();
+        crate::card_store::save_proposal(r, &card).unwrap();
         bot::push_session_finished(r, &card, marker, marker, marker);
         for kind in ["soon_60m", "soon_15m", "overdue"] { bot::push_reminder(r, "personal", "t_1", kind, marker, marker); }
         bot::push_hook_event(r, "personal", marker, marker, marker);

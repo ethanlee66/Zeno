@@ -24,7 +24,8 @@ mod tests {
     use super::super::{queue, send_api};
     use super::*;
     use crate::{
-        artifacts, runners::{self, events::SessionTail, managed_cli}, session_store::runner as store, testkit::{root_with_domains, write_exec_script},
+        artifacts, card_store, runners::{self, events::SessionTail, managed_cli}, session_store::runner as store,
+        testkit::{root_with_domains, write_exec_script},
         todos::Todos, util::{self, s},
     };
     use std::{fs, path::PathBuf};
@@ -143,7 +144,7 @@ mod tests {
         let go = crate::prompts::tr(crate::i18n::Locale::ZhCn, "design.approved", &[("nonce", "n1")]);
         managed_cli::send_followup_with_meta(r, &sid, &go, runners::FollowupMeta { via: Some(crate::next_input::VIA_ZENO), ..Default::default() }).unwrap();
         runners::run_worker(r, &sid).unwrap();
-        proposals::update_proposal(r, "work", &pid, |p| { p.receipt.as_mut().unwrap().design_phase = Some("implementing".into()); true });
+        card_store::update_proposal(r, "work", &pid, |p| { p.receipt.as_mut().unwrap().design_phase = Some("implementing".into()); true });
         assert_eq!(e.send(json!({"message": "改", "rewind_turn": 3})).1["code"], "rewind_unsupported", "the approval is not the owner's text");
         let (p, log) = e.turn(json!({"message": "先出另一个方案", "inputs": inputs, "rewind_turn": 2}));
         assert_eq!(p["receipt"]["design_phase"], "design");
@@ -169,7 +170,7 @@ mod tests {
         assert_eq!(e.listed().len(), 2);
         // The new one goes on, also when it began in the second the old one ended.
         for (id, created) in [(&p["id"], "2026-12-01T10:00:00+09:00"), (&out["proposal"]["id"], "2026-12-01T10:05:00+09:00")] {
-            proposals::update_proposal(r, "work", id.as_str().unwrap(), |p| { (p.created_at, p.updated_at) = (created.into(), "2026-12-01T10:05:00+09:00".into()); true }).unwrap();
+            card_store::update_proposal(r, "work", id.as_str().unwrap(), |p| { (p.created_at, p.updated_at) = (created.into(), "2026-12-01T10:05:00+09:00".into()); true }).unwrap();
         }
         assert_eq!(Scope::todo("work", &e.tid).current_session(r).unwrap().unwrap().id, s(&out["proposal"]["id"]));
         // The new session keeps its own conversation: nothing there can be replaced.

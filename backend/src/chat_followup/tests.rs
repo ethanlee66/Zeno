@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     brain::fast::test_support::{canned_server, sse},
-    chat_turns::{self, TurnBinding},
+    card_store::{read_proposal, update_proposal}, chat_turns::{self, TurnBinding},
     records::{card::ChatFollowupRef, chat::{CARD_RUN_PREFIX, ChatRecord, FOLLOWUP_CHANNEL, MAIN_SESSION_ID, ROLE_SUBAGENT_REPORT}},
     session_store,
     testkit::root_with_domains,
@@ -14,7 +14,7 @@ use std::fs;
 struct Env { _tmp: tempfile::TempDir, root: PathBuf, clock: std::cell::Cell<i64> }
 impl Env {
     fn r(&self) -> &Path { &self.root }
-    fn card(&self, id: &str) -> ActionProposal { proposals::read_proposal(&self.root, "work", id).unwrap().unwrap() }
+    fn card(&self, id: &str) -> ActionProposal { read_proposal(&self.root, "work", id).unwrap().unwrap() }
     /// The newest dispatch record of session `id`.
     fn rec(&self, id: &str) -> Dispatch { store::dispatches(&self.root).into_iter().rfind(|d| d.proposal_id.as_deref() == Some(id)).unwrap() }
     fn starts(&self) -> usize { fs::read_dir(self.root.join("starts")).map(|d| d.count()).unwrap_or(0) }
@@ -299,7 +299,7 @@ fn a_turn_nobody_dispatched_keeps_the_finished_notice() {
     let e = env(); let r = e.r();
     let (_, ids) = e.batch("s_fu0010", &["普通卡"]);
     // The owner spoke last: the running turn is not the dispatched one.
-    proposals::update_proposal(r, "work", &ids[0], |d| { d.receipt.as_mut().unwrap().turn += 1; true });
+    update_proposal(r, "work", &ids[0], |d| { d.receipt.as_mut().unwrap().turn += 1; true });
     e.finish(&ids[0], "completed", "结果");
     let row = proposals::harvest_one_with_hooks(r, "work", &ids[0], None).expect("harvested");
     assert!(row["proposal_id"] == json!(ids[0]) && row["session_status"] == "completed");
@@ -404,7 +404,7 @@ fn the_watcher_backs_off_probing_and_expires_children_past_the_live_window() {
     assert!(probed(360) && !probed(370) && !probed(400) && probed(420) && !probed(430));
     // Still not harvested past the live window: given up, and reported with that reason.
     let old = (Utc::now() - chrono::Duration::days(proposals::SESSION_LIVE_WINDOW_DAYS + 1)).to_rfc3339();
-    proposals::update_proposal(r, "work", &ids[0], |d| { d.receipt.as_mut().unwrap().executed_at = old.clone(); true });
+    update_proposal(r, "work", &ids[0], |d| { d.receipt.as_mut().unwrap().executed_at = old.clone(); true });
     store::update(r, &e.rec(&ids[0]).id, |d| { d.sent_at = Some(old.clone()); true }).unwrap();
     let (base, server) = canned_server(vec![(200, answer("长跑子任务已超期。"))]);
     e.brain(&base);
@@ -493,7 +493,7 @@ fn an_old_card_started_from_a_chat_is_reported_like_a_dispatch_with_its_full_sum
     let (code, started) = proposals::start_as_owner(r, &json!({"domain": "work", "id": card.id})).unwrap();
     assert_eq!(code, 200, "{started}");
     // As an earlier version left it: started from the card, to be followed up in the chat.
-    proposals::update_proposal(r, "work", &card.id, |d| { d.chat_followup = Some(ChatFollowupRef { chat_session: sid.into(), ..Default::default() }); true }).unwrap();
+    update_proposal(r, "work", &card.id, |d| { d.chat_followup = Some(ChatFollowupRef { chat_session: sid.into(), ..Default::default() }); true }).unwrap();
     assert!(!crate::dispatch_migration::migrate(r).unwrap().is_empty() && crate::dispatch_migration::migrate(r).unwrap().is_empty(), "followed once");
 
     let (base, server) = canned_server(vec![(200, answer("已按验收清单核对完毕：方案 A 实现完整。"))]);
@@ -502,9 +502,9 @@ fn an_old_card_started_from_a_chat_is_reported_like_a_dispatch_with_its_full_sum
     e.finish(&card.id, "completed", &long_summary);
     // An observed end harvests with full hooks (no longer swallows notification or follow-up).
     proposals::FINISHED_NOTICES.with(|n| n.borrow_mut().clear());
-    let running = proposals::read_proposal(r, "work", &card.id).unwrap().unwrap();
+    let running = read_proposal(r, "work", &card.id).unwrap().unwrap();
     assert!(proposals::harvest_stream_completion(r, "work", &card.id, &proposals::probe_session(r, &running).unwrap()));
-    let done = proposals::read_proposal(r, "work", &card.id).unwrap().unwrap();
+    let done = read_proposal(r, "work", &card.id).unwrap().unwrap();
     assert!(done.receipt.as_ref().unwrap().harvested_at.is_some());
     assert!(proposals::read_session_summary(r, &done).unwrap().contains("TAIL-MARKER-BEYOND-360"));
     assert!(proposals::FINISHED_NOTICES.with(|n| n.borrow().is_empty()), "the chat reports it, no second notice");
@@ -533,7 +533,7 @@ fn a_plan_waiting_for_the_owner_is_reported_and_the_work_after_the_approval_agai
     let id = e.rec(&ids[0]).id;
     store::update(r, &id, |d| { d.plan_only = true; true }).unwrap();
     // Settled by a process that ran no hook: the watcher reads it back.
-    proposals::update_proposal(r, "work", &ids[0], |d| {
+    update_proposal(r, "work", &ids[0], |d| {
         let r = d.receipt.as_mut().unwrap();
         (r.design_phase, r.harvested_at, r.session_status) = (Some("design_ready".into()), Some(iso_now()), Some("completed".into()));
         true
@@ -545,7 +545,7 @@ fn a_plan_waiting_for_the_owner_is_reported_and_the_work_after_the_approval_agai
     let d = store::dispatch(r, &id).unwrap();
     assert!(d.state == State::NeedsOwner && d.reported, "{d:?}");
     // The approval starts the next turn (`verify::design`), which is a record of the same batch.
-    let p = proposals::update_proposal(r, "work", &ids[0], |d| {
+    let p = update_proposal(r, "work", &ids[0], |d| {
         let r = d.receipt.as_mut().unwrap();
         (r.turn, r.design_phase, r.harvested_at) = (r.turn + 1, None, None);
         true
@@ -593,7 +593,7 @@ fn verification_evidence_and_unverified_warnings_flow_from_harvest_to_followup_a
 
     let (_, ids) = e.batch("s_fu0095", &["已验证改动", "未验证改动", "纯调研任务", "只出方案", "中段验证长文"]);
     let bind_worktree = |pid: &str, repo: &Path, wt: &Path, branch: &str, base: &str| {
-        proposals::update_proposal(r, "work", pid, |doc| {
+        update_proposal(r, "work", pid, |doc| {
             doc.payload.repo_path = repo.to_string_lossy().into_owned();
             doc.payload.workspace_kind = crate::records::task::WORKTREE.into();
             doc.payload.use_worktree = true;
@@ -629,7 +629,7 @@ fn verification_evidence_and_unverified_warnings_flow_from_harvest_to_followup_a
 
     // 4. Plan-only turn (`design_ready` -> NeedsOwner).
     store::update(r, &e.rec(&ids[3]).id, |d| { d.plan_only = true; true }).unwrap();
-    proposals::update_proposal(r, "work", &ids[3], |doc| {
+    update_proposal(r, "work", &ids[3], |doc| {
         doc.receipt.as_mut().unwrap().design_phase = Some("design".into());
         true
     });

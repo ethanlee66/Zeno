@@ -336,7 +336,7 @@ fn completeness_every_store_is_moved_or_rewritten() {
     let group = |rel: &str| util::read_json(&r.join("state/task_groups").join(rel));
     let g2 = group("all/g_2.json");
     assert_eq!((s(&g2["card_domains"]["p_aaaaaaaaaaaa"]), s(&g2["card_domains"]["p_dddddddddddd"]), s(&g2["todo_domain"])), ("personal".into(), "work".into(), "personal".into()));
-    assert!(crate::proposals::read_proposal(r, "personal", "p_aaaaaaaaaaaa").unwrap().is_some());
+    assert!(crate::card_store::read_proposal(r, "personal", "p_aaaaaaaaaaaa").unwrap().is_some());
     assert_eq!(group("personal/g_1.json")["card_domains"]["p_aaaaaaaaaaaa"], "personal");
     assert_eq!(group("work/g_3.json")["todo_domain"], "personal");
     let card_dir = crate::projects::session_workspace_dir(r, "personal", "p_aaaaaaaaaaaa");

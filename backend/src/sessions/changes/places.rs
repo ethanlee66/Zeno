@@ -1,8 +1,7 @@
 //! Where the sessions of a scope worked, read from their records.
 use super::super::Scope;
 use crate::{
-    git_tools::{is_hex_oid, resolve_worktree_path},
-    proposals,
+    card_store, git_tools::{is_hex_oid, resolve_worktree_path},
     records::{card::{ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt}, task}, util, worktrees::canonical,
 };
 use std::{collections::HashSet, path::{Path, PathBuf}};
@@ -64,7 +63,7 @@ fn of_receipt(root: &Path, p: &ActionProposal, r: &SessionExecutionReceipt, out:
 
 /// Every directory of the scope's sessions once, with the data of the newest record that names it.
 pub fn of_scope(root: &Path, scope: &Scope) -> Vec<Place> {
-    let mut docs: Vec<ActionProposal> = proposals::read_domain_proposals(root, scope.domain()).into_iter()
+    let mut docs: Vec<ActionProposal> = card_store::read_domain_proposals(root, scope.domain()).into_iter()
         .filter(|p| p.kind == KIND_TASK_SESSION && match scope {
             Scope::Todo { todo_id, .. } => p.todo_id.as_deref().map(str::trim) == Some(todo_id.as_str()),
             Scope::Session { proposal_id, .. } => p.id == *proposal_id,

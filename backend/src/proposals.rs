@@ -1,7 +1,6 @@
 //! Task sessions (`state/proposals/<domain>/<id>.json`): what a session was started with and how it went. The directory
 //! and the word "proposal" are from the time when each one was a card the owner approved; such cards still load.
 
-mod cache;
 mod create;
 mod draft;
 mod followup;
@@ -19,10 +18,14 @@ mod todo_ade;
 #[cfg(test)]
 mod tests;
 
-use crate::records::card::{
-        APPROVED_BY_CHAT_AGENT, APPROVED_BY_OWNER, ActionProposal, CREATED_BY_TODO_ADE, KIND_TASK_SESSION, SessionExecutionReceipt,
+use crate::{
+    card_store::{proposal_lock, read_domain_proposals, read_proposal, save_proposal, update_proposal},
+    records::card::{
+        APPROVED_BY_CHAT_AGENT, APPROVED_BY_OWNER, ActionProposal, CREATED_BY_TODO_ADE, KIND_TASK_SESSION,
+        SessionExecutionReceipt,
         SessionProposalPayload, parse_model_options_value, valid_proposal_id,
-    };
+    },
+};
 
 pub use create::{create_session_proposal, suggest_branch_name};
 pub use followup::{
@@ -32,7 +35,7 @@ pub use harvest::{harvest_finished_sessions, harvest_stream_completion, notify_s
 pub use model::CreateSessionProposalInput;
 pub use prompt::{read_design_plan, read_session_summary, reference_block};
 pub use records::{
-    annotate_session_live, compute_content_hash, list, read_proposal, todo_session_summaries,
+    annotate_session_live, compute_content_hash, list, todo_session_summaries,
 };
 pub use rewind::mark_editable;
 pub use settle::harvest_one_with_hooks;
@@ -50,7 +53,7 @@ pub(crate) use message_model::model_changed;
 pub(crate) use harvest::{harvest_probed, harvest_target, probe_session};
 pub(crate) use prompt::design_plan_path;
 pub(crate) use records::{
-    is_recent, proposal_lock, read_domain_proposals, save_proposal, update_proposal,
+    is_recent,
 };
 pub(crate) use speaker::{Relay, Speaker};
 pub(crate) use start::{discard_proposal, start_record};

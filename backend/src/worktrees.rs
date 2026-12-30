@@ -6,9 +6,8 @@
 //! Reclaim flags (`reclaimable` / `reclaim_blockers`), session directories, strays and prunable records come
 //! from [`crate::reclaim`], which owns every destructive step (design §10).
 use crate::{
-    git_tools::{self, git_env, git_out, is_hex_oid, parse_status_z}, http::Http,
+    card_store, git_tools::{self, git_env, git_out, is_hex_oid, parse_status_z}, http::Http,
     merge_watch,
-    proposals,
     reclaim,
     records::card::KIND_TASK_SESSION, runtime,
     todos::Todos,
@@ -159,7 +158,7 @@ fn dir_prefix_matches(dir_name: &str, branch: &str) -> bool {
 pub(crate) fn receipts(root: &Path, domains: &[String]) -> Result<Vec<Receipt>> {
     let mut out = vec![];
     for d in domains {
-        for p in proposals::read_domain_proposals(root, d) {
+        for p in card_store::read_domain_proposals(root, d) {
             if p.kind != KIND_TASK_SESSION || p.status != "executed" { continue; }
             let Some(r) = p.receipt.as_ref() else { continue };
             if r.workspace_reclaimed_at.is_some() { continue; } // reclaimed by Zeno: neither linked nor "missing"
@@ -207,7 +206,7 @@ pub(crate) fn receipts(root: &Path, domains: &[String]) -> Result<Vec<Receipt>> 
         let attached = meta.all_attached_worktrees();
         if attached.is_empty() { continue; }
         let chat_sid = meta.resolved_chat_session_id().unwrap_or(&meta.session_id);
-        let idle = !crate::chat::session_running(chat_sid) && meta.state.is_terminal();
+        let idle = !crate::chat_runs::session_running(chat_sid) && meta.state.is_terminal();
         let title = if meta.title.trim().is_empty() {
             format!("问 Zeno ({chat_sid})")
         } else {

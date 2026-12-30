@@ -307,7 +307,7 @@ pub fn store_upload(root: &Path, domain: &str, owner: &str, original_name: &str,
     if !domain_ok(root, domain) { return Err(format!("unknown domain: {domain}")); }
     let id = owner.trim();
     let exists = crate::artifacts::valid_todo_id(id) && Todos::new(root).get(domain, id)?.is_some()
-        || crate::proposals::read_proposal(root, domain, id)?.is_some_and(|p| p.todo_id.is_none());
+        || crate::card_store::read_proposal(root, domain, id)?.is_some_and(|p| p.todo_id.is_none());
     if !exists { return Err(format!("{id} 不属于域 {domain} 或不存在")); }
     if bytes.is_empty() { return Err("上传文件不能为空".into()); }
     let sid = format!("upload:{id}");
@@ -964,7 +964,7 @@ fn referenced_sources(root: &Path, domain: &str) -> Option<HashSet<String>> {
             out.extend(t.source_ids);
         }
     }
-    for p in crate::proposals::read_domain_proposals(root, domain).into_iter().filter(is_active_card) {
+    for p in crate::card_store::read_domain_proposals(root, domain).into_iter().filter(is_active_card) {
         out.extend(p.payload.inputs.iter().filter(|i| i.kind == crate::records::task::INPUT_SOURCE).map(|i| i.source_id.clone()));
         // Sibling file messages (§11.9) a card is still waiting for or offers a pick from.
         out.extend(p.payload.source_attachments.iter().map(|n| n.source_id.clone()));

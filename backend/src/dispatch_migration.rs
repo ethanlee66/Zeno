@@ -14,8 +14,7 @@
 //! same locks as normal writers, looks at the file again and leaves alone what no longer needs it: a run that was cut
 //! off is completed by the next one, and a later run finds nothing.
 use crate::{
-    dispatch,
-    proposals,
+    card_store, dispatch,
     records::card::{ActionProposal, CREATED_BY_DISPATCH, KIND_TASK_SESSION}, todos::{self, Todos},
     util::{self, Lock, Result, rx, s},
 };
@@ -84,7 +83,7 @@ pub fn plan(root: &Path) -> Result<Plan> {
     let store = Todos::new(root);
     let mut started: Vec<(ActionProposal, (String, String))> = vec![];
     for d in store.registry()?.domains {
-        for p in proposals::read_domain_proposals(root, &d.id) {
+        for p in card_store::read_domain_proposals(root, &d.id) {
             if waiting(&p) { plan.expire.push((d.id.clone(), p.id.clone())); }
             else if let Some(batch) = dispatch::unreported(root, &p) { started.push((p, batch)); }
         }
@@ -136,7 +135,7 @@ impl Plan {
 
     fn apply(&self, root: &Path) -> Result<()> {
         for (d, id) in &self.follow {
-            if let Some(p) = proposals::read_proposal(root, d, id)? { dispatch::adopt(root, &p); }
+            if let Some(p) = card_store::read_proposal(root, d, id)? { dispatch::adopt(root, &p); }
         }
         if self.events {
             let _lock = Lock::acquire(root, "events-config.lock")?;
@@ -144,7 +143,7 @@ impl Plan {
         }
         for (d, id) in &self.expire {
             let mut hit = false;
-            proposals::update_proposal(root, d, id, |p| {
+            card_store::update_proposal(root, d, id, |p| {
                 hit = waiting(p);
                 if hit { p.status = "expired".into(); }
                 hit

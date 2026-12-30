@@ -5,8 +5,8 @@ use super::{
     validate, views,
 };
 use crate::{
-    chat_turns, http::{Http, error, error_code, error_tr},
-    chat, i18n, proposals,
+    card_store, chat_log, chat_turns, http::{Http, error, error_code, error_tr},
+    i18n, proposals,
     records::{chat::MAIN_SESSION_ID, dispatch::{Child, Dispatch, State}}, sessions::queue as session_queue,
     util::{self, Result, s},
 };
@@ -65,7 +65,7 @@ pub fn stop_api(root: &Path, body: &Value) -> Result<Http> {
             let (code, out) = proposals::stop_session_api(root, &json!({"domain": c.target.domain, "id": pid}))?;
             if code != 200 { return Ok((code, out)); }
             // The turn may have ended just before the stop; then the record already says how.
-            if let Ok(Some(p)) = proposals::read_proposal(root, &c.target.domain, pid) { hooks::on_stopped(root, &p); }
+            if let Ok(Some(p)) = card_store::read_proposal(root, &c.target.domain, pid) { hooks::on_stopped(root, &p); }
             answer(root, &id)
         }
         (State::Sending | State::Queued | State::Waiting, ..) => Ok(error_tr(root, 409, "dispatch_starting", &[])),
@@ -127,7 +127,7 @@ pub fn rename_api(root: &Path, body: &Value) -> Result<Http> {
 /// Adds each topic's `children` to the `GET /api/chat/sessions` listing.
 pub fn add_children(root: &Path, listing: &mut Value) {
     let Some(rows) = listing["sessions"].as_array_mut() else { return };
-    let mut by_topic = views::by_topic(root, |sid| sid == MAIN_SESSION_ID || chat::session_exists(root, sid));
+    let mut by_topic = views::by_topic(root, |sid| sid == MAIN_SESSION_ID || chat_log::session_exists(root, sid));
     for row in rows {
         let mine = by_topic.remove(row["id"].as_str().unwrap_or_default()).unwrap_or_default();
         row["children"] = json!(mine);

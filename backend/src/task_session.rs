@@ -129,7 +129,7 @@ pub fn chat_refs(root: &Path, session: &str, wanted: &[String]) -> Result<Vec<In
 }
 
 fn resolve_chat(root: &Path, session: &str, id: &str) -> Result<(InputRef, PathBuf)> {
-    if !crate::chat::session_exists(root, session) { return Err("附件所属会话不存在".into()); }
+    if !crate::chat_log::session_exists(root, session) { return Err("附件所属会话不存在".into()); }
     let att = chat_attachments::lookup(root, session, id).ok_or("附件不存在或已过期，请重新上传")?;
     if att.meta.size > INPUT_FILE_MAX_BYTES { return Err(format!("附件「{}」超过 20 MB 上限", att.meta.name)); }
     Ok((InputRef { kind: INPUT_CHAT.into(), session: session.into(), id: id.into(), name: att.meta.name, size: att.meta.size, ..Default::default() }, att.path))
@@ -749,7 +749,7 @@ pub fn inspect_deliverable(
         return Err(404);
     }
     let idx: usize = index.parse().map_err(|_| 404u16)?;
-    let doc = crate::proposals::read_proposal(root, domain, proposal_id).ok().flatten().ok_or(404u16)?;
+    let doc = crate::card_store::read_proposal(root, domain, proposal_id).ok().flatten().ok_or(404u16)?;
     if doc.domain != domain {
         return Err(404);
     }

@@ -7,9 +7,8 @@
 //! Session directories are removed only when their canonical path is exactly
 //! `<workspace root>/<domain>/<proposal_id>`; archived deliverables in the data root are untouched.
 use crate::{
-    git_tools::{self, git_out, is_hex_oid, parse_ts}, http::Http,
+    card_store, git_tools::{self, git_out, is_hex_oid, parse_ts}, http::Http,
     projects,
-    proposals,
     records::{card::{ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt, valid_proposal_id}, runner}, runners,
     todos::Todos,
     util::{self, Lock, Result, iso_now, real_dir},
@@ -56,12 +55,12 @@ pub fn default_live(root: &Path, runner_id: Option<&str>, session_id: &str) -> O
     if let Some(meta) = &managed
         && meta.is_chat()
         && let Some(chat_sid) = meta.resolved_chat_session_id()
-        && crate::chat::session_running(chat_sid)
+        && crate::chat_runs::session_running(chat_sid)
     {
         return Some(true);
     }
     if let Some(chat_sid) = session_id.strip_prefix("chat-").filter(|s| !s.trim().is_empty())
-        && crate::chat::session_running(chat_sid)
+        && crate::chat_runs::session_running(chat_sid)
     {
         return Some(true);
     }
@@ -199,7 +198,7 @@ pub(crate) fn session_dirs(root: &Path, domains: &[String], live: LiveFn) -> Vec
     let mut out = vec![];
     let mut threads = vec![];
     for d in domains {
-        for p in proposals::read_domain_proposals(root, d) {
+        for p in card_store::read_domain_proposals(root, d) {
             if p.kind != KIND_TASK_SESSION || p.status != "executed" { continue; }
             let Some(r) = p.receipt.as_ref().filter(|r| r.workspace_reclaimed_at.is_none()) else { continue };
             let Some(recorded) = r.session_dir.as_deref().filter(|s| !s.trim().is_empty()) else { continue };
@@ -450,7 +449,7 @@ fn plan_session_dir(root: &Path, ctx: &Ctx, sc: &Scope, domain: &str, id: &str) 
     if !sc.domains.contains(&dom) { return Err(skip("out_of_scope")); }
     let id = id.trim();
     if !valid_proposal_id(id) { return Err(skip("invalid_item")); }
-    let Ok(Some(p)) = proposals::read_proposal(root, &dom, id) else { return Err(skip("not_found")) };
+    let Ok(Some(p)) = card_store::read_proposal(root, &dom, id) else { return Err(skip("not_found")) };
     let Some(r) = p.receipt.as_ref().filter(|_| p.kind == KIND_TASK_SESSION && p.status == "executed") else { return Err(skip("not_executed")) };
     if r.workspace_reclaimed_at.is_some() { return Err(skip("already_reclaimed")); }
     let Some(recorded) = r.session_dir.as_deref().filter(|s| !s.trim().is_empty()) else { return Err(skip("not_session_dir")) };
@@ -634,7 +633,7 @@ fn sh_quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
 
 fn mark_reclaimed(root: &Path, domain: &str, id: &str) {
     let now = iso_now();
-    proposals::update_proposal(root, domain, id, |doc| match doc.receipt.as_mut() {
+    card_store::update_proposal(root, domain, id, |doc| match doc.receipt.as_mut() {
         Some(r) if r.workspace_reclaimed_at.is_none() => { r.workspace_reclaimed_at = Some(now); true }
         _ => false,
     });

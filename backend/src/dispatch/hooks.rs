@@ -2,7 +2,7 @@
 //! whichever process that is, and only ever moves a record forward.
 use super::store::{self, Checks};
 use crate::{
-    proposals,
+    card_store, proposals,
     records::{card::{ActionProposal, CREATED_BY_TODO_ADE}, dispatch::{Dispatch, State}}, runners::managed_cli,
     session_store::dispatch::Records,
     sessions::queue::SessionQueueView,
@@ -42,7 +42,7 @@ pub(super) fn expect_turn(root: &Path, id: &str, pid: &str, turn: u32) {
         .then(|| {
             let d = store::dispatch(root, id)?;
             let c = store::child(root, &d.child_id)?;
-            let p = proposals::read_proposal(root, &c.target.domain, pid).ok().flatten()?;
+            let p = card_store::read_proposal(root, &c.target.domain, pid).ok().flatten()?;
             git_snap::proposal_changes(root, &p).fingerprint
         })
         .flatten();
@@ -167,7 +167,7 @@ pub(crate) fn on_stopped(root: &Path, p: &ActionProposal) {
 
 /// The owner cuts in: called before the running turn is stopped.
 pub(crate) fn on_interrupted(root: &Path, domain: &str, pid: &str) {
-    let Ok(Some(p)) = proposals::read_proposal(root, domain, pid) else { return };
+    let Ok(Some(p)) = card_store::read_proposal(root, domain, pid) else { return };
     for d in open_records(root, &p) { superseded(root, &d.id); }
 }
 

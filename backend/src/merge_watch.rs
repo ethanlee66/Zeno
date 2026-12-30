@@ -3,9 +3,8 @@
 //! The only git write is `git fetch` of the default branch's remote-tracking ref. Candidate commits
 //! come strictly from the todo's own domain repositories (`projects::list_for_domain`).
 use crate::{
-    events::{self, redact},
+    card_store, events::{self, redact},
     git_tools::{GIT_TIMEOUT_SECS, git, git_out, is_hex_oid, parse_ts, rev_parse, safe_rev}, projects::{self, ProjectRepo},
-    proposals,
     records::card::{ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt}, todos::{Todo, Todos},
     util::{self, Lock, Result, iso_now},
 };
@@ -253,7 +252,7 @@ pub fn scan(root: &Path, force: bool) -> Result<Value> {
         if todos.is_empty() { continue; }
         let repos: Vec<ProjectRepo> = projects::list_for_domain(root, &d.id).unwrap_or_default().into_iter().filter(|r| r.exists && r.is_git).collect();
         if repos.is_empty() { continue; }
-        let props = proposals::read_domain_proposals(root, &d.id);
+        let props = card_store::read_domain_proposals(root, &d.id);
         for todo in todos {
             let (cands, unresolved) = candidates(root, &d.id, &repos, &todo, &props, &mut sticky, &mut seen_sessions);
             if !cands.is_empty() { work.push((d.id.clone(), todo, cands, unresolved)); }

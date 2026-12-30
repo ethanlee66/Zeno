@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    chat, chat_turns::{self, TurnBinding, TurnGuard}, next_input, proposals,
+    card_store, chat, chat_turns::{self, TurnBinding, TurnGuard}, next_input, proposals,
     records::chat::MAIN_SESSION_ID, runners::managed_cli,
     sessions::{self, queue as session_queue},
     testkit::{root_with_domains, set_external_runner, write_exec_script, write_repos},
@@ -209,7 +209,7 @@ fn dispatching_again_continues_the_same_session_of_a_to_do_and_of_a_topic() {
     let tid = e.todo("side", "比较三家供应商");
     let a = e.sent("s_disp05", json!({"todo_id": tid, "message": "先比价格"}));
     let b = e.sent("s_disp05", topic("调研"));
-    assert_eq!(proposals::read_domain_proposals(r, "side").len(), 2);
+    assert_eq!(card_store::read_domain_proposals(r, "side").len(), 2);
     for (first, item) in [(a, json!({"todo_id": tid, "message": "再比售后"})), (b.clone(), json!({"topic_id": b.child_id, "message": "再补一节"}))] {
         assert!(first.state == State::Running && e.session(&first).receipt.unwrap().turn == 0);
         e.finish(&first, "completed", "第一轮结论");
@@ -218,7 +218,7 @@ fn dispatching_again_continues_the_same_session_of_a_to_do_and_of_a_topic() {
         assert_eq!(e.session(&next).receipt.unwrap().turn, 1);
         assert_eq!(e.rec(&first.id).result.as_deref(), Some("第一轮结论"), "saved before the next turn");
     }
-    assert!(proposals::read_domain_proposals(r, "side").len() == 2 && store::children(r).len() == 2 && e.count("starts") == 2 && e.count("sends") == 2);
+    assert!(card_store::read_domain_proposals(r, "side").len() == 2 && store::children(r).len() == 2 && e.count("starts") == 2 && e.count("sends") == 2);
     // The agent is told whose words these are; the conversation shows the plain message.
     let sent = fs::read_to_string(r.join("sends/0")).unwrap();
     assert!(sent.contains("由 Zeno 转达") && sent.contains("再比售后"), "{sent}");
@@ -362,10 +362,10 @@ fn stop_recall_failure_a_finished_to_do_and_a_restart_each_settle_the_record() {
     assert!(late.state == State::NotStarted && late.reason == Some(validate::text(r, "todo_closed", &[])), "{late:?}");
     // The runner refuses to start: no session is left behind, and the owner may try again.
     fs::write(r.join("refuse"), "").unwrap();
-    let cards = proposals::read_domain_proposals(r, "side").len();
+    let cards = card_store::read_domain_proposals(r, "side").len();
     let failed = e.sent("s_disp09", topic("起不来"));
     assert!(failed.state == State::NotStarted && failed.reason.is_some() && failed.proposal_id.is_none(), "{failed:?}");
-    assert_eq!((e.child(&failed.child_id)["state"].clone(), proposals::read_domain_proposals(r, "side").len()), (json!("failed"), cards));
+    assert_eq!((e.child(&failed.child_id)["state"].clone(), card_store::read_domain_proposals(r, "side").len()), (json!("failed"), cards));
     fs::remove_file(r.join("refuse")).unwrap();
     let (code, out) = api::retry_api(r, &json!({"id": failed.id})).unwrap();
     assert_eq!(code, 200, "{out}");
@@ -482,10 +482,10 @@ fn a_listed_session_outlives_the_per_workspace_cap_and_reported_records_go_after
     let e = env(); let r = e.r();
     let d = e.sent("s_disp12", topic("老话题"));
     e.finish(&d, "completed", "老结论");
-    proposals::update_proposal(r, "side", d.proposal_id.as_deref().unwrap(), |p| { p.updated_at = "2020-01-01T00:00:00+08:00".into(); true }).unwrap();
+    card_store::update_proposal(r, "side", d.proposal_id.as_deref().unwrap(), |p| { p.updated_at = "2020-01-01T00:00:00+08:00".into(); true }).unwrap();
     let draft = |i: usize| proposals::create_session_proposal(r, proposals::CreateSessionProposalInput { domain: "side".into(), title: format!("占位 {i}"), prompt: "x".into(), ..Default::default() }).unwrap();
     for i in 0..85 { draft(i); }
-    assert!(proposals::read_domain_proposals(r, "side").len() <= 81);
+    assert!(card_store::read_domain_proposals(r, "side").len() <= 81);
     assert_eq!(e.child(&d.child_id)["state"], "completed");
     assert_eq!(e.session(&d).payload.title, "老话题");
     // Cleaned up only once reported; the topic stays and still says how it went.
