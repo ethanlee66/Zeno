@@ -106,7 +106,7 @@ pub(super) fn scan(root: &Path, reg: &Domains, collectors: &[sources::Collector]
     for col in collectors.iter().filter(|c| c.enabled() && c.kind == "feishu") {
         if out.held.contains_key(&col.domain) { continue; }
         let todos = store.list(&col.domain, false).unwrap_or_default();
-        for evidence in crate::sync::feishu::history::pending(root, col, &todos) {
+        for evidence in crate::proposals::feishu_replies::pending(root, col, &todos) {
             let id = evidence.key;
             let message_id = s(&evidence.row["id"]);
             out.all.push(id.clone());

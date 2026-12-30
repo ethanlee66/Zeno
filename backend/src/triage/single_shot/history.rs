@@ -1,7 +1,7 @@
 //! A separate, tool-less decision for historical evidence. Only a completion
 //! naming both the supplied to-do and its own reply index can be applied.
 use super::*;
-use crate::{sync::feishu::history::pending, untrusted};
+use crate::{proposals::feishu_replies::pending, untrusted};
 
 /// The outcome, and after a valid answer the IDs to record as reviewed.
 pub(super) fn review(

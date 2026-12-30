@@ -889,7 +889,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
     let domain_cols: Vec<_> = cols.iter().filter(|c| c.domain == domain && c.enabled()).collect();
     if is_background_run(api) && !api.mcp_actor.is_chat() && !api.mcp_binding.is_todo_ade() {
         let history = domain_cols.iter().filter(|c| c.kind == "feishu")
-            .flat_map(|col| crate::sync::feishu::history::pending(&api.root, col, &all_todos))
+            .flat_map(|col| crate::proposals::feishu_replies::pending(&api.root, col, &all_todos))
             .filter(|c| !reviewed.contains(&c.key) && !converted.contains(&s(&c.row["id"])));
         for c in history.take(limit.min(20)) {
             let Some(todo) = open_todos.iter_mut().find(|t| t["id"] == c.todo_id) else { continue };

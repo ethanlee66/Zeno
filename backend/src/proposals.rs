@@ -4,6 +4,7 @@
 mod create;
 pub mod design;
 mod draft;
+pub mod feishu_replies;
 mod followup;
 mod harvest;
 mod message_model;

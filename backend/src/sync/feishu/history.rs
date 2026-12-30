@@ -1,7 +1,7 @@
 //! One upgrade pass per connection. Keep the work list and unreviewed evidence
 //! outside the live inbox so old replies never count as new conversations.
 use super::*;
-use crate::{proposals, signals::Signals, todos::Todo, triage_ledger, util::arr};
+use crate::{signals::Signals, todos::Todo, triage_ledger, util::arr};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, path::PathBuf};
 
@@ -23,15 +23,15 @@ mod stamp {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Pass {
-    owner: String,
+pub(crate) struct Pass {
+    pub(crate) owner: String,
     #[serde(with = "stamp")]
     end: Stamp,
     unresolved: VecDeque<String>,
     resolve_next: bool,
     resolve_failures: u32,
     remaining: VecDeque<Chat>,
-    pending: Vec<Candidate>,
+    pub(crate) pending: Vec<Candidate>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -88,41 +88,15 @@ impl Candidate {
     }
 }
 
-fn path(root: &Path, col: &Collector) -> PathBuf {
+pub(crate) fn path(root: &Path, col: &Collector) -> PathBuf {
     let account = util::sha256(json!([col.domain, col.connection, col.config["profile"]]).to_string(), 20);
     root.join(col.out_rel()).join(format!("reply-backfill-v1-{account}.json"))
 }
 
-fn enabled(col: &Collector) -> bool {
+pub(crate) fn enabled(col: &Collector) -> bool {
     col.enabled()
         && cfg_bool(&col.config, "follow_open_todo_chats", true)
         && cfg_i64(&col.config, "max_followup_chats", 10) > 0
-}
-
-/// Revalidate at dispatch, including edits made since collection. Read-only:
-/// only sync (under sync.lock) advances the checkpoint.
-pub(crate) fn pending(root: &Path, col: &Collector, todos: &[Todo]) -> Vec<Candidate> {
-    if !enabled(col) {
-        return vec![];
-    }
-    let Ok(Some(pass)) = util::read_typed::<Pass>(&path(root, col)) else { return vec![] };
-    if pass.pending.is_empty() {
-        return vec![];
-    }
-    let profile = s(&col.config["profile"]);
-    let key = if profile.trim().is_empty() { "default" } else { profile.trim() };
-    let owner = s(&util::read_json(&root.join(SELF_CACHE))[key]["open_id"]);
-    if !owner.is_empty() && pass.owner != util::sha256(owner.trim(), 32) {
-        return vec![];
-    }
-    pass.pending
-        .into_iter()
-        .filter(|c| {
-            (c.row["chat_type"] != "p2p" || cfg_bool(&col.config, "collect_recent_messages", true))
-                && todos.iter().any(|t| c.matches(t))
-                && proposals::active_session_for_todo(root, &col.domain, &c.todo_id).is_none()
-        })
-        .collect()
 }
 
 pub(super) struct Scan<'a> {

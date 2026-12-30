@@ -35,7 +35,7 @@ fn sync_times(r: &Path, col: &Collector, times: usize, fetch: Fetch<'_>) -> Valu
 
 fn evidence(r: &Path, col: &Collector) -> Vec<Value> {
     let todos = Todos::new(r).list("personal", false).unwrap();
-    crate::sync::feishu::history::pending(r, col, &todos).into_iter().map(|c| c.row).collect()
+    crate::proposals::feishu_replies::pending(r, col, &todos).into_iter().map(|c| c.row).collect()
 }
 
 /// Times as `lark-cli` prints them: no seconds.
@@ -82,7 +82,7 @@ fn feishu_history_waits_for_live_messages_and_skips_protected_todos() {
         })
     };
     crate::sync::feishu::sync_with(r, &col, &mut json!({}), &Value::Null, &fetch, Some("ou_me")).unwrap();
-    let candidates = crate::sync::feishu::history::pending(r, &col, &store.list("personal", false).unwrap());
+    let candidates = crate::proposals::feishu_replies::pending(r, &col, &store.list("personal", false).unwrap());
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].todo_id, id);
     util::write_json(
@@ -172,7 +172,7 @@ fn feishu_history_retries_and_resumes_direct_chat_pages_then_retires_evidence() 
     };
     let sync = || crate::sync::feishu::sync_with(r, &col, &mut json!({}), &Value::Null, &fetch, Some("ou_me")).unwrap();
     let store = Todos::new(r);
-    let pending = || crate::sync::feishu::history::pending(r, &col, &store.list("personal", false).unwrap());
+    let pending = || crate::proposals::feishu_replies::pending(r, &col, &store.list("personal", false).unwrap());
     let failed = sync();
     assert_eq!((&failed["incomplete"], &failed["cursor_ok"]), (&json!(false), &json!(true)));
     assert_eq!(failed["warnings"], json!(["todo_reply_backfill: timeout"]));
@@ -230,7 +230,7 @@ fn feishu_history_quoted_reply_is_scoped_to_owner_source_and_unchanged_todo() {
     };
     let sync =
         |col| crate::sync::feishu::sync_with(r, col, &mut json!({}), &Value::Null, &fetch, Some("ou_me")).unwrap();
-    let pending = || crate::sync::feishu::history::pending(r, &col, &store.list("personal", false).unwrap());
+    let pending = || crate::proposals::feishu_replies::pending(r, &col, &store.list("personal", false).unwrap());
     let mut off = col.clone();
     off.config["follow_open_todo_chats"] = json!(false);
     sync(&off);
