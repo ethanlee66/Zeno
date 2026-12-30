@@ -8,7 +8,7 @@
 use crate::{
     base::util::{self, Lock, Result, s},
     data::{
-        attachment_store::{CACHE, LOCK, Located, MANIFEST, base, blob_path, cache_dirs_for, clean_name, domain_ok, ensure_private_dir, ext_of, read_manifest, read_metas, read_regular, store_in, upsert_manifest, valid_dir_name, write_manifest},
+        attachment_store::{CACHE, LOCK, Located, MANIFEST, StoreLimits, TMP, base, blob_path, cache_dirs_for, clean_name, domain_ok, ensure_private_dir, ext_of, publish_staged, read_manifest, read_metas, read_regular, stage_bytes, stage_dir, stage_verified_copy, store_in, upsert_manifest, valid_dir_name, write_manifest},
         evidence, records::task::Candidate, todos::Todos,
     },
     channels::sync::plugin::{self, Fetched},
@@ -30,7 +30,6 @@ pub use crate::data::attachment_store::{
     store_upload, valid_attachment_id,
 };
 
-const TMP: &str = "_tmp";
 /// Mail cache lifetime after the message was triaged.
 pub const CACHE_TTL_HOURS: i64 = 24;
 /// Mail cache hard cap for messages that are never triaged.
@@ -54,20 +53,34 @@ fn parse_at(v: &str) -> Option<DateTime<FixedOffset>> { DateTime::parse_from_rfc
 pub type Runner<'a> = &'a dyn Fn(&[String], &Path) -> Result<()>;
 
 /// Makes the attachments of `source_id` available to `domain` (todo created / card drafted): the message must
-/// resolve to exactly that domain (`evidence`), then mail attachments are copied from the cache, Feishu files are
-/// downloaded once, WeChat goes through [`collect_wechat`]. Returns what the domain now has for the source.
+/// resolve to exactly that domain (`evidence`), then mail attachments are copied from the cache (or refetched on
+/// demand via IMAP/EWS when expired/missing), Feishu files are downloaded once, WeChat goes through
+/// [`collect_wechat`]. Returns what the domain now has for the source.
 pub fn reference(root: &Path, source_id: &str, domain: &str) -> Result<SourceAttachments> {
-    let run = |args: &[String], cwd: &Path| -> Result<()> {
+    reference_with_mode(root, source_id, domain, &default_lark_runner(root), false)
+}
+
+/// Like [`reference`], but bypasses retry cooldowns and propagates live mail refetch errors (used by explicit
+/// owner refresh and `zeno_fetch_message_attachments`).
+pub fn reference_force(root: &Path, source_id: &str, domain: &str) -> Result<SourceAttachments> {
+    reference_with_mode(root, source_id, domain, &default_lark_runner(root), true)
+}
+
+fn default_lark_runner(root: &Path) -> impl Fn(&[String], &Path) -> Result<()> + '_ {
+    move |args: &[String], cwd: &Path| -> Result<()> {
         let mut cmd = vec!["lark-cli".to_string()];
         cmd.extend_from_slice(args);
         let out = crate::base::runtime::run(root, &cmd, DOWNLOAD_TIMEOUT_SECS, Some(cwd), None);
         // Only the exit code: lark-cli output may echo message data.
         if out.code == 0 { Ok(()) } else { Err(format!("lark-cli rc={}", out.code)) }
-    };
-    reference_with(root, source_id, domain, &run)
+    }
 }
 
 pub fn reference_with(root: &Path, source_id: &str, domain: &str, run: Runner) -> Result<SourceAttachments> {
+    reference_with_mode(root, source_id, domain, run, false)
+}
+
+fn reference_with_mode(root: &Path, source_id: &str, domain: &str, run: Runner, force: bool) -> Result<SourceAttachments> {
     let sid = source_id.trim();
     let kind = kind_of(sid).ok_or("该来源类型不支持附件")?;
     if !domain_ok(root, domain) { return Err(format!("unknown domain: {domain}")); }
@@ -82,8 +95,8 @@ pub fn reference_with(root: &Path, source_id: &str, domain: &str, run: Runner) -
     if row_domain != domain { return Err("附件的来源消息不在这个工作区".into()); }
     if collection_blocked(root) { return Ok(blocked_view(sid, kind, &row)); }
     match kind {
-        KIND_MAIL => reference_mail(root, domain, sid, &row, &dir)?,
-        KIND_FEISHU => reference_feishu(root, domain, sid, &row, &dir, run)?,
+        KIND_MAIL => reference_mail(root, domain, sid, &row, &dir, if force { MailFetchMode::ForceRemote } else { MailFetchMode::AutoRemote })?,
+        KIND_FEISHU => reference_feishu(root, domain, sid, &row, &dir, run, force)?,
         _ => collect_wechat(root, domain, sid, &row)?,
     }
     Ok(list(root, domain, sid))
@@ -91,7 +104,7 @@ pub fn reference_with(root: &Path, source_id: &str, domain: &str, run: Runner) -
 
 /// Fast local-only attachment lookup for passive UI previews (`GET /api/todos/attachments` without `refresh=1`):
 /// copies cached mail attachments and inspects local WeChat / already-collected Feishu directories, but never spawns
-/// external `lark-cli` network downloads on list navigation.
+/// external `lark-cli` or IMAP/EWS network downloads on list navigation.
 pub fn inspect_local(root: &Path, source_id: &str, domain: &str) -> Result<SourceAttachments> {
     let sid = source_id.trim();
     let kind = kind_of(sid).ok_or("该来源类型不支持附件")?;
@@ -106,7 +119,7 @@ pub fn inspect_local(root: &Path, source_id: &str, domain: &str) -> Result<Sourc
     if row_domain != domain { return Err("附件的来源消息不在这个工作区".into()); }
     if collection_blocked(root) { return Ok(blocked_view(sid, kind, &row)); }
     match kind {
-        KIND_MAIL => reference_mail(root, domain, sid, &row, &dir)?,
+        KIND_MAIL => reference_mail(root, domain, sid, &row, &dir, MailFetchMode::LocalOnly)?,
         KIND_WECHAT => {
             // Uncollected message of a collector plugin: preview without starting the program.
             if read_manifest(&dir).is_none() && !plugin::can_fetch(root, &row) {
@@ -137,30 +150,148 @@ fn blocked_view(sid: &str, kind: &str, row: &Value) -> SourceAttachments {
     }
 }
 
-fn reference_mail(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Path) -> Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MailFetchMode { LocalOnly, AutoRemote, ForceRemote }
+
+fn mail_retry_due(m: &Manifest) -> bool {
+    // Old `too_large` / `expired` entries can now be fetched without a size cap; `not_found` waits a few minutes.
+    if m.unavailable.iter().any(|u| matches!(u.reason.as_str(), REASON_EXPIRED | REASON_TOO_LARGE)) {
+        return true;
+    }
+    m.unavailable.iter().any(|u| u.reason == REASON_NOT_FOUND)
+        && parse_at(&m.collected_at).is_none_or(|t| now() - t >= Duration::minutes(RETRY_MINUTES))
+}
+
+fn mail_listed_unavailable(row: &Value, reason: &str) -> Vec<Unavailable> {
+    row["attachments"].as_array().into_iter().flatten()
+        .map(|a| Unavailable { name: clean_name(&s(&a["name"])), size: a["size"].as_u64().unwrap_or(0), reason: reason.into() })
+        .collect()
+}
+
+fn store_fetched_mail_parts(root: &Path, domain: &str, sid: &str, dir: &Path, parts: Vec<Part>) -> Result<()> {
+    // Hash and write fetched payloads into a private temp dir outside `attachments.lock`.
+    let tmp = stage_dir(root).map_err(|r| format!("无法创建附件暂存目录：{r}"))?;
+    let (mut staged, mut missing) = (vec![], vec![]);
+    for (i, p) in parts.into_iter().enumerate() {
+        match p.bytes {
+            Some(b) => match stage_bytes(tmp.path(), &p.name, &b, Match::exact(), i) {
+                Ok(sb) => staged.push(sb),
+                Err(r) => missing.push(Unavailable { name: clean_name(&p.name), size: p.size, reason: r.into() }),
+            },
+            None => missing.push(Unavailable { name: clean_name(&p.name), size: p.size, reason: p.reason.unwrap_or_else(|| REASON_NOT_FOUND.into()) }),
+        }
+    }
     let _lock = Lock::acquire(root, LOCK)?;
-    let caches: Vec<(PathBuf, Manifest)> = cache_dirs_for(root, sid).into_iter()
-        .filter_map(|d| read_manifest(&d).filter(|m| m.source_id == sid && m.domain == domain).map(|m| (d, m))).collect();
-    if caches.is_empty() {
-        if read_manifest(dir).is_none() {
-            let listed: Vec<Unavailable> = row["attachments"].as_array().into_iter().flatten()
-                .map(|a| Unavailable { name: clean_name(&s(&a["name"])), size: a["size"].as_u64().unwrap_or(0), reason: REASON_EXPIRED.into() }).collect();
-            if !listed.is_empty() { upsert_manifest(dir, sid, KIND_MAIL, domain, listed)?; }
+    ensure_private_dir(dir)?;
+    for sb in &staged {
+        if let Err(r) = publish_staged(dir, sid, KIND_MAIL, sb, StoreLimits::SOURCE) {
+            missing.push(Unavailable { name: sb.name.clone(), size: sb.size, reason: r.into() });
         }
-        return Ok(());
     }
-    let mut missing = vec![];
-    for (cdir, man) in caches {
-        for m in read_metas(&cdir).into_iter().filter(|m| m.source_id == sid) {
-            let copied = read_regular(&blob_path(&cdir, &m), MAX_FILE_BYTES)
-                .and_then(|b| if util::sha256(&b, 64) == m.sha256 { Ok(b) } else { Err(REASON_NOT_FOUND) })
-                .and_then(|b| store_in(dir, sid, KIND_MAIL, &m.original_name, &b, m.matched.clone(), Some(MAX_PER_MESSAGE)));
-            if let Err(r) = copied { missing.push(Unavailable { name: m.original_name.clone(), size: m.size, reason: r.into() }); }
+    let mut man = read_manifest(dir).unwrap_or_else(|| Manifest {
+        source_id: sid.trim().into(), source_kind: KIND_MAIL.into(), domain: domain.into(), collected_at: util::iso_now(), ..Default::default()
+    });
+    man.collected_at = util::iso_now();
+    man.unavailable = missing;
+    write_manifest(dir, &man)
+}
+
+fn reference_mail(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Path, mode: MailFetchMode) -> Result<()> {
+    let has_listed = row["attachments"].as_array().is_some_and(|a| !a.is_empty());
+    // Step 1 (brief lock): snapshot cache entries that need copying into `dir`.
+    let (to_copy, cache_missing, has_caches): (Vec<(PathBuf, Meta)>, Vec<Unavailable>, bool) = {
+        let _lock = Lock::acquire(root, LOCK)?;
+        let caches: Vec<(PathBuf, Manifest)> = cache_dirs_for(root, sid).into_iter()
+            .filter_map(|d| read_manifest(&d).filter(|m| m.source_id == sid && m.domain == domain).map(|m| (d, m))).collect();
+        let existing_shas: HashSet<String> = read_metas(dir).into_iter().map(|m| m.sha256).collect();
+        let (mut to_copy, mut missing) = (vec![], vec![]);
+        for (cdir, man) in &caches {
+            for m in read_metas(cdir).into_iter().filter(|m| m.source_id == sid) {
+                if !existing_shas.contains(&m.sha256) {
+                    to_copy.push((blob_path(cdir, &m), m));
+                }
+            }
+            missing.extend(man.unavailable.clone());
         }
-        missing.extend(man.unavailable);
+        (to_copy, missing, !caches.is_empty())
+    };
+    // Step 2 (outside `attachments.lock`): read, hash-verify, and stage large cached blobs into a private temp dir.
+    let mut staged = vec![];
+    let mut missing = cache_missing;
+    let _stage_tmp = if !to_copy.is_empty() {
+        let tmp = stage_dir(root).map_err(|r| format!("无法创建附件暂存目录：{r}"))?;
+        for (i, (src_blob, m)) in to_copy.into_iter().enumerate() {
+            match stage_verified_copy(&src_blob, tmp.path(), &m, i) {
+                Ok(sb) => staged.push(sb),
+                Err(r) => missing.push(Unavailable { name: m.original_name, size: m.size, reason: r.into() }),
+            }
+        }
+        Some(tmp)
+    } else {
+        None
+    };
+    // Step 3 (brief lock): atomically publish staged blobs & manifest, then check if remote refetch is needed.
+    let needs_remote = {
+        let _lock = Lock::acquire(root, LOCK)?;
+        if has_caches {
+            for sb in &staged {
+                if let Err(r) = publish_staged(dir, sid, KIND_MAIL, sb, StoreLimits::SOURCE) {
+                    missing.push(Unavailable { name: sb.name.clone(), size: sb.size, reason: r.into() });
+                }
+            }
+            upsert_manifest(dir, sid, KIND_MAIL, domain, missing)?;
+        }
+        let man = read_manifest(dir);
+        let items = read_metas(dir);
+        let complete = man.as_ref().is_some_and(|m| m.unavailable.is_empty()) && (!items.is_empty() || !has_listed);
+        if complete || (!has_listed && mode != MailFetchMode::ForceRemote) {
+            false
+        } else {
+            match mode {
+                MailFetchMode::LocalOnly => {
+                    if man.is_none() && has_listed {
+                        upsert_manifest(dir, sid, KIND_MAIL, domain, mail_listed_unavailable(row, REASON_EXPIRED))?;
+                    }
+                    false
+                }
+                MailFetchMode::AutoRemote => {
+                    let due = man.as_ref().is_none_or(mail_retry_due);
+                    if due && crate::channels::sync::mail::fetch::has_collector(root, domain, row) {
+                        true
+                    } else {
+                        if man.is_none() && has_listed {
+                            upsert_manifest(dir, sid, KIND_MAIL, domain, mail_listed_unavailable(row, REASON_EXPIRED))?;
+                        }
+                        false
+                    }
+                }
+                MailFetchMode::ForceRemote => has_listed || items.is_empty(),
+            }
+        }
+    };
+    if !needs_remote { return Ok(()); }
+
+    // Network I/O runs strictly outside `attachments.lock`.
+    match crate::channels::sync::mail::fetch::fetch_record_attachments(root, domain, row) {
+        Ok(parts) => store_fetched_mail_parts(root, domain, sid, dir, parts),
+        Err(err) => {
+            let _lock = Lock::acquire(root, LOCK)?;
+            let mut man = read_manifest(dir).unwrap_or_else(|| Manifest {
+                source_id: sid.trim().into(), source_kind: KIND_MAIL.into(), domain: domain.into(), collected_at: util::iso_now(), ..Default::default()
+            });
+            man.collected_at = util::iso_now();
+            if man.unavailable.is_empty() && read_metas(dir).is_empty() && has_listed {
+                man.unavailable = mail_listed_unavailable(row, REASON_NOT_FOUND);
+            }
+            let _ = ensure_private_dir(dir).and_then(|_| write_manifest(dir, &man));
+            if mode == MailFetchMode::ForceRemote {
+                Err(err)
+            } else {
+                crate::base::events::log_warn(root, &format!("mail attachment refetch skipped ({sid}): {}", crate::base::events::redact(&err, 160)));
+                Ok(())
+            }
+        }
     }
-    upsert_manifest(dir, sid, KIND_MAIL, domain, missing)?;
-    Ok(())
 }
 
 /// A downloadable resource named in a Feishu message.
@@ -199,11 +330,7 @@ fn feishu_profile(root: &Path, domain: &str) -> String {
 }
 
 /// A private, empty working directory for a program that writes the files it was asked for; deleted when dropped.
-fn download_dir(root: &Path) -> std::result::Result<tempfile::TempDir, &'static str> {
-    let tmp_base = base(root).join(TMP);
-    ensure_private_dir(&tmp_base).map_err(|_| REASON_NOT_FOUND)?;
-    tempfile::Builder::new().prefix("dl-").tempdir_in(&tmp_base).map_err(|_| REASON_NOT_FOUND)
-}
+fn download_dir(root: &Path) -> std::result::Result<tempfile::TempDir, &'static str> { stage_dir(root) }
 
 /// Downloads one resource into a private temp dir (lark-cli writes into its working directory) and reads the file.
 fn download_feishu(root: &Path, run: Runner, profile: &str, message_id: &str, r: &FeishuResource) -> std::result::Result<(String, Vec<u8>), &'static str> {
@@ -216,7 +343,7 @@ fn download_feishu(root: &Path, run: Runner, profile: &str, message_id: &str, r:
         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect();
     files.sort();
     let (fname, path) = files.into_iter().next().ok_or(REASON_NOT_FOUND)?;
-    let bytes = read_regular(&path, MAX_FILE_BYTES)?;
+    let bytes = read_regular(&path, None)?;
     // Images carry no name in the message: keep the downloaded file's extension.
     let name = if r.image && !r.name.contains('.') { format!("{}.{}", r.name, ext_of(&fname)) } else { r.name.clone() };
     Ok((name, bytes))
@@ -228,9 +355,9 @@ fn feishu_retry_due(m: &Manifest) -> bool {
         && parse_at(&m.collected_at).is_none_or(|t| now() - t >= Duration::minutes(RETRY_MINUTES))
 }
 
-fn reference_feishu(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Path, run: Runner) -> Result<()> {
+fn reference_feishu(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Path, run: Runner, force: bool) -> Result<()> {
     let earlier = read_manifest(dir);
-    if earlier.as_ref().is_some_and(|m| !feishu_retry_due(m)) { return Ok(()); }
+    if !force && earlier.as_ref().is_some_and(|m| !feishu_retry_due(m)) { return Ok(()); }
     let message_id = s(&row["id"]);
     if !message_id.starts_with("om_") || message_id.len() > 128 || !message_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
         return Err("飞书消息 id 无效".into());
@@ -254,7 +381,7 @@ fn reference_feishu(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Pat
         write_manifest(dir, &m)?;
     }
     for (name, bytes) in fetched {
-        if let Err(r) = store_in(dir, sid, KIND_FEISHU, &name, &bytes, Match::exact(), Some(MAX_PER_MESSAGE)) {
+        if let Err(r) = store_in(dir, sid, KIND_FEISHU, &name, &bytes, Match::exact(), StoreLimits::SOURCE) {
             missing.push(Unavailable { name: clean_name(&name), size: bytes.len() as u64, reason: r.into() });
         }
     }
@@ -384,17 +511,34 @@ fn same_row_speaker(a: &Value, b: &Value) -> bool {
 ///   [`select_sibling_files`] against `text`.
 /// - Image / screenshot messages of the same chat and domain: picked when sent in a tight ±10 min burst by the same
 ///   speaker as the source message, or within ±24 h when `text` mentions screenshots / images ([`has_image_word`]).
+/// - Other emails in the same mail thread (`thread_key` + `account`) and domain that carry attachments.
 ///
 /// Source ids already in `source_ids` or `known` (their files are there, so they take no place) are never returned.
 pub fn sibling_sources(root: &Path, domain: &str, source_ids: &[String], text: &str, known: &[&str]) -> Vec<String> {
     let mut cands: Vec<SiblingFile> = vec![];
     let mut img_cands: Vec<(u64, bool, String)> = vec![];
+    let mut mail_cands: Vec<String> = vec![];
     let mut stored_cache: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     let mut is_stored = |rid: &str| -> bool {
         *stored_cache.entry(rid.to_string()).or_insert_with(|| !list(root, domain, rid).items.is_empty())
     };
     let wants_images = has_image_word(text);
     let own: HashSet<&str> = source_ids.iter().map(|s| s.trim()).chain(known.iter().copied()).collect();
+    for sid in source_ids.iter().map(|s| s.trim()).filter(|s| kind_of(s) == Some(KIND_MAIL)) {
+        let Some((sib_domain, rows)) = evidence::mail_thread_siblings(root, sid) else { continue };
+        if sib_domain != domain { continue; }
+        for row in rows {
+            let rid = s(&row["id"]).trim().to_string();
+            if rid.is_empty() || own.contains(rid.as_str()) || mail_cands.contains(&rid) { continue; }
+            let has_att = row["attachments"].as_array().is_some_and(|a| !a.is_empty())
+                || is_stored(&rid)
+                || !cache_dirs_for(root, &rid).is_empty();
+            if has_att {
+                mail_cands.push(rid);
+                if mail_cands.len() >= MAX_PER_MESSAGE { break; }
+            }
+        }
+    }
     for sid in source_ids.iter().map(|s| s.trim()).filter(|s| matches!(kind_of(s), Some(KIND_WECHAT | KIND_FEISHU))) {
         let Some(n) = evidence::chat_neighbours(root, sid, SIBLING_WINDOW_SECS) else { continue };
         if n.domain != domain { continue; }
@@ -426,6 +570,9 @@ pub fn sibling_sources(root: &Path, domain: &str, source_ids: &[String], text: &
     let mut out = select_sibling_files(&cands, text, MAX_SIBLING_FILES);
     img_cands.sort_by(|a, b| (!a.1, a.0, &a.2).cmp(&(!b.1, b.0, &b.2)));
     for (_, _, rid) in img_cands.into_iter().take(MAX_SIBLING_IMAGES) {
+        if !out.contains(&rid) { out.push(rid); }
+    }
+    for rid in mail_cands {
         if !out.contains(&rid) { out.push(rid); }
     }
     out
@@ -462,7 +609,7 @@ pub(crate) fn settle(r: Result<Meta>) -> Result<()> {
 pub(crate) fn store_candidates(root: &Path, domain: &str, sid: &str, label: &str, files: Vec<Located>) -> Result<()> {
     let (mut listed, mut too_large): (Vec<(Located, Candidate)>, u64) = (vec![], 0);
     for f in files {
-        let bytes = match read_regular(&f.path, MAX_FILE_BYTES) {
+        let bytes = match read_regular(&f.path, Some(MAX_FILE_BYTES)) {
             Ok(b) => b,
             Err(REASON_TOO_LARGE) => { too_large = too_large.max(fs::symlink_metadata(&f.path).map_or(0, |m| m.len())); continue; }
             Err(_) => continue,
@@ -619,14 +766,24 @@ fn sweep_references(root: &Path) -> usize {
     for d in &reg.domains {
         let Ok(todos) = Todos::new(root).list(&d.id, false) else { continue };
         let mut seen: HashSet<String> = HashSet::new();
-        for sid in todos.iter().filter(|t| !t.done && !t.rejected).flat_map(|t| t.source_ids.iter()) {
-            if !seen.insert(sid.clone()) || collected(root, &d.id, sid) { continue; }
-            let go = match kind_of(sid) {
-                Some(KIND_MAIL) => !cache_dirs_for(root, sid).is_empty(),
-                Some(_) if downloads < SWEEP_DOWNLOADS_PER_TICK => { downloads += 1; true }
-                _ => false,
+        for t in todos.iter().filter(|t| !t.done && !t.rejected) {
+            let mail_sibs: Vec<String> = if t.source_ids.iter().any(|s| kind_of(s) == Some(KIND_MAIL)) {
+                sibling_sources(root, &d.id, &t.source_ids, "", &[])
+                    .into_iter()
+                    .filter(|s| kind_of(s) == Some(KIND_MAIL))
+                    .collect()
+            } else {
+                vec![]
             };
-            if go && reference(root, sid, &d.id).is_ok() { done += 1; }
+            for sid in t.source_ids.iter().chain(mail_sibs.iter()) {
+                if !seen.insert(sid.clone()) || collected(root, &d.id, sid) { continue; }
+                let go = match kind_of(sid) {
+                    Some(KIND_MAIL) => !cache_dirs_for(root, sid).is_empty(),
+                    Some(_) if downloads < SWEEP_DOWNLOADS_PER_TICK => { downloads += 1; true }
+                    _ => false,
+                };
+                if go && reference(root, sid, &d.id).is_ok() { done += 1; }
+            }
         }
     }
     done

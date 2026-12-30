@@ -213,6 +213,7 @@ pub(crate) fn build_turn_args(
             "mcp__zeno__zeno_attach_artifact",
             "mcp__zeno__zeno_show_html",
             "mcp__zeno__zeno_get_message_context",
+            "mcp__zeno__zeno_fetch_message_attachments",
             "mcp__zeno__zeno_get_inbox",
             "mcp__zeno__zeno_search_wechat",
             "mcp__zeno__zeno_search_history",

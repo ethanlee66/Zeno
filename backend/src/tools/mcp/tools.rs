@@ -218,6 +218,9 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
     if name == "zeno_save_note" && is_background_run(api) {
         return Ok(error("保存笔记仅限对话：后台运行（巡检 / 分拣 / 预执行）不能写入 Obsidian 笔记"));
     }
+    if name == "zeno_fetch_message_attachments" && is_background_run(api) && !api.mcp_binding.is_todo_ade() && api.mcp_binding.session_id.is_none() {
+        return Ok(error("拉取消息附件仅限对话与任务会话：后台巡检 / 分拣不可调用"));
+    }
     if matches!(name, "zeno_get_setup" | "zeno_configure_domains" | "zeno_configure_source" | "zeno_test_source") {
         if !is_chat_run(api) {
             return Ok(error("域与信源配置工具仅限 Ask Zeno 对话调用，后台运行（巡检 / 分拣 / 预执行）不可调用"));
@@ -299,6 +302,7 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
                 "zeno_get_inbox" => inbox(api, &domain, args),
                 "zeno_search_wechat" => search(api, &domain, args),
                 "zeno_get_message_context" => message_context(api, &domain, args),
+                "zeno_fetch_message_attachments" => super::attachments::fetch_message_attachments(api, &domain, args),
                 "zeno_search_history" => search_history(api, &domain, args),
                 "zeno_read_note" => read_note(api, &domain, args),
                 "zeno_save_note" => save_note(api, &domain, args),

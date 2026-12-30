@@ -151,7 +151,7 @@ fn resolve_local(root: &Path, raw: &str) -> Result<(InputRef, PathBuf)> {
 }
 
 /// A collected source-message attachment (or owner-uploaded Todo workbench file `upload:<todo_id>`): only from
-/// `state/attachments/<card domain>/` (the store is per domain), regular file, ≤ 20 MB.
+/// `state/attachments/<card domain>/` (the store is per domain), regular file. Source attachments carry no 20 MB cap.
 fn resolve_source(root: &Path, domain: &str, r: &InputRef) -> Result<(InputRef, PathBuf)> {
     let is_owner_upload = r.source_id.trim().starts_with("upload:");
     if !is_owner_upload && crate::channels::attachments::collection_blocked(root) {
@@ -159,7 +159,6 @@ fn resolve_source(root: &Path, domain: &str, r: &InputRef) -> Result<(InputRef, 
     }
     let (meta, path) = crate::channels::attachments::lookup(root, domain, &r.source_id, &r.attachment_id)
         .ok_or("来源附件不存在、已过期或属于其他工作区")?;
-    if meta.size > INPUT_FILE_MAX_BYTES { return Err(format!("附件「{}」超过 20 MB 上限", meta.original_name)); }
     let third_party = meta.source_kind != crate::channels::attachments::KIND_UPLOAD;
     Ok((InputRef {
         kind: INPUT_SOURCE.into(), source_id: meta.source_id, attachment_id: meta.sha256, source_kind: meta.source_kind,
@@ -302,12 +301,12 @@ pub fn input_file_names(refs: &[InputRef]) -> Vec<String> {
     }).collect()
 }
 
-/// Copies one regular file (never through a symlink; the opened inode must be the one that was checked), at most
-/// `max` bytes, into a new file (`readonly` = 0444/read-only, else private 0600). Returns (bytes, sha256 hex).
-fn copy_regular(src: &Path, dest: &Path, max: u64, readonly: bool) -> Result<(u64, String)> {
+/// Copies one regular file (never through a symlink; the opened inode must be the one that was checked), optionally
+/// capped at `max` bytes, into a new file (`readonly` = 0444/read-only, else private 0600). Returns (bytes, sha256 hex).
+fn copy_regular(src: &Path, dest: &Path, max: Option<u64>, readonly: bool) -> Result<(u64, String)> {
     let md = fs::symlink_metadata(src).map_err(|e| format!("读取 {} 失败：{e}", src.display()))?;
     if !md.is_file() { return Err(format!("不是普通文件：{}", src.display())); }
-    if md.len() > max { return Err(format!("文件超过大小上限：{}", src.display())); }
+    if let Some(limit) = max && md.len() > limit { return Err(format!("文件超过大小上限：{}", src.display())); }
     let mut f = crate::base::platform::open_regular_nofollow(src).map_err(|e| format!("读取 {} 失败：{e}", src.display()))?;
     let fmd = f.metadata().map_err(|e| e.to_string())?;
     if !crate::base::platform::file_identity_matches(&md, &fmd) { return Err(format!("文件在复制时被替换：{}", src.display())); }
@@ -319,7 +318,7 @@ fn copy_regular(src: &Path, dest: &Path, max: u64, readonly: bool) -> Result<(u6
             let n = f.read(&mut buf).map_err(|e| e.to_string())?;
             if n == 0 { break; }
             total += n as u64;
-            if total > max { return Err(format!("文件超过大小上限：{}", src.display())); }
+            if let Some(limit) = max && total > limit { return Err(format!("文件超过大小上限：{}", src.display())); }
             hasher.update(&buf[..n]);
             out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
         }
@@ -344,7 +343,8 @@ pub fn prepare_inputs_dir(root: &Path, domain: &str, inputs_dir: &Path, refs: &[
     for (r, name) in resolved.iter().zip(input_file_names(&resolved)) {
         let (_, src) = source_of(root, domain, r)?;
         let dest = inputs_dir.join(&name);
-        let (_, sha) = copy_regular(&src, &dest, INPUT_FILE_MAX_BYTES, true)?;
+        let limit = (r.kind != INPUT_SOURCE).then_some(INPUT_FILE_MAX_BYTES);
+        let (_, sha) = copy_regular(&src, &dest, limit, true)?;
         if r.kind == INPUT_SOURCE && sha != r.attachment_id {
             let _ = fs::remove_file(&dest);
             return Err(format!("来源附件「{}」内容与记录不一致，已拒绝", r.name));
@@ -383,7 +383,8 @@ pub fn append_inputs_to_dir(
         let r = &combined[idx];
         let (_, src) = source_of(root, domain, r)?;
         let dest = inputs_dir.join(&all_names[idx]);
-        let (_, sha) = copy_regular(&src, &dest, INPUT_FILE_MAX_BYTES, true)?;
+        let limit = (r.kind != INPUT_SOURCE).then_some(INPUT_FILE_MAX_BYTES);
+        let (_, sha) = copy_regular(&src, &dest, limit, true)?;
         if r.kind == INPUT_SOURCE && sha != r.attachment_id {
             let _ = fs::remove_file(&dest);
             return Err(format!("来源附件「{}」内容与记录不一致，已拒绝", r.name));
@@ -627,7 +628,7 @@ pub fn archive(root: &Path, domain: &str, proposal_id: &str, session_dir: &Path)
         let mut f = DeliveryFile { index: i + 1, name: rel, size, ..Default::default() };
         if i < MAX_DELIVERY_FILES && out.stored_bytes + size <= cap && fs::create_dir_all(&files_dir).is_ok() {
             let target = files_dir.join(f.index.to_string());
-            if let Ok((n, sha)) = copy_regular(&path, &target, cap - out.stored_bytes, false) {
+            if let Ok((n, sha)) = copy_regular(&path, &target, Some(cap - out.stored_bytes), false) {
                 (f.size, f.sha256, f.stored) = (n, sha, true);
                 f.suspected_secret = looks_secret(&target, n);
                 out.stored_bytes += n;

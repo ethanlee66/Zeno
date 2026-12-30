@@ -183,7 +183,7 @@ pub const ENV_UNBOUND: &str = "ZENO_MCP_UNBOUND";
 
 pub const TOOL_NAMES: &[&str] = &[
     "zeno_status", "zeno_sync", "zeno_list_domains", "zeno_get_inbox",
-    "zeno_search_wechat", "zeno_get_message_context", "zeno_get_todos", "zeno_add_todo", "zeno_complete_todo",
+    "zeno_search_wechat", "zeno_get_message_context", "zeno_fetch_message_attachments", "zeno_get_todos", "zeno_add_todo", "zeno_complete_todo",
     "zeno_update_todo", "zeno_attach_artifact",
     "zeno_propose_memory", "zeno_propose_skill", "zeno_get_memory",
     "zeno_search_history", "zeno_search_notes", "zeno_read_note", "zeno_save_note",

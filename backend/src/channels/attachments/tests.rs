@@ -357,3 +357,85 @@ fn feishu_markdown_inline_images_sibling_screenshots_and_todo_uploads_work() {
     }
     assert!(list(r, "work", &format!("upload:{tid}")).items.len() > MAX_PER_MESSAGE);
 }
+
+#[test]
+fn large_mail_attachments_have_no_20mb_cap_and_mail_thread_siblings_are_discovered() {
+    let tmp = root();
+    let r = tmp.path();
+    let parent_id = "mail:111111111111";
+    let reply_id = "mail:222222222222";
+    let other_thread_id = "mail:333333333333";
+    let side_same_thread = "mail:444444444444";
+    mail_snapshot(r, "inbox/work", json!([
+        {
+            "id": parent_id, "account": "main", "folder": "INBOX", "thread_key": "thr_v13",
+            "date": "2026-12-10T09:00:00+08:00", "subject": "V1.3 需求包",
+            "attachments": [{"name": "V1.3.zip", "size": 22_000_000}]
+        },
+        {
+            "id": reply_id, "account": "main", "folder": "INBOX", "thread_key": "thr_v13",
+            "date": "2026-12-10T10:00:00+08:00", "subject": "Re: V1.3 需求包",
+            "attachments": []
+        },
+        {
+            "id": other_thread_id, "account": "main", "folder": "INBOX", "thread_key": "thr_other",
+            "date": "2026-12-10T10:30:00+08:00", "subject": "别的主题",
+            "attachments": [{"name": "other.pdf", "size": 100}]
+        },
+    ]));
+    mail_snapshot(r, "inbox/side", json!([
+        {
+            "id": side_same_thread, "account": "main", "folder": "INBOX", "thread_key": "thr_v13",
+            "date": "2026-12-10T09:30:00+08:00", "subject": "跨域同线程",
+            "attachments": [{"name": "secret.pdf", "size": 100}]
+        }
+    ]));
+    util::write_json(&r.join("inbox/work/mail/other_box/latest.json"), &json!({"messages": [
+        {
+            "id": "mail:555555555555", "account": "other_box", "folder": "INBOX", "thread_key": "thr_v13",
+            "date": "2026-12-10T09:15:00+08:00", "subject": "同域另一邮箱同线程",
+            "attachments": [{"name": "other_box.pdf", "size": 100}]
+        },
+        {
+            "id": "mail:666666666666", "account": "", "folder": "INBOX", "thread_key": "thr_v13",
+            "date": "2026-12-10T09:20:00+08:00", "subject": "空账号记录",
+            "attachments": []
+        }
+    ]})).unwrap();
+
+    // >20 MB zip attachment caches, copies to domain dir, stages into session inputs, and previews without 404.
+    let mut big_zip = vec![0x50, 0x4b, 0x03, 0x04];
+    big_zip.resize(21 * 1024 * 1024, b'Z');
+    assert_eq!(cache_mail(r, "work_mail_main", "work", parent_id, vec![Part::fetched("V1.3.zip", big_zip.clone())]).unwrap(), 1);
+    assert_eq!(cache_mail(r, "side_mail_main", "side", side_same_thread, vec![Part::fetched("secret.pdf", b"%PDF".to_vec())]).unwrap(), 1);
+
+    // Todo cites ONLY the reply email (no attachments on reply itself, no generic "附件" word in title).
+    let sibs = sibling_sources(r, "work", &[reply_id.into()], "跟进 V1.3 需求评审", &[]);
+    assert_eq!(sibs, vec![parent_id.to_string()]);
+    assert!(sibling_sources(r, "work", &["mail:666666666666".into()], "跟进", &[]).is_empty(), "empty account never crosses mailboxes");
+    assert!(sibling_sources(r, "side", &[reply_id.into()], "跟进", &[]).is_empty(), "cross-domain refused");
+
+    // Sweep promotes sibling mail cache entries into the domain store before cache expires.
+    let store = Todos::new(r);
+    let _tid = s(&store.add("work", "triage", "P1", &format!("跟进 V1.3 需求评审 `{reply_id}`"), &json!({})).unwrap()["todo"]["id"]);
+    assert_eq!(sweep_references(r), 1);
+    let got = list(r, "work", parent_id);
+    assert_eq!(got.items.len(), 1);
+    assert_eq!((got.items[0].original_name.as_str(), got.items[0].size), ("V1.3.zip", big_zip.len() as u64));
+
+    // Task session accepts >20 MB source attachment without failing the 20 MB cap.
+    let input_ref = crate::data::records::task::InputRef::source_attachment(parent_id, &got.items[0].sha256);
+    let inputs_dir = r.join("session_inputs");
+    let staged = crate::engines::task_session::prepare_inputs_dir(r, "work", &inputs_dir, &[input_ref], false).unwrap();
+    assert_eq!(staged.len(), 1);
+    assert_eq!(fs::metadata(inputs_dir.join("V1.3.zip")).unwrap().len(), big_zip.len() as u64);
+
+    // File preview returns O(1) binary unsupported (200) rather than 404 for >20 MB source zip.
+    let (status, pv) = crate::work::file_preview::preview_api(r, &[
+        ("kind".into(), "source_attachment".into()),
+        ("domain".into(), "work".into()),
+        ("source_id".into(), parent_id.into()),
+        ("attachment_id".into(), got.items[0].sha256.clone()),
+    ]).unwrap();
+    assert_eq!((status, pv["viewer"].as_str(), pv["reason"].as_str()), (200, Some("unsupported"), Some("binary")), "{pv}");
+}

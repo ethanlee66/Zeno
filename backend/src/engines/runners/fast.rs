@@ -155,7 +155,7 @@ fn collect_input_materials(root: &Path, meta: &ManagedSessionMeta) -> (String, V
                 }
                 continue;
             }
-            if doc_budget < 200 || size == 0 || size > 20 * 1024 * 1024 {
+            if doc_budget < 200 || size == 0 {
                 continue;
             }
             let extracted = if ext == "pdf" {
@@ -163,20 +163,19 @@ fn collect_input_materials(root: &Path, meta: &ManagedSessionMeta) -> (String, V
                     PdfText::Text(t) => Some(t),
                     _ => None,
                 }
-            } else if let Ok(bytes) = fs::read(&path) {
-                let kind = match ext.as_str() {
-                    "docx" => Some(Ooxml::Docx),
-                    "pptx" => Some(Ooxml::Pptx),
-                    "xlsx" => Some(Ooxml::Xlsx),
-                    _ => None,
-                };
-                if let Some(k) = kind && bytes.starts_with(ZIP_MAGIC) {
-                    doc_extract::extract_ooxml(&bytes, &k, doc_extract::ZIP_LIMITS).ok()
-                } else {
-                    doc_extract::decode_text(&bytes)
-                }
+            } else if let Some(k) = Ooxml::from_ext(&ext) {
+                fs::read(&path)
+                    .ok()
+                    .filter(|b| b.starts_with(ZIP_MAGIC))
+                    .and_then(|b| doc_extract::extract_ooxml(&b, &k, doc_extract::ZIP_LIMITS).ok())
             } else {
-                None
+                // Bounded prefix read: handles arbitrarily large logs/CSVs without loading huge binary zips into RAM.
+                use std::io::Read;
+                fs::File::open(&path).ok().and_then(|f| {
+                    let mut buf = Vec::new();
+                    f.take(256 * 1024).read_to_end(&mut buf).ok()?;
+                    doc_extract::decode_text(&buf)
+                })
             };
             if let Some(text) = extracted.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
                 let clipped = util::clip(&text, doc_budget.min(8_000));

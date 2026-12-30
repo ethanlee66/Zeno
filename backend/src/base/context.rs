@@ -30,11 +30,15 @@ pub fn public_message(row: &Value) -> Value {
 /// A mail record in the context shape: subject as the "chat", snippet as content (both untrusted external text).
 fn mail_message(rec: &Value) -> Value {
     let (name, addr) = (text(&rec["from"]["name"]), text(&rec["from"]["addr"]));
-    json!({
+    let mut msg = json!({
         "id": text(&rec["id"]), "channel": "mail", "timestamp": text(&rec["date"]), "chat_name": text(&rec["subject"]),
         "chat_type": "mail", "sender": if name.is_empty() { addr.to_string() } else { format!("{name} <{addr}>") },
         "direction": if rec["direction"] == "out" { "out" } else { "in" }, "content": text(&rec["snippet"]),
-    })
+    });
+    if rec["attachments"].as_array().is_some_and(|a| !a.is_empty()) {
+        msg["attachments"] = rec["attachments"].clone();
+    }
+    msg
 }
 
 /// Snapshot dirs of a domain's extra (non-primary) `channel` connections, e.g. `<inbox>/dingtalk/<connection>`.
