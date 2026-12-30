@@ -50,6 +50,8 @@ export interface BrainConfig extends BrainCore {
 export interface BrainProviderInfo {
   id: BrainProviderId; label: string; description: string; default_binary: string; installed: boolean;
   binary_path: string; version: string; models: string[]; efforts: string[]; supports_mcp_auto: boolean; note: string;
+  model_labels?: Record<string, string>;
+  model_efforts?: Record<string, string[]>;
 }
 export interface BrainRunRecord {
   at: string; event_id?: string; mode: string; provider: string; model?: string; effort?: string;

@@ -13,7 +13,7 @@ use std::{
 const TTL_SECS: i64 = 300;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(super) struct CliModel {
+pub(crate) struct CliModel {
     pub id: String,
     pub label: String,
     /// Effort values this model supports, when the CLI reports them per model.
@@ -108,6 +108,16 @@ pub(super) fn saved_default_models(root: &Path, runner_id: &str) -> Vec<String> 
     let m = config::models_for(&config::load(root), runner_id);
     let typed = [m.code, m.general].into_iter().filter_map(|t| if let TypeModel::Model(sel) = t { Some(sel) } else { None });
     m.default.into_iter().chain(typed).filter(|sel| sel.provider == runner_id).map(|sel| sel.model).collect()
+}
+
+/// Non-blocking dynamic model lookup for a built-in CLI provider (reuses the runner's `ModelList` cache).
+pub(crate) fn discover_provider(root: &Path, provider: &str, bin: &Path) -> Vec<CliModel> {
+    match provider {
+        "agy" => super::agy::MODELS.discover(root, bin),
+        "claude" => super::claude::MODELS.discover(root, bin),
+        "codex" => super::codex::MODELS.discover(root, bin),
+        _ => vec![],
+    }
 }
 
 /// Starts filling the model caches at server start.

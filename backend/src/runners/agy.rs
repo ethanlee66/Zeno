@@ -50,7 +50,7 @@ fn effort_rank(effort: &str) -> Option<usize> { providers::EFFORTS.iter().positi
 
 /// Efforts of a model as `agy models` listed them (none = no effort setting). A model it did not list, or a list saved
 /// before efforts were read, gets the usual ones; no agy model takes `max`.
-fn efforts_of(listed: &[CliModel], model: &str) -> Vec<String> {
+pub(crate) fn efforts_of(listed: &[CliModel], model: &str) -> Vec<String> {
     if model.to_ascii_lowercase().contains("orchestrator") { return vec![]; }
     let reported = listed.iter().any(|m| !m.efforts.is_empty());
     listed.iter().find(|m| reported && m.id == model)

@@ -2,18 +2,13 @@
 import type { ChatEnginePref, ChatEngines, RunnerModelOptionDesc, RunnerModelsResponse, RunnerProviderOption } from "../../types";
 import { readJsonStorage, writeJsonStorage } from "../../utils/common";
 import { EMPTY_RUNNER_SELECTION, isEmptySelection, modellessOption, RUNNER_FAVORITES_KEY, type RunnerModelSelection } from "../RunnerModelPicker";
-import { lowerAgyEffort } from "./engineDisplay";
+import { lowerAgyEffort, splitAgyModel } from "./engineDisplay";
+
+export { splitAgyModel };
 
 const FAST_RUNNER_ID = "fast";
-const AGY_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max|none)$/i;
 export const isExternal = (runnerId: string) => runnerId.startsWith("external:");
 const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
-
-/** Old agy ids carried the effort (`gemini-4-neon-medium`): model family + the explicit effort, else the suffix. */
-export function splitAgyModel(model: string, effort: string): { model: string; effort: string } {
-  const m = model.match(AGY_EFFORT_SUFFIX);
-  return m ? { model: model.slice(0, m.index), effort: effort || m[1].toLowerCase() } : { model, effort };
-}
 
 const entriesOf = (catalog: RunnerModelsResponse | null, runnerId: string) =>
   (catalog?.all_providers ?? []).filter((p) => p.runner_id === runnerId);

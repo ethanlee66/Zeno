@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from "react";
 import { Cpu, Zap } from "lucide-react";
 import { tr } from "../../i18n";
-import type { ChatEnginePref, ChatEngines, ChatPermissionMode } from "../../types";
+import type { BrainProviderInfo, ChatEnginePref, ChatEngines, ChatPermissionMode } from "../../types";
 
 export const normalizeChatPermissionMode = (mode?: string | null): ChatPermissionMode =>
   mode === "full_access" ? "full_access" : mode === "review" ? "review" : "sandbox";
@@ -48,6 +48,16 @@ export const getEffortDisplay = (effort: string): EffortDisplay => {
 };
 
 const AGY_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const AGY_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max|none)$/i;
+
+/** Old agy ids carried the effort (`gemini-4-neon-medium`): model family + the explicit effort, else the suffix (`none` → `""`). */
+export function splitAgyModel(model: string, effort: string): { model: string; effort: string } {
+  const m = model.match(AGY_EFFORT_SUFFIX);
+  if (!m) return { model, effort };
+  const suf = m[1].toLowerCase();
+  return { model: model.slice(0, m.index), effort: effort || (suf === "none" ? "" : suf) };
+}
+
 /** agy runs an effort above the model's own (saved for another model, or by an older version) at the highest one it has. */
 export const lowerAgyEffort = (runnerId: string | undefined, effort: string, values: string[]): string =>
   runnerId === "agy" ? AGY_EFFORTS.slice(0, AGY_EFFORTS.indexOf(effort) + 1).filter((e) => values.includes(e)).at(-1) ?? effort : effort;
@@ -73,7 +83,7 @@ const KNOWN_MODELS: Record<string, ModelLabelEntry> = Object.fromEntries(KNOWN_M
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 function formatDynamicSlug(raw: string): ModelLabelEntry {
-  const cleaned = raw.replace(/-(?:low|medium|high|xhigh|max)$/i, "");
+  const cleaned = raw.replace(AGY_EFFORT_SUFFIX, "");
   const orch = cleaned.match(/^gemini-pro-orchestrator-(.+)$/i);
   if (orch) { const l = `Orchestrator (${cap(orch[1])})`; return { display: l, short: l }; }
   const claude = cleaned.match(/^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?(?:-.+)?$/i);
@@ -88,6 +98,56 @@ function formatDynamicSlug(raw: string): ModelLabelEntry {
 export function formatModelDisplay(model: string, providerLabel?: string): ModelLabelEntry {
   const t = model.trim(), te = tr().ask.engine;
   return !t ? { display: te.cliDefaultModel, short: providerLabel ? te.providerDefault(providerLabel) : te.default } : KNOWN_MODELS[t.toLowerCase()] ?? formatDynamicSlug(t);
+}
+
+export function brainModelLabel(provider: BrainProviderInfo | undefined, model: string, cliDefaultLabel: string): string {
+  const trimmed = model.trim();
+  if (!trimmed) return cliDefaultLabel;
+  const fromCli = provider?.model_labels?.[trimmed]?.trim();
+  if (fromCli && fromCli !== trimmed) return fromCli;
+  return formatModelDisplay(trimmed, provider?.label).display;
+}
+
+export function brainModelEfforts(provider: BrainProviderInfo | undefined, model: string): string[] {
+  if (!provider) return [];
+  const trimmed = model.trim();
+  if (trimmed && provider.model_efforts && Object.prototype.hasOwnProperty.call(provider.model_efforts, trimmed)) {
+    return provider.model_efforts[trimmed].filter(Boolean);
+  }
+  return provider.efforts.filter(Boolean);
+}
+
+export interface ResolvedBrainModel {
+  model: string;
+  isPreset: boolean;
+  validEfforts: string[];
+  effort: string;
+}
+
+export function resolveBrainModel(
+  provider: BrainProviderInfo | undefined,
+  rawModel: string,
+  rawEffort: string,
+): ResolvedBrainModel {
+  const trimmedModel = rawModel.trim();
+  const trimmedEffort = rawEffort.trim().toLowerCase();
+  if (!provider) {
+    return { model: trimmedModel, isPreset: trimmedModel === "", validEfforts: [], effort: trimmedEffort };
+  }
+  let resolvedModel = trimmedModel;
+  let impliedEffort = trimmedEffort;
+  if (trimmedModel && !provider.models.includes(trimmedModel) && provider.id === "agy") {
+    const split = splitAgyModel(trimmedModel, trimmedEffort);
+    if (provider.models.includes(split.model)) {
+      resolvedModel = split.model;
+      impliedEffort = split.effort;
+    }
+  }
+  const isPreset = provider.models.includes(resolvedModel);
+  const validEfforts = brainModelEfforts(provider, resolvedModel);
+  const lowered = lowerAgyEffort(provider.id, impliedEffort, validEfforts);
+  const effort = lowered && validEfforts.includes(lowered) ? lowered : "";
+  return { model: resolvedModel, isPreset, validEfforts, effort };
 }
 
 export const formatChatPermissionMode = (mode?: ChatPermissionMode): string => {

@@ -6,7 +6,10 @@ import type {
   FastBrainConfig, FastBrainProviderId,
 } from "../types";
 import { EffortGlyph } from "./ask/EffortGlyph";
-import { formatModelDisplay, getEffortDisplay, lowerAgyEffort, normalizeChatPermissionMode, ProviderIcon } from "./ask/engineDisplay";
+import {
+  brainModelEfforts, brainModelLabel, getEffortDisplay, lowerAgyEffort,
+  normalizeChatPermissionMode, ProviderIcon, resolveBrainModel,
+} from "./ask/engineDisplay";
 import { CollapsibleSection, LabeledField, StatusDot, TestResultBanner } from "./FormBits";
 import { ModelPickerPopover, type ModelPickerRow, type ModelPickerTab } from "./ModelPickerPopover";
 import { Badge, Button, Input, PopoverTrigger, SegmentedControl, Select, Switch, Tooltip } from "./ui";
@@ -74,19 +77,23 @@ export function BrainModelPicker({ providers, providerId, model, effort: savedEf
   effort: string;
   onChange: (next: { provider: BrainProviderId; model: string; effort: string }) => void;
 }) {
-  const tp = useT().settings.brain.picker;
+  const t = useT();
+  const tp = t.settings.brain.picker;
   const [open, setOpen] = useState(false);
   const [customMode, setCustomMode] = useState(false);
 
   const providerById = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers]);
   const activeProv = providerById.get(providerId) ?? providers[0];
-  const effort = lowerAgyEffort(activeProv?.id, savedEffort, activeProv?.efforts ?? []);
-  const isPresetModel = Boolean(activeProv && activeProv.models.includes(model));
+  const resolved = useMemo(
+    () => resolveBrainModel(activeProv, model, savedEffort),
+    [activeProv, model, savedEffort],
+  );
+  const { model: resolvedModel, isPreset: isPresetModel, validEfforts, effort } = resolved;
   const isCustomValue = Boolean(model.trim() && !isPresetModel);
 
   useEffect(() => {
-    if (isPresetModel) setCustomMode(false);
-  }, [isPresetModel, providerId]);
+    setCustomMode(false);
+  }, [providerId]);
 
   const tabs = useMemo<ModelPickerTab[]>(() =>
     providers.map((p) => ({
@@ -100,11 +107,11 @@ export function BrainModelPicker({ providers, providerId, model, effort: savedEf
 
   const rows = useMemo<ModelPickerRow<{ provider: BrainProviderInfo; model: string }>[]>(() =>
     providers.flatMap((provider) => {
-      const nonEmpty = provider.models.filter((m) => m.trim() !== "");
+      const nonEmpty = [...new Set(provider.models.map((m) => m.trim()).filter(Boolean))];
       const ordered = [...nonEmpty, ""];
       return ordered.map((m) => {
         const isDefault = m === "";
-        const label = isDefault ? tp.cliDefault : formatModelDisplay(m, provider.label).display;
+        const label = brainModelLabel(provider, m, tp.cliDefault);
         return {
           key: `${provider.id}:${m}`,
           tabId: provider.id,
@@ -123,18 +130,24 @@ export function BrainModelPicker({ providers, providerId, model, effort: savedEf
   const pickRow = useCallback((row: ModelPickerRow<{ provider: BrainProviderInfo; model: string }>, closeAfter: boolean) => {
     const { provider, model: nextModel } = row.data;
     const sameProv = provider.id === providerId;
-    const validEfforts = provider.efforts.filter(Boolean);
-    const nextEffort = sameProv && effort && validEfforts.includes(effort) ? effort : "";
+    const sameModel = sameProv && nextModel === resolvedModel;
+    const nextValidEfforts = brainModelEfforts(provider, nextModel);
+    if (sameModel) {
+      setCustomMode(false);
+      setOpen(false);
+      return;
+    }
+    const candidateEffort = sameProv ? lowerAgyEffort(provider.id, effort, nextValidEfforts) : "";
+    const nextEffort = candidateEffort && nextValidEfforts.includes(candidateEffort) ? candidateEffort : "";
     setCustomMode(false);
     onChange({ provider: provider.id, model: nextModel, effort: nextEffort });
-    if (closeAfter || (sameProv && nextModel === model) || validEfforts.length === 0) setOpen(false);
-  }, [providerId, model, effort, onChange]);
+    if (closeAfter || nextValidEfforts.length === 0) setOpen(false);
+  }, [providerId, resolvedModel, effort, onChange]);
 
-  const validEfforts = useMemo(() => (activeProv?.efforts ?? []).filter(Boolean), [activeProv]);
   const activeEffort = effort && validEfforts.includes(effort) ? getEffortDisplay(effort) : null;
   const triggerLabel = customMode && !model.trim()
     ? tp.customModelId
-    : formatModelDisplay(model, activeProv?.label).display;
+    : brainModelLabel(activeProv, resolvedModel, tp.cliDefault);
 
   return (
     <div className="space-y-1.5">
@@ -145,7 +158,7 @@ export function BrainModelPicker({ providers, providerId, model, effort: savedEf
         tabs={tabs}
         rows={rows}
         preferredTabId={providerId}
-        selectedRowKey={!customMode ? `${providerId}:${model}` : ""}
+        selectedRowKey={!customMode ? `${providerId}:${resolvedModel}` : ""}
         onPickRow={pickRow}
         align="start"
         side="bottom"
@@ -165,7 +178,7 @@ export function BrainModelPicker({ providers, providerId, model, effort: savedEf
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 <ProviderIcon engine="local_cli" provider={providerId} size={16} />
-                <span className="truncate text-sm font-medium text-stone-900" title={model || triggerLabel}>{triggerLabel}</span>
+                <span className="truncate text-sm font-medium text-stone-900" title={resolvedModel || triggerLabel}>{triggerLabel}</span>
                 {activeProv && (
                   <span className="hidden shrink-0 items-center gap-1 rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600 sm:inline-flex">
                     <StatusDot ok={activeProv.id !== "custom" && activeProv.installed} />
@@ -208,9 +221,8 @@ export function BrainModelPicker({ providers, providerId, model, effort: savedEf
               type="button"
               onClick={() => {
                 const sameProv = p.id === providerId;
-                const nextEffort = sameProv && effort && p.efforts.filter(Boolean).includes(effort) ? effort : "";
                 setCustomMode(true);
-                onChange({ provider: p.id, model: sameProv ? model : "", effort: nextEffort });
+                if (!sameProv) onChange({ provider: p.id, model: "", effort: "" });
                 setOpen(false);
               }}
               className="mt-0.5 flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-xs text-stone-500 transition hover:bg-pill hover:text-stone-800"
@@ -224,10 +236,10 @@ export function BrainModelPicker({ providers, providerId, model, effort: savedEf
           label: tp.effort,
           efforts: validEfforts,
           value: effort,
-          onChange: (nextEffort) => onChange({ provider: providerId, model, effort: nextEffort }),
+          onChange: (nextEffort) => onChange({ provider: providerId, model: resolvedModel, effort: nextEffort }),
           allowDefault: true,
         } : null}
-        noEffortHint={tp.noEffort}
+        noEffortHint={resolvedModel ? t.verify.picker.noEffort : tp.noEffort}
       />
 
       {(customMode || isCustomValue) && (
