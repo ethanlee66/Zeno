@@ -95,7 +95,7 @@
 
 ## 4. 安全和开销
 
-- 代码在 `backend/src/sessions/changes/`：`places`（会话在哪些目录干过活）、`compare`（和什么比）、`files`（改动文件和单个差异）、`mod`（接口）。打开应用在 `backend/src/open_in.rs`。
+- 代码在 `backend/src/work/sessions/changes/`：`places`（会话在哪些目录干过活）、`compare`（和什么比）、`files`（改动文件和单个差异）、`mod`（接口）。打开应用在 `backend/src/work/open_in.rs`。
 - 窗口页面在 `web/src/changes/`，会话里的入口和两边共用的在 `web/src/components/changes/`（窗口引用它，反过来不行）。桌面端在 `desktop/src/main/changesWindow.ts`，和更新窗口共用 `pageWindow.ts`。
 - git 只读：`GIT_OPTIONAL_LOCKS=0`（已在 `git_env`），不和正在干活的 Agent 抢锁；加 `--no-ext-diff --no-textconv --literal-pathspecs`，并关掉 `core.fsmonitor`，不执行仓库里配置的这些外部程序。例外是内容过滤器（如 LFS），git 比较文件时仍会用到。
 - 未跟踪文件只读工作树内的普通文件，不跟随符号链接（`git_tools::safe_regular_file`）。

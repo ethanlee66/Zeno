@@ -59,7 +59,7 @@ mod tests {
     use std::{io::{Read, Write}, net::TcpStream};
     use tokio_rustls::rustls::{self, ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned, client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
         crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature}, pki_types::{CertificateDer, ServerName, UnixTime}, server::ParsedCertificate};
-    use zeno::{remote::policy::Scope, util};
+    use zeno::{base::util, server::remote::policy::Scope};
 
     /// Trusts what a phone trusts: the key from the pairing code and nothing else.
     #[derive(Debug)]

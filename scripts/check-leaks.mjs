@@ -45,7 +45,7 @@ const CONTENT_RULES = [
   { name: "marker of a private block (private code does not belong here)", source: "zeno:[p]rivate-" },
   {
     name: "former built-in WeChat reader (WeChat is read by plugins outside this repository)",
-    source: "[w]echat-keys|[w]xquery3|integrations/[w]xvault3|[W]XVAULT3_|share/[w]xvault3|backend/src/[v]ault",
+    source: "[w]echat-keys|[w]xquery3|integrations/[w]xvault3|[W]XVAULT3_|share/[w]xvault3|backend/src/(?:[a-z]+/)?[v]ault",
   },
 ];
 
@@ -61,7 +61,7 @@ const PATH_RULES = [
   { name: "secrets file", re: /(?:^|\/)\.env(?:\.[^/]*)?$|\.(?:p12|jks|keystore)$/i, except: /(?:^|\/)\.env\.example$/ },
   {
     name: "former built-in WeChat reader",
-    re: /^(?:backend\/(?:src\/vault|src\/bin\/[w]xquery3\.rs|tests\/vault\.rs|tests\/fixtures\/(?:vault|crypto))|integrations\/wxvault3|scripts\/[w]xquery3|config\/wxvault3\.example\.json)(?:\/|$)/i,
+    re: /^(?:backend\/(?:src\/(?:[a-z]+\/)?vault|src\/bin\/[w]xquery3\.rs|tests\/vault\.rs|tests\/fixtures\/(?:vault|crypto))|integrations\/wxvault3|scripts\/[w]xquery3|config\/wxvault3\.example\.json)(?:\/|$)/i,
   },
 ];
 

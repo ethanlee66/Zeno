@@ -15,7 +15,7 @@ function isHalfFence(line: string, inCode: boolean): boolean {
 
 /**
  * Removes every `zeno-next` block from agent text, also one that is still streaming. Same rules as `extract` in
- * `backend/src/next_input.rs`; text without such a block is returned unchanged.
+ * `backend/src/data/next_input.rs`; text without such a block is returned unchanged.
  */
 export function stripNextInput(text: string): string {
   if (!text.includes("`")) return text;

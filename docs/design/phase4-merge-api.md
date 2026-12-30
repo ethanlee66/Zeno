@@ -1,7 +1,7 @@
 # Phase 4 workspace merge: CLI and `POST /api/config/merge`
 
 Contract for "merge a workspace into another one, by default the default space" ([lightweight-workspaces.md](lightweight-workspaces.md)
-§5.2 / Phase 4). Backend: `backend/src/domain_merge.rs` (one table of steps, `STEPS`); the console wizard is built on
+§5.2 / Phase 4). Backend: `backend/src/setup/domain_merge.rs` (one table of steps, `STEPS`); the console wizard is built on
 the HTTP route below.
 
 ## What a merge does

@@ -2,7 +2,7 @@
 
 [English](#migrating-from-jarvis-to-zeno) | [简体中文](#从-jarvis-迁移到-zeno)
 
-The project was formerly called Jarvis and is now Zeno. The new name is the only published name; the old names are still accepted as compatibility inputs, so existing deployments don't need to change their configuration right away. Compatibility code lives in `backend/src/legacy.rs`, `desktop/src/main/legacy.ts`, `web/src/legacy.ts` and `desktop/scripts/build-backend.mjs`.
+The project was formerly called Jarvis and is now Zeno. The new name is the only published name; the old names are still accepted as compatibility inputs, so existing deployments don't need to change their configuration right away. Compatibility code lives in `backend/src/base/legacy.rs`, `desktop/src/main/legacy.ts`, `web/src/legacy.ts` and `desktop/scripts/build-backend.mjs`.
 
 > This file is the only document that names the former project; `scripts/check-guardrails.mjs` enforces that.
 
@@ -195,7 +195,7 @@ Rollback: restore the backups as `config/domains.json` and `config/domain_guard.
 
 # 从 Jarvis 迁移到 Zeno
 
-项目原名 Jarvis，现统一更名为 Zeno。新名字是唯一对外发布的名字；旧名字只作为兼容输入继续被接受，已有部署无需立即改配置。兼容代码集中在 `backend/src/legacy.rs`、`desktop/src/main/legacy.ts`、`web/src/legacy.ts` 与 `desktop/scripts/build-backend.mjs`。
+项目原名 Jarvis，现统一更名为 Zeno。新名字是唯一对外发布的名字；旧名字只作为兼容输入继续被接受，已有部署无需立即改配置。兼容代码集中在 `backend/src/base/legacy.rs`、`desktop/src/main/legacy.ts`、`web/src/legacy.ts` 与 `desktop/scripts/build-backend.mjs`。
 
 ## 改了什么（摘要，完整对照表见上方英文表格）
 

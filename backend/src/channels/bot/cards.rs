@@ -1,0 +1,245 @@
+//! Feishu Interactive Card (Schema 2.0) builders for Zeno private assistant Bot.
+use crate::{base::{i18n::{Locale, tr}, util}, data::records::card::{ActionProposal, SessionExecutionReceipt}};
+use serde_json::{Value, json};
+
+/// Feishu interactive card JSON is limited to ~30KB; long markdown is clipped by UTF-8 bytes
+/// (CJK text is 3 bytes/char, so a char-count budget can overflow the limit).
+pub const MAX_CARD_MARKDOWN_BYTES: usize = 24 * 1024;
+const EVOLUTION_CONTENT_DISPLAY_CHARS: usize = 900;
+
+fn clip(text: &str, max_chars: usize) -> String { util::clip(text.trim(), max_chars) }
+fn md(content: &str) -> Value { json!({"tag": "markdown", "content": content}) }
+fn t(loc: Locale, key: &str) -> String { tr(loc, key, &[]) }
+fn t1(loc: Locale, key: &str, name: &str, value: &str) -> String { tr(loc, key, &[(name, value)]) }
+
+fn clip_md(text: &str, note: &str) -> String {
+    let t = text.trim();
+    if t.len() <= MAX_CARD_MARKDOWN_BYTES { return t.to_string(); }
+    let mut end = MAX_CARD_MARKDOWN_BYTES;
+    while end > 0 && !t.is_char_boundary(end) { end -= 1; }
+    format!("{}\n\n<font color='grey'>{note}</font>", t[..end].trim_end())
+}
+
+fn push_footer(elements: &mut Vec<Value>, note: &str) {
+    elements.push(json!({"tag": "hr"}));
+    elements.push(md(&format!("<font color='grey'>{note}</font>")));
+}
+
+/// Inserts a highlighted notice (e.g. an action error) at the top of an existing card body.
+pub fn with_notice(mut card: Value, notice: &str) -> Value {
+    if let Some(arr) = card["body"]["elements"].as_array_mut() {
+        arr.insert(0, md(&format!("<font color='red'>{}</font>", clip(notice, 600))));
+    }
+    card
+}
+
+fn card_shell(title: &str, subtitle: Option<&str>, template: &str, elements: Vec<Value>) -> Value {
+    let mut header = json!({"template": template, "title": {"tag": "plain_text", "content": clip(title, 80)}});
+    if let Some(sub) = subtitle.map(str::trim).filter(|s| !s.is_empty()) {
+        header["subtitle"] = json!({"tag": "plain_text", "content": clip(sub, 80)});
+    }
+    json!({"schema": "2.0", "config": {"wide_screen_mode": true, "update_multi": true}, "header": header, "body": {"elements": elements}})
+}
+
+fn button(label: &str, btn_type: &str, value: Value) -> Value {
+    json!({"tag": "button", "text": {"tag": "plain_text", "content": label}, "type": btn_type, "value": value})
+}
+
+fn button_row(buttons: Vec<Value>) -> Value {
+    let columns: Vec<Value> = buttons.into_iter().map(|b| json!({"tag": "column", "width": "auto", "elements": [b]})).collect();
+    json!({"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "small", "columns": columns})
+}
+
+fn synced_card(loc: Locale, title: &str, sub: &str, template: &str, body_md: &str, footer: &str) -> Value {
+    let mut elements = vec![md(&clip_md(body_md, &t(loc, "card.truncated")))];
+    push_footer(&mut elements, footer);
+    card_shell(title, Some(sub), template, elements)
+}
+
+fn push_receipt(loc: Locale, lines: &mut Vec<String>, r: &SessionExecutionReceipt, with_branch: bool) {
+    if with_branch {
+        if let Some(ref b) = r.branch { lines.push(t1(loc, "card.worktree_branch", "branch", b)); }
+    }
+    lines.push(t1(loc, "card.session_id", "id", &r.session_id));
+    if let Some(ref l) = r.link { lines.push(t1(loc, "card.link", "link", l)); }
+}
+
+fn approval_card(loc: Locale, title_prefix: &str, sub: &str, template: &str, badge: &str, lines: Vec<String>, action_elems: Vec<Value>) -> Value {
+    let mut elements = vec![md(&lines.join("\n"))];
+    if action_elems.is_empty() { push_footer(&mut elements, &t1(loc, "card.status_footer", "badge", badge)); } else { elements.extend(action_elems); }
+    card_shell(&format!("{title_prefix} · {badge}"), Some(sub), template, elements)
+}
+
+fn task_repo_lines(loc: Locale, proposal: &ActionProposal) -> Vec<String> {
+    vec![
+        t1(loc, "card.task", "text", &clip(&util::clean(&proposal.payload.title), 140)),
+        t1(loc, "card.repo", "repo", &proposal.payload.repo_name),
+    ]
+}
+
+pub fn thinking_card(loc: Locale, domain_label: &str) -> Value {
+    card_shell(&t(loc, "card.thinking.title"), Some(domain_label), "wathet", vec![md(&t(loc, "card.thinking.body"))])
+}
+
+pub fn reply_card(loc: Locale, title: &str, subtitle: Option<&str>, answer_md: &str, footer: Option<&str>) -> Value {
+    let mut elements = vec![md(&clip_md(answer_md, &t(loc, "card.reply_truncated")))];
+    if let Some(f) = footer.map(str::trim).filter(|s| !s.is_empty()) { push_footer(&mut elements, &clip(f, 240)); }
+    card_shell(title, subtitle, "blue", elements)
+}
+
+pub fn error_card(loc: Locale, message: &str) -> Value {
+    card_shell(&t(loc, "card.error.title"), None, "red", vec![md(&clip(message, 1500))])
+}
+
+pub fn reminder_card(loc: Locale, domain: &str, domain_label: &str, todo_id: &str, kind: &str, message: &str, resolved_note: Option<&str>) -> Value {
+    let (template, title) = match kind {
+        "overdue" => ("red", "card.reminder.overdue"),
+        "soon_15m" => ("orange", "card.reminder.soon_15m"),
+        "soon_60m" => ("yellow", "card.reminder.soon_60m"),
+        _ => ("blue", "card.reminder.due"),
+    };
+    let mut elements = vec![md(&format!("**{}**\n\n{}", clip(message, 400), domain_label))];
+    if let Some(note) = resolved_note {
+        push_footer(&mut elements, note);
+    } else if !todo_id.trim().is_empty() {
+        let act_btn = |label: &str, btype, act| button(&t(loc, label), btype, json!({
+            "act": act, "domain": domain, "todo_id": todo_id, "kind": kind,
+            "message": clip(message, 200), "domain_label": domain_label,
+        }));
+        elements.push(button_row(vec![act_btn("card.btn.done", "primary", "todo_done"), act_btn("card.btn.snooze_1h", "default", "todo_snooze_1h")]));
+    }
+    card_shell(&t(loc, title), Some(domain_label), template, elements)
+}
+
+pub fn session_finished_card(loc: Locale, proposal: &ActionProposal, domain_label: &str, status_label: &str, summary: &str) -> Value {
+    let failed = proposal.receipt.as_ref().is_some_and(crate::data::records::card::SessionExecutionReceipt::session_failed);
+    let template = if failed { "orange" } else { "green" };
+    let mut lines = task_repo_lines(loc, proposal);
+    lines.push(t1(loc, "card.status_line", "status", status_label));
+    if let Some(ref r) = proposal.receipt { push_receipt(loc, &mut lines, r, true); }
+    let body = if summary.trim().is_empty() { t(loc, "card.session.no_summary") } else { clip(summary, 2400) };
+    lines.push(format!("\n{}", t1(loc, "card.session.conclusion", "text", &body)));
+    let mut elements = vec![md(&lines.join("\n"))];
+    push_footer(&mut elements, &t(loc, "card.session.finished_footer"));
+    card_shell(&t1(loc, "card.session.finished_title", "status", status_label), Some(domain_label), template, elements)
+}
+
+/// Memory proposals with several ops are reviewed op by op in the console: the card offers only "全部驳回".
+/// A single op (or a skill / legacy proposal) keeps one-click approval unless its content is clipped.
+pub fn evolution_proposal_card(loc: Locale, proposal: &crate::data::records::evolution::EvolutionProposal, status_override: Option<&str>) -> Value {
+    let status = status_override.unwrap_or(proposal.status.as_str());
+    let kind_label = t(loc, match proposal.kind.as_str() {
+        crate::data::records::evolution::KIND_MEMORY_UPDATE => "card.evo.memory",
+        crate::data::records::evolution::KIND_NOTE_EDIT => "card.evo.note",
+        _ => "card.evo.skill",
+    });
+    let (template, badge) = match status {
+        "approved" => ("green", "card.evo.approved"),
+        "partially_approved" => ("turquoise", "card.evo.partial"),
+        "rejected" => ("grey", "card.rejected"),
+        _ => ("purple", "card.pending"),
+    };
+    let mut lines = vec![
+        t1(loc, "card.evo.proposal", "text", &clip(&proposal.title, 120)),
+        tr(loc, "card.evo.scope", &[("scope", &proposal.scope), ("target", &proposal.target), ("section", &proposal.section_or_skill)]),
+    ];
+    if !proposal.reason.trim().is_empty() { lines.push(t1(loc, "card.evo.reason", "text", &clip(&proposal.reason, 220))); }
+    // Never offer one-tap approval for content the owner could not fully see on the card.
+    let clipped = proposal.content.trim().chars().count() > EVOLUTION_CONTENT_DISPLAY_CHARS;
+    let multi = proposal.ops.len() > 1;
+    let heading = if multi { t1(loc, "card.evo.content_n", "n", &proposal.ops.len().to_string()) } else { t(loc, "card.evo.content") };
+    lines.push(format!("{heading}{}\n{}", if loc == Locale::En { ":" } else { "：" }, clip(&proposal.content, EVOLUTION_CONTENT_DISPLAY_CHARS)));
+    if let Some(ref rel) = proposal.applied_path { lines.push(t1(loc, "card.evo.applied", "path", rel)); }
+    let actions = if status == "pending_approval" {
+        let reject = button(&t(loc, if multi { "card.btn.reject_all" } else { "card.btn.reject" }), "danger", json!({"act": "evo_reject", "id": proposal.id}));
+        if multi {
+            vec![md(&format!("<font color='orange'>{}</font>", t(loc, "card.evo.multi_hint"))), button_row(vec![reject])]
+        } else if clipped {
+            vec![md(&format!("<font color='orange'>{}</font>", t(loc, "card.evo.clipped_hint"))), button_row(vec![reject])]
+        } else {
+            let mut value = json!({"act": "evo_approve", "id": proposal.id, "hash": proposal.content_hash});
+            if let Some(op) = proposal.ops.first() { value["op_ids"] = json!([op.id]); }
+            vec![button_row(vec![button(&t(loc, "card.btn.approve_write"), "primary", value), reject])]
+        }
+    } else {
+        vec![]
+    };
+    approval_card(loc, &kind_label, &proposal.scope, template, &t(loc, badge), lines, actions)
+}
+
+pub fn hook_event_card(loc: Locale, domain_label: &str, title: &str, body_md: &str) -> Value {
+    synced_card(loc, title, &t1(loc, "card.hook.sub", "domain", domain_label), "carmine", body_md, &t(loc, "card.hook.footer"))
+}
+
+pub fn test_card(loc: Locale, profile: &str) -> Value {
+    card_shell(&t(loc, "card.test.title"), Some(&format!("profile: {profile}")), "green", vec![md(&t(loc, "card.test.body"))])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channels::bot::tests::{sample_evo, sample_session};
+
+    #[test]
+    fn evolution_card_hides_approve_when_content_is_clipped() {
+        let mut p = sample_evo("global");
+        p.content = "- 短内容".into();
+        let short = evolution_proposal_card(Locale::ZhCn, &p, None).to_string();
+        assert!(short.contains("evo_approve") && short.contains("evo_reject"));
+        p.content = "长".repeat(901);
+        let long = evolution_proposal_card(Locale::ZhCn, &p, None).to_string();
+        assert!(!long.contains("evo_approve") && long.contains("evo_reject") && long.contains("请在桌面端「进化」面板审阅全文后批准"));
+    }
+
+    #[test]
+    fn evolution_card_single_op_one_click_multi_op_console_only() {
+        let mut p = sample_evo("personal");
+        p.ops = vec![crate::data::records::evolution::ProposalOp::new(json!({"op": {"op": "append", "text": "a"}}), "- a".into())];
+        p.content = "- a".into();
+        let single = evolution_proposal_card(Locale::ZhCn, &p, None);
+        let approve = single.to_string();
+        assert!(approve.contains("evo_approve") && approve.contains(&p.ops[0].id) && approve.contains("\"驳回\""));
+        p.ops.push(crate::data::records::evolution::ProposalOp::new(json!({"op": {"op": "append", "text": "b"}}), "- b".into()));
+        p.content = "- a\n- b".into();
+        let multi = evolution_proposal_card(Locale::ZhCn, &p, None).to_string();
+        assert!(!multi.contains("evo_approve") && multi.contains("evo_reject") && multi.contains("全部驳回") && multi.contains("去控制台审阅") && multi.contains("2 条"));
+        assert!(evolution_proposal_card(Locale::ZhCn, &p, Some("partially_approved")).to_string().contains("部分批准"));
+    }
+
+    #[test]
+    fn reply_card_clips_by_utf8_bytes() {
+        let card = reply_card(Locale::ZhCn, "Zeno", None, &"中".repeat(20_000), Some("footer"));
+        let body = card["body"]["elements"][0]["content"].as_str().unwrap();
+        assert!(body.len() <= MAX_CARD_MARKDOWN_BYTES + 200 && body.contains("完整内容请在桌面端"));
+        assert!(serde_json::to_string(&card).unwrap().len() < 30 * 1024);
+        assert_eq!(reply_card(Locale::ZhCn, "Zeno", None, "hello", None)["body"]["elements"][0]["content"], "hello");
+    }
+
+    #[test]
+    fn cards_render_in_english() {
+        let p = sample_session("work", "prop_en01");
+        let card = session_finished_card(Locale::En, &p, "Work", "Completed", "").to_string();
+        assert!(card.contains("Task session finished") && card.contains("no final summary") && card.contains("**Repo**"), "{card}");
+        let rem = reminder_card(Locale::En, "work", "Work", "t1", "overdue", "Ship it", None).to_string();
+        assert!(rem.contains("Zeno: overdue") && rem.contains("Mark done") && rem.contains("Snooze 1 hour") && rem.contains("todo_snooze_1h"));
+        let zh = reminder_card(Locale::ZhCn, "work", "工作", "t1", "overdue", "发版", None).to_string();
+        assert!(zh.contains("Zeno 逾期提醒") && zh.contains("标记完成"));
+        let evo = evolution_proposal_card(Locale::En, &sample_evo("global"), None).to_string();
+        assert!(evo.contains("**Content to write**:") && !evo.contains("待写入内容"), "{evo}");
+    }
+
+    #[test]
+    fn session_finished_card_template_follows_structured_status() {
+        let mut p = sample_session("work", "prop_fin1");
+        p.receipt = Some(crate::data::records::card::SessionExecutionReceipt {
+            session_status: Some("failed".into()),
+            ..Default::default()
+        });
+        let failed_en = session_finished_card(Locale::En, &p, "Work", "Failed", "err");
+        assert_eq!(failed_en["header"]["template"], "orange");
+
+        p.receipt.as_mut().unwrap().session_status = Some("completed".into());
+        let done_with_keyword = session_finished_card(Locale::ZhCn, &p, "工作", "已完成（排查失败问题）", "ok");
+        assert_eq!(done_with_keyword["header"]["template"], "green");
+    }
+}

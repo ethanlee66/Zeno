@@ -22,7 +22,7 @@ every loader (`sources::load`, `load_connections`, sync, events, the console) fa
 Zeno or run `zeno-runtime migrate-sources --apply`, and `POST /api/config` refuses every save (`field: "sources"`) so a
 console save can never mistake it for "no connections" and wipe it.
 
-### Migration (`backend/src/sources_migration.rs`, the only code that understands the old layout)
+### Migration (`backend/src/migrations/sources_migration.rs`, the only code that understands the old layout)
 
 - Runs automatically first in `settings_migration::run` at `zeno-server` start (log lines `settings migration: …`; a
   failure is a `settings migration warning` and leaves the file untouched), and by hand as

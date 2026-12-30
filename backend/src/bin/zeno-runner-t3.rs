@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
 };
-use zeno::{legacy, runners::StartSessionRequest, t3_runner, util};
+use zeno::{base::{legacy, util}, engines::{runners::StartSessionRequest, t3_runner}};
 
 #[derive(Parser)]
 #[command(name = "zeno-runner-t3", about = "T3 Code runner plugin for Zeno")]

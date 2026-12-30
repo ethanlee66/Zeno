@@ -1,17 +1,17 @@
 use clap::Parser;
 use std::path::PathBuf;
-use zeno::sync::{self, Options};
+use zeno::channels::sync::{self, Options};
 
 #[derive(Parser)]
 #[command(about = "Incremental inbox synchronization")]
 struct Args {
-    #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::legacy::default_root())]
+    #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::base::legacy::default_root())]
     root: PathBuf,
     #[arg(long, default_value = "all")] only: String,
     #[arg(long)] lock_wait: Option<f64>,
 }
 fn main() {
-    if let Err(e) = zeno::runtime::install_signal_cleanup() {
+    if let Err(e) = zeno::base::runtime::install_signal_cleanup() {
         eprintln!("{e}");
         std::process::exit(1);
     }

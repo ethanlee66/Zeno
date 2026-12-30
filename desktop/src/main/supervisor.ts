@@ -225,7 +225,7 @@ export function runDueRhythms(
   return null;
 }
 
-/** Same line format as the backend's `events::log_error` (parsed by `backend/src/logs.rs`). */
+/** Same line format as the backend's `events::log_error` (parsed by `backend/src/setup/logs.rs`). */
 export const errorLine = (message: string): string => `[${new Date().toISOString()}] [error] [desktop-supervisor] ${message}\n`;
 
 /** Service env: data root (ZENO_ROOT) and code dir (ZENO_CODE_DIR: web dist, templates) are passed separately. */

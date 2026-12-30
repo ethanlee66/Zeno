@@ -1,11 +1,11 @@
 use clap::{CommandFactory, FromArgMatches, Parser};
 use std::{io::{self, BufRead, Read, Write}, path::PathBuf};
-use zeno::{api_context::Api, mcp, mcp_binding, runtime};
+use zeno::{base::runtime, data::{api_context::Api, mcp_binding}, tools::mcp};
 
 #[derive(Parser)]
 #[command(about = "Native Zeno MCP server (newline-delimited JSON-RPC over stdio)")]
 struct Args {
-    #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::legacy::default_root())]
+    #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::base::legacy::default_root())]
     root: PathBuf,
     /// Bind this server to one background triage / Todo ADE run's domain (set by Zeno, never by the agent).
     #[arg(long, env = "ZENO_BIND_DOMAIN")] bind_domain: Option<String>,
@@ -37,9 +37,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let matches = Args::command().get_matches();
     let args = Args::from_arg_matches(&matches)?;
     runtime::install_signal_cleanup().map_err(io::Error::other)?;
-    let root = zeno::util::canonicalize(&args.root)?;
+    let root = zeno::base::util::canonicalize(&args.root)?;
     // stderr only: stdout is the JSON-RPC channel.
-    eprintln!("zeno-mcp: data root {} (source: {})", root.display(), zeno::legacy::root_source(&matches, "root"));
+    eprintln!("zeno-mcp: data root {} (source: {})", root.display(), zeno::base::legacy::root_source(&matches, "root"));
     let mut api = Api::new(root);
     api.mcp_binding = mcp_binding::McpBinding {
         domain: args.bind_domain, permission_mode: args.bind_permission_mode, binding_file: args.binding_file,

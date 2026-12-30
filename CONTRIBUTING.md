@@ -35,7 +35,7 @@ cargo test --locked --manifest-path backend/Cargo.toml
 
 ## Conventions
 
-- **i18n**: every user-visible console string goes through `web/src/i18n` with both `zh-CN` and `en` entries (the `en` messages are type-checked against `zh-CN`). Don't add literal UI text in components; `pnpm check:i18n` must not report new hits. Backend user-facing messages use `backend/src/i18n.rs`.
+- **i18n**: every user-visible console string goes through `web/src/i18n` with both `zh-CN` and `en` entries (the `en` messages are type-checked against `zh-CN`). Don't add literal UI text in components; `pnpm check:i18n` must not report new hits. Backend user-facing messages use `backend/src/base/i18n.rs`.
 - **Console UI**: follow [`web/AGENTS.md`](web/AGENTS.md) (type scale, colors, components from `web/src/components/ui/`, no native form controls).
 - **Human-in-the-loop and attribution are invariants**: new collectors stay read-only towards external services, every external write goes through an approval, every record names the workspace it belongs to, and unattended runs stay bound to one workspace.
 - **Secrets**: only Keychain service names or environment variable names in config; never log token values.

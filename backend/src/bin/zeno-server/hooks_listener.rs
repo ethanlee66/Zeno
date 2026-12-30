@@ -28,11 +28,11 @@ pub(super) fn spawn(root: PathBuf, port: u16) {
     tokio::spawn(async move {
         let listener = match TcpListener::bind(("127.0.0.1", port)).await {
             Ok(l) => l,
-            Err(e) => { zeno::events::log_error(&root, &format!("hooks listener bind 127.0.0.1:{port} failed: {e}")); return; }
+            Err(e) => { zeno::base::events::log_error(&root, &format!("hooks listener bind 127.0.0.1:{port} failed: {e}")); return; }
         };
         println!("Zeno hooks listener on http://127.0.0.1:{port}/api/hooks/<id>");
         if let Err(e) = axum::serve(listener, hooks_router(root.clone())).with_graceful_shutdown(shutdown_signal()).await {
-            zeno::events::log_error(&root, &format!("hooks listener stopped: {e}"));
+            zeno::base::events::log_error(&root, &format!("hooks listener stopped: {e}"));
         }
     });
 }

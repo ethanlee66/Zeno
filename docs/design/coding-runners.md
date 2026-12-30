@@ -3,7 +3,7 @@
 > **English summary:** Decouples Zeno's task-session orchestration (approval cards, per-session workspaces, task groups, verification-first coding loop, worktree inventory & reclaim) from any single coding agent. Introduces a narrow `TaskRunner` trait with explicit capability negotiation, a Zeno-managed `WorktreeManager` + `ManagedCliHost` for standalone CLI agents, built-in adapters for **Codex CLI (`codex`)**, **OpenCode (`opencode`)**, and **Antigravity CLI (`agy`)** (using strictly official CLI flags & session-scoped sandbox settings), plus a language-agnostic **External Runner Protocol (`zeno-runner-v1`)** so users can plug in any custom agent or orchestrator without recompiling Zeno. The document below is in Chinese.
 
 > 状态：设计稿（2026-12-12），按 Phase 1 → Phase 4 实施。
-> 依据：现有实现 `backend/src/proposals.rs`、`backend/src/task_session.rs`、`backend/src/verify/`、`backend/src/worktrees.rs`、`backend/src/reclaim.rs`、`backend/src/brain/providers/`；关联设计 [task-sessions.md](task-sessions.md)、[coding-loop.md](coding-loop.md)。
+> 依据：现有实现 `backend/src/work/proposals.rs`、`backend/src/engines/task_session.rs`、`backend/src/engines/verify/`、`backend/src/work/worktrees.rs`、`backend/src/work/reclaim.rs`、`backend/src/engines/brain/providers/`；关联设计 [task-sessions.md](task-sessions.md)、[coding-loop.md](coding-loop.md)。
 > 本文件不含凭据或个人数据；示例均为占位。
 
 ---
@@ -43,7 +43,7 @@ flowchart TB
         Entry --> Orch --> Loop
     end
 
-    subgraph Runners["backend/src/runners/（可插拔执行器运行时）"]
+    subgraph Runners["backend/src/engines/runners/（可插拔执行器运行时）"]
         Reg["RunnerRegistry（按 runner_id 路由）"]
         Trait["TaskRunner Trait + RunnerCapabilities"]
         WT["WorktreeManager<br/>（Zeno 自管 git worktree）"]
@@ -78,21 +78,21 @@ flowchart TB
 
 ---
 
-## 2. 核心 Trait 与数据结构（`backend/src/runners/`）
+## 2. 核心 Trait 与数据结构（`backend/src/engines/runners/`）
 
 ### 2.1 目录规划
 
 ```text
-backend/src/runners/
+backend/src/engines/runners/
 ├── mod.rs           # Trait、统一模型（StartSessionRequest / SessionSnapshot / ModelCatalog）、token 校验
 ├── registry.rs      # RunnerRegistry：加载内置 + external 插件，按 runner_id 解析与路由
-├── worktree_mgr.rs  # Zeno 自管 git worktree（create / rollback；目录定位在 backend/src/git_tools.rs）
+├── worktree_mgr.rs  # Zeno 自管 git worktree（create / rollback；目录定位在 backend/src/data/git_tools.rs）
 ├── managed_cli.rs   # 通用异步进程托管器（detached worker、PID 存活检测、session JSON 持久化、日志）
 ├── codex.rs         # Codex CLI 适配器
 ├── opencode.rs      # OpenCode CLI 适配器
 ├── agy.rs           # Antigravity CLI 适配器（严格官方参数与会话级 --settings 沙箱）
 ├── external.rs      # zeno-runner-v1 外部可执行插件适配器
-├── package.rs       # 插件包安装、升级与卸载（§5.4；校验与解包在 backend/src/plugin_package.rs）
+├── package.rs       # 插件包安装、升级与卸载（§5.4；校验与解包在 backend/src/base/plugin_package.rs）
 └── tests.rs         # 协议契约测试、Mock CLI 端到端测试、安全校验测试
 ```
 
@@ -210,18 +210,18 @@ pub trait TaskRunner: Send + Sync {
   2. 执行 `git -C <repo_path> worktree add -b <branch> <target_dir> <base_ref>`（复用 `git_tools::git_env` 安全环境，防止触发恶意 git hook/pager）；
   3. 创建成功即把 `worktree_path`、`branch`、`base_ref` 写入 `StartSessionResult` 与回执。
 - **盘点与回收**：
-  - `backend/src/worktrees.rs` 与 `backend/src/reclaim.rs` 不再硬编码单一路径，而是从 `RunnerRegistry::all_worktree_roots(root)` 收集所有托管根目录（始终包含 Zeno 自管目录，以及任何声明了 `worktree_root` 的外部插件目录）。
+  - `backend/src/work/worktrees.rs` 与 `backend/src/work/reclaim.rs` 不再硬编码单一路径，而是从 `RunnerRegistry::all_worktree_roots(root)` 收集所有托管根目录（始终包含 Zeno 自管目录，以及任何声明了 `worktree_root` 的外部插件目录）。
 
 ### 3.2 `ManagedCliHost`（通用后台 CLI 会话托管）
 
 单进程 CLI 在执行复杂任务时可能运行数分钟，绝不能阻塞 HTTP 审批请求。`ManagedCliHost` 为 `codex` / `opencode` / `agy` 提供一致的异步生命周期管理：
 
-- **持久化**：会话信息、消息和过程事件存在 `state/zeno.db`（`backend/src/session_store/`，见 [session-store-sqlite.md](session-store-sqlite.md)）；每轮的文件在 `<ZENO_ROOT>/state/runner_sessions/<session_id>/turns/`
+- **持久化**：会话信息、消息和过程事件存在 `state/zeno.db`（`backend/src/data/session_store/`，见 [session-store-sqlite.md](session-store-sqlite.md)）；每轮的文件在 `<ZENO_ROOT>/state/runner_sessions/<session_id>/turns/`
   - 会话信息（meta）：`runner_id`、`workspace_path`、`native_session_id`（CLI 自身会话 ID，供 resume）、`state`、`active_pid`、`turn_count`、`started_at`、`updated_at`、`error`、`model`、`provider`
   - 消息：每轮标准化 `{ role, text, ts }` 记录（Prompt 写入时即存入 `user` 消息，进程结束解析结果后追加 `assistant` 消息）
   - `turns/turn-<n>.prompt`、`turns/turn-<n>.stdout.log`、`turns/turn-<n>.stderr.log`
 - **后台执行机制**：
-  - 2026-12-25 起，`zeno-server` 里的 `codex` / `claude` / `agy` 回合改由常驻进程执行（`backend/src/runners/resident/`），不再经过 `runner-worker`；下述流程用于其他执行器和其他进程发起的回合；
+  - 2026-12-25 起，`zeno-server` 里的 `codex` / `claude` / `agy` 回合改由常驻进程执行（`backend/src/engines/runners/resident/`），不再经过 `runner-worker`；下述流程用于其他执行器和其他进程发起的回合；
   - `start_session` / `send_followup` 存好会话信息与 `user` 消息、落盘本轮 Prompt，然后通过脱离父进程的 `zeno-event-router --mode runner-worker --root <root> --session <session_id>`（与 `verify-worker` 完全一致的模式！）在后台拉起具体 CLI 子进程；
   - `runner-worker` 监控子进程输出，解析出 `native_session_id` 后立刻回写会话信息；进程退出时解析最终 assistant 回复、脱敏、追加为一条消息，并将 `state` 更新为 `Completed` 或 `Failed`；
   - `poll_status` 直接读会话信息 + 检查 `active_pid` 存活（`kill(pid, 0)`，若 `state == Running` 但进程已异常消失则标记为 `Failed`，fail-closed 永不永久卡死）+ 返回末尾 `N` 条 `messages`。
@@ -368,7 +368,7 @@ Zeno 以 `Command::new(command)` 直接调用（不经过 shell），并附加�
 
 ### 5.4 插件包安装
 
-主人在「设置 → 任务会话」拖入 zip 即可安装。包格式与校验规则同 [collector-plugins.md](collector-plugins.md) §6（共用 `backend/src/plugin_package.rs`），差别是 `protocol` 为 `zeno-runner-v1`，没有 `channel`，`options` 不支持。
+主人在「设置 → 任务会话」拖入 zip 即可安装。包格式与校验规则同 [collector-plugins.md](collector-plugins.md) §6（共用 `backend/src/base/plugin_package.rs`），差别是 `protocol` 为 `zeno-runner-v1`，没有 `channel`，`options` 不支持。
 
 | 位置 | 内容 |
 |---|---|
@@ -425,7 +425,7 @@ Zeno 以 `Command::new(command)` 直接调用（不经过 shell），并附加�
 
 | 阶段 | 核心交付物 | 验收门禁 |
 |---|---|---|
-| **Phase 1：抽象 `runners/` 边界** | 新增 `backend/src/runners/{mod,registry,worktree_mgr,managed_cli}.rs`；将 `proposals.rs`、`verify/*`、`task_models.rs`、`reclaim.rs`、`worktrees.rs`、`auto_mode.rs` 全部改为调用 `runners::*`，`ExecutionReceipt` 增加 `runner_id` / `worktree_path` | 现有全部 `cargo test`、`cargo clippy -D warnings` 通过 |
+| **Phase 1：抽象 `runners/` 边界** | 新增 `backend/src/engines/runners/{mod,registry,worktree_mgr,managed_cli}.rs`；将 `proposals.rs`、`verify/*`、`task_models.rs`、`reclaim.rs`、`worktrees.rs`、`auto_mode.rs` 全部改为调用 `runners::*`，`ExecutionReceipt` 增加 `runner_id` / `worktree_path` | 现有全部 `cargo test`、`cargo clippy -D warnings` 通过 |
 | **Phase 2：公开版内置 Runners + 外部插件协议** | 实现 `codex.rs`、`opencode.rs`、`agy.rs`（严格官方参数与 `--settings` 沙箱）、`external.rs`（`zeno-runner-v1`）；补齐 Mock CLI 集成测试与协议契约测试 | 4 类 Runner 均通过 start / poll / followup / design_only / worktree / reclaim 自动化单测 |
 | **Phase 3：全栈去特定品牌化与控制台接入** | 后端 API / MCP / 配置键 / Prompt 模板及快照测试、前端组件 / i18n / Runner 设置面板、中英文 README 与文档全面切换中立命名 | `cargo test`、`cargo clippy`、`pnpm build`、`pnpm test` 全绿 |
 | **Phase 4：T3 Code 移出为外部插件** | T3 Code 接入改为独立程序 `zeno-runner-t3`，只走 `zeno-runner-v1` | `node scripts/check-guardrails.mjs` PASS |

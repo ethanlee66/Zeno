@@ -7,9 +7,9 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use zeno::util;
+use zeno::base::util;
 
-#[path = "../src/testkit/fake_program.rs"]
+#[path = "../src/base/testkit/fake_program.rs"]
 mod fake_program;
 use fake_program::write_fake_program;
 

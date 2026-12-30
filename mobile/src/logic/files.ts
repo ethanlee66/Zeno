@@ -13,7 +13,7 @@ export interface Attachment {
   kind: FileKind;
 }
 
-/** The limits of `backend/src/chat_attachments.rs`. */
+/** The limits of `backend/src/data/chat_attachments.rs`. */
 const IMAGE_BYTES = 5 * 1024 * 1024;
 const FILE_BYTES = 20 * 1024 * 1024;
 const IMAGE_ENDS = ["png", "jpg", "jpeg", "webp", "gif"];

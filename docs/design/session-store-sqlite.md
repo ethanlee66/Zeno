@@ -99,7 +99,7 @@ imports(source TEXT, sha256 TEXT, imported_at TEXT, PRIMARY KEY(source, sha256))
 
 ### 4.3 代码位置
 
-新模块 `backend/src/session_store/`：`mod.rs`（连接、版本）、`chat.rs`、`runner.rs`、`import.rs`、`export.rs`。其他代码不直接写 SQL。`chat.rs` 已接近行数上限，相关读写函数随迁移移出。
+新模块 `backend/src/data/session_store/`：`mod.rs`（连接、版本）、`chat.rs`、`runner.rs`、`import.rs`、`export.rs`。其他代码不直接写 SQL。`chat.rs` 已接近行数上限，相关读写函数随迁移移出。
 
 ## 5. 各处改动
 

@@ -1,0 +1,44 @@
+//! General building blocks: platform, files, configuration, language, network, prompts. Uses nothing else of Zeno.
+
+pub(crate) mod background;
+pub mod chat_pattern;
+pub mod chat_rows;
+pub mod config;
+pub mod context;
+pub mod credentials;
+pub(crate) mod doc_extract;
+pub mod events;
+pub mod feedback;
+pub mod feishu_ids;
+pub mod files;
+pub mod hooks_config;
+pub mod http;
+pub mod i18n;
+pub mod legacy;
+pub mod local_path;
+pub mod locale;
+pub mod message_index;
+pub mod perf_cache;
+pub mod platform;
+pub mod plugin_package;
+pub mod prompts;
+pub mod remote_config;
+pub mod rules;
+pub mod runtime;
+pub mod runtime_config;
+pub mod skills;
+pub mod sources;
+pub mod store;
+pub mod store_error;
+#[cfg(test)]
+pub(crate) mod testkit;
+pub mod timestamps;
+pub mod tls;
+pub(crate) mod todo_refs;
+pub(crate) mod tool_args;
+pub mod tz;
+pub mod untrusted;
+pub mod usage;
+pub mod util;
+pub mod websocket;
+pub mod wechat_policy;

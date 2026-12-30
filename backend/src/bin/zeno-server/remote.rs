@@ -6,8 +6,8 @@ use super::*;
 use axum::http::StatusCode;
 use std::net::{IpAddr, SocketAddr};
 use tokio::{sync::{OwnedSemaphorePermit, watch}, task::{JoinHandle, spawn_blocking}, time::{Instant, MissedTickBehavior, interval_at}};
-use zeno::remote::{self, Listener, chat::{Claim, DeviceAsk, Sends, valid_send_id}, devices::{self, PairError}, policy, tls};
-use zeno::{attention, remote_config::{self, Channel, RemoteConfig, TunnelProvider}};
+use zeno::server::remote::{self, Listener, chat::{Claim, DeviceAsk, Sends, valid_send_id}, devices::{self, PairError}, policy, tls};
+use zeno::{base::remote_config::{self, Channel, RemoteConfig, TunnelProvider}, data::attention};
 
 #[path = "remote_entry.rs"]
 mod entry;
@@ -100,7 +100,7 @@ async fn answer(remote: &RemoteApp, mut request: Request, caller: &mut Caller) -
     let response = match path.as_str() {
         "/api/remote/me" => {
             let mut me = json!({"ok": true, "device": {"id": device.id, "name": device.name, "scopes": device.scopes},
-                "version": env!("CARGO_PKG_VERSION"), "server_time": zeno::util::iso_now()});
+                "version": env!("CARGO_PKG_VERSION"), "server_time": zeno::base::util::iso_now()});
             // A phone that came the other way looks for this computer here when its LAN address changed.
             if cfg.lan.enabled { me["lan"] = json!({"port": cfg.lan.port, "ips": remote::lan::candidates().into_iter().map(|c| c.ip).collect::<Vec<_>>()}); }
             json_response(200, me)
@@ -121,10 +121,10 @@ async fn answer(remote: &RemoteApp, mut request: Request, caller: &mut Caller) -
         },
         p if method == Method::POST && upload_session(p).is_some() => match buffered(request, CHAT_UPLOAD_BODY_LIMIT, UPLOAD_BODY_TIMEOUT_SECS).await {
             Ok(request) => dispatch(&remote.app, request).await,
-            Err(r) if r.status() == 413 => invalid_attachment(413, &zeno::i18n::t(&root, "err.attachment_too_large", &[])),
+            Err(r) if r.status() == 413 => invalid_attachment(413, &zeno::base::i18n::t(&root, "err.attachment_too_large", &[])),
             Err(r) => r,
         },
-        "/api/voice/transcribe" => match buffered(request, zeno::voice::MAX_AUDIO_BYTES, UPLOAD_BODY_TIMEOUT_SECS).await {
+        "/api/voice/transcribe" => match buffered(request, zeno::engines::voice::MAX_AUDIO_BYTES, UPLOAD_BODY_TIMEOUT_SECS).await {
             Ok(request) => dispatch(&remote.app, request).await,
             Err(r) if r.status() == 413 => audio_too_large(),
             Err(r) => r,
@@ -152,7 +152,7 @@ async fn slim_response(path: &str, response: Response) -> Response {
     // The document was built in memory, so reading it back needs no limit.
     let Ok(bytes) = to_bytes(body, usize::MAX).await else { return error(500, "remote response failed") };
     let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else { return Response::from_parts(parts, Body::from(bytes)) };
-    for item in doc.get_mut("proposals").and_then(Value::as_array_mut).into_iter().flatten() { zeno::proposals::slim_for_phone(item); }
+    for item in doc.get_mut("proposals").and_then(Value::as_array_mut).into_iter().flatten() { zeno::work::proposals::slim_for_phone(item); }
     let out = serde_json::to_vec(&doc).unwrap_or_else(|_| bytes.to_vec());
     parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(out.len()));
     Response::from_parts(parts, Body::from(out))
@@ -240,7 +240,7 @@ async fn pair(root: PathBuf, request: Request, device_id: &mut String) -> Respon
         Ok(Err(PairError::RateLimited)) => rate_limited(&root),
         Ok(Err(PairError::Invalid)) => error_tr(&root, 401, "pairing_invalid"),
         Ok(Err(PairError::Store(e))) => {
-            zeno::events::log_error(&root, &format!("remote pairing failed: {e}"));
+            zeno::base::events::log_error(&root, &format!("remote pairing failed: {e}"));
             error_tr(&root, 500, "pairing_failed")
         }
         Err(_) => error_tr(&root, 500, "pairing_failed"),
@@ -354,7 +354,7 @@ async fn supervise_every(app: App, every: Duration) {
     // Shared, so a message repeated over the other way is still a repeat.
     let sends = Arc::<Sends>::default();
     let mut slots = CHANNELS.map(|_| Slot::default());
-    while !zeno::runtime::cancelled() {
+    while !zeno::base::runtime::cancelled() {
         let r = root.clone();
         let wants = spawn_blocking(move || {
             let cfg = remote_config::load(&r);
@@ -364,7 +364,7 @@ async fn supervise_every(app: App, every: Duration) {
         for ((channel, slot), want) in CHANNELS.into_iter().zip(&mut slots).zip(wants) {
             let state = reconcile(&app, &sends, channel, &mut slot.running, want).await;
             if state.error != slot.logged {
-                if let Some(e) = &state.error { zeno::events::log_error(&root, &format!("{} listener off: {e}", channel.name())); }
+                if let Some(e) = &state.error { zeno::base::events::log_error(&root, &format!("{} listener off: {e}", channel.name())); }
                 slot.logged = state.error.clone();
             }
             remote::set_listener(&root, channel, state);
@@ -411,13 +411,13 @@ async fn start(app: &App, sends: &Arc<Sends>, channel: Channel, want: &Want) -> 
     let entry = if channel == Channel::Tunnel { Entry::Tunnel } else { Entry::Remote };
     let remote = RemoteApp::new(app.clone(), entry, sends.clone(), stopped.clone());
     let task = if let Some(tls) = tls {
-        tokio::spawn(lan::run(listener, tls, remote, zeno::remote::lan::is_private))
+        tokio::spawn(lan::run(listener, tls, remote, zeno::server::remote::lan::is_private))
     } else {
         let root = app.api.root.clone();
         tokio::spawn(async move {
             // `stopped` also resolves when the supervisor is gone.
             let end = async move { tokio::select! { _ = stopped.wait_for(|s| *s) => {}, _ = shutdown_signal() => {} } };
-            if let Err(e) = axum::serve(listener, Router::new().fallback(handle).with_state(remote)).with_graceful_shutdown(end).await { zeno::events::log_error(&root, &format!("{} listener stopped: {e}", channel.name())); }
+            if let Err(e) = axum::serve(listener, Router::new().fallback(handle).with_state(remote)).with_graceful_shutdown(end).await { zeno::base::events::log_error(&root, &format!("{} listener stopped: {e}", channel.name())); }
         })
     };
     Ok(Running { port, pin: want.pin(), stop, task })
@@ -427,7 +427,7 @@ async fn start(app: &App, sends: &Arc<Sends>, channel: Channel, want: &Want) -> 
 mod tests {
     use super::*;
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream};
-    use zeno::{remote::policy::Scope, util};
+    use zeno::{base::util, server::remote::policy::Scope};
 
     const HOST: &str = "pc.example.ts.net";
     const JSON: (&str, &str) = ("content-type", "application/json");
@@ -795,7 +795,7 @@ mod tests {
         let todo = json!({"domain": "personal", "text": "Compare two offers", "priority": "P1"});
         let added = json_of(send("/api/todos/add", "send-todo", &todo).await, 200).await;
         assert_eq!(json_of(send("/api/todos/add", "send-todo", &todo).await, 409).await["code"], "already_sent");
-        assert_eq!(zeno::todos::Todos::new(r).list("personal", true).unwrap().len(), 1);
+        assert_eq!(zeno::data::todos::Todos::new(r).list("personal", true).unwrap().len(), 1);
 
         // A start that fails gives the id back. While a start is still running, a repeat does not wait and does not run.
         let start = json!({"domain": "personal", "todo_id": added["todo"]["id"], "message": "Compare them"});
@@ -895,9 +895,9 @@ mod tests {
         let rig = Rig::new();
         let (r, (_, token)) = (rig.root(), rig.pair(json!(["operate"])).await);
         let id = json_of(rig.call(Method::POST, "/api/todos/add", &token, r#"{"domain":"personal","text":"Compare","priority":"P1"}"#).await, 200).await["todo"]["id"].as_str().unwrap().to_string();
-        zeno::todo_card::update(r, "personal", |doc| {
-            let action = zeno::todo_card::Action { id: "a1".into(), text: "可以交给我接着做".into(), prompt: "继续排查并修复".into(), ..Default::default() };
-            doc.cards.insert(id.clone(), zeno::todo_card::Entry { card: Some(zeno::todo_card::Card { todo_id: id.clone(), actions: vec![action], ..Default::default() }), ..Default::default() });
+        zeno::data::todo_card::update(r, "personal", |doc| {
+            let action = zeno::data::todo_card::Action { id: "a1".into(), text: "可以交给我接着做".into(), prompt: "继续排查并修复".into(), ..Default::default() };
+            doc.cards.insert(id.clone(), zeno::data::todo_card::Entry { card: Some(zeno::data::todo_card::Card { todo_id: id.clone(), actions: vec![action], ..Default::default() }), ..Default::default() });
         }).unwrap();
         let outside = tempfile::tempdir().unwrap();
         let (file, path, upload) = (outside.path().join("private.txt"), "/api/sessions/send", json!({"session": "s_phone01", "id": "0123456789abcdef.png"}));
@@ -909,10 +909,10 @@ mod tests {
         for extra in [json!({"repo": outside.path()}), json!({"repo": "svc"}), json!({"workspace_kind": "repo"}), json!({"path": file}), json!({"use_worktree": true}), json!({"base_ref": "main"}), json!({"branch": "x"}), json!({"inputs": [{"path": file}]}), json!({"extra_inputs": [{"path": file}]})] {
             assert_eq!(json_of(send_card("a1", extra.clone()).await, 400).await["code"], "remote_send_fields", "{extra}");
         }
-        assert!(zeno::todo_card::load(r, "personal").unwrap().cards[&id].card.as_ref().unwrap().actions[0].used_at.is_none());
+        assert!(zeno::data::todo_card::load(r, "personal").unwrap().cards[&id].card.as_ref().unwrap().actions[0].used_at.is_none());
         assert_eq!(json_of(send_card("missing", json!({"runner_id": "claude", "provider": "claude", "model": "sonnet", "model_options": {"effort": "high"}, "inputs": [upload]})).await, 404).await["code"], "card_action_not_found");
         #[cfg(unix)]
-        { fake_runner(r); std::fs::write(r.join("gate"), "").unwrap(); assert_eq!(json_of(send_card("a1", json!({})).await, 200).await["mode"], "started"); assert!(zeno::todo_card::load(r, "personal").unwrap().cards[&id].card.as_ref().unwrap().actions[0].used_at.is_some()); }
+        { fake_runner(r); std::fs::write(r.join("gate"), "").unwrap(); assert_eq!(json_of(send_card("a1", json!({})).await, 200).await["mode"], "started"); assert!(zeno::data::todo_card::load(r, "personal").unwrap().cards[&id].card.as_ref().unwrap().actions[0].used_at.is_some()); }
     }
 
     #[cfg(unix)]
@@ -924,7 +924,7 @@ mod tests {
         let (_, token) = rig.pair(json!(["operate"])).await;
         let ask = |id: &'static str| rig.send(with_send_id(req(Method::POST, "/api/chat/ask", &token, r#"{"domain":"personal","message":"MARKER hello","session_id":"s_phone01"}"#), id));
         let active = || async { json_of(rig.console(Method::GET, "/api/chat/active?session_id=s_phone01", "").await, 200).await["run"].clone() };
-        let idle = || async { for _ in 0..200 { if active().await.is_null() && !zeno::chat_runs::session_running("s_phone01") { return; } tokio::time::sleep(Duration::from_millis(50)).await; } panic!("run did not finish"); };
+        let idle = || async { for _ in 0..200 { if active().await.is_null() && !zeno::data::chat_runs::session_running("s_phone01") { return; } tokio::time::sleep(Duration::from_millis(50)).await; } panic!("run did not finish"); };
         let rows = || attention::read_after(r, &format!("{}-0", attention::read_after(r, "").unwrap().epoch)).unwrap().events;
         let mut asked = ask("send-0001").await.into_body().into_data_stream();
         read_until(&mut asked, "event: delta").await;
@@ -1008,7 +1008,7 @@ mod tests {
         // Refused by the endpoint itself, before any engine is asked.
         assert_eq!(json_of(send(&token, "audio/mp4", vec![]).await, 400).await["code"], "empty_audio");
         assert_eq!(send(&token, "text/plain", b"x".to_vec()).await.status(), 415);
-        assert_eq!(json_of(send(&token, "audio/mp4", vec![0; zeno::voice::MAX_AUDIO_BYTES + 1]).await, 413).await["code"], "audio_too_large");
+        assert_eq!(json_of(send(&token, "audio/mp4", vec![0; zeno::engines::voice::MAX_AUDIO_BYTES + 1]).await, 413).await["code"], "audio_too_large");
         assert_eq!(json_of(send(&reader, "audio/mp4", b"x".to_vec()).await, 403).await["code"], "scope_required");
     }
 
@@ -1106,7 +1106,7 @@ mod tests {
     async fn an_unchanged_answer_is_sent_only_once() {
         let rig = Rig::new();
         let (_, token) = rig.pair(json!(["read"])).await;
-        let add = |title: &str| zeno::proposals::create_session_proposal(rig.root(), zeno::proposals::CreateSessionProposalInput {
+        let add = |title: &str| zeno::work::proposals::create_session_proposal(rig.root(), zeno::work::proposals::CreateSessionProposalInput {
             domain: "personal".into(), title: title.into(), prompt: "x".repeat(1200), ..Default::default()
         }).unwrap();
         let get = |path: &'static str, token: String, etag: String| rig.send(raw(Method::GET, path,
@@ -1135,7 +1135,7 @@ mod tests {
         let rig = Rig::new();
         let (_, token) = rig.pair(json!(["read"])).await;
         // Seed a proposal with large console-only receipt fields and ensure mobile-required fields survive.
-        let card = zeno::proposals::create_session_proposal(rig.root(), zeno::proposals::CreateSessionProposalInput {
+        let card = zeno::work::proposals::create_session_proposal(rig.root(), zeno::work::proposals::CreateSessionProposalInput {
             domain: "personal".into(), title: "Weak network test".into(), prompt: "x".repeat(1200), ..Default::default()
         }).unwrap();
         let p_path = rig.root().join("state/proposals/personal").join(format!("{}.json", card.id));

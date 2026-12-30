@@ -24,7 +24,7 @@
 - Demo 模式下所有外部采集器默认关闭、AI 自动分拣暂停，不触碰真实用户数据目录（数据位于隔离临时目录 `$TMPDIR/zeno-demo`）。
 
 ### 验证锚点
-- **源码锚点**：`web/src/App.tsx`（`setupFlags` / `welcomeOpen` / `isDemo`）、`web/src/components/Onboarding.tsx`（`WelcomePanel`、`DemoBanner`）、`backend/src/demo.rs`（`is_demo`、`is_first_run`）。
+- **源码锚点**：`web/src/App.tsx`（`setupFlags` / `welcomeOpen` / `isDemo`）、`web/src/components/Onboarding.tsx`（`WelcomePanel`、`DemoBanner`）、`backend/src/knowledge/demo.rs`（`is_demo`、`is_first_run`）。
 - **API 锚点**：
   - `GET /api/config`：返回 `200`，包含布尔字段 `demo`、`first_run` 与字符串 `locale`。
   - `GET /api/brain`：返回 `200`，包含 `config` 与 `providers` 列表。
@@ -89,7 +89,7 @@
 - **富交互卡片（`AskMessageRow`）**：
   - `ChoiceCard`：选择题答过后在原回复里留一行结果。
   - `HtmlViews`（`web/src/components/html-view/`）：agent 用 `zeno_show_html` 展示的 HTML 页面，直接显示在回复里，自动适应高度，可放大、看源码；点带 `data-reply` 的选项只填入输入框，不发送。页面在沙箱 iframe 中运行，不能联网，也读不到控制台。待办会话共用。
-  - 回复里的本机图片（`ReplyPictures.tsx`、`utils/replyImages.ts`）：`![说明](路径)`，以及单独成行或跟在「标签：」后面的图片链接，直接显示为图片，点开可放大、翻看同组图片；句子中间、表格和标题里的仍是文件标签，网络图片从不加载。回复存下时，后端把图片复制进该会话的附件（`backend/src/chat_attachments/reply_images.rs`），记录里只有 `images: [{src, id}]`，没有按路径读文件的接口；原图已不在的显示「图片已失效」。旧回复在服务启动时补一次。待办会话与手机端共用同一套规则（`web/tests/shared/reply-images.json`）。
+  - 回复里的本机图片（`ReplyPictures.tsx`、`utils/replyImages.ts`）：`![说明](路径)`，以及单独成行或跟在「标签：」后面的图片链接，直接显示为图片，点开可放大、翻看同组图片；句子中间、表格和标题里的仍是文件标签，网络图片从不加载。回复存下时，后端把图片复制进该会话的附件（`backend/src/data/chat_attachments/reply_images.rs`），记录里只有 `images: [{src, id}]`，没有按路径读文件的接口；原图已不在的显示「图片已失效」。旧回复在服务启动时补一次。待办会话与手机端共用同一套规则（`web/tests/shared/reply-images.json`）。
   - `DraftCard`：受控外发草稿审阅卡（批准/编辑/丢弃），同样显示语气来源。
   - `PermissionCard`：工具调用权限审批卡。
   - `SourceSetupCard`：对话式信源配置引导卡。
@@ -99,8 +99,8 @@
 - **附件与分享**：支持拖拽/选择图片与文档上传（`POST /api/chat/attachments/<session_id>`，文档以 `sandbox` 下载提供、不内联执行脚本）及多选消息生成分享图。回复下的按钮（`composer/ReplyActions.tsx`：复制、存到 Obsidian、分享为图片）和多选（`ask/useShareSelection.ts`、`ask/SelectableRow.tsx`）与待办会话、子话题页共用；会话的消息由 `session/useSessionShare.ts` 提供：选择期间跟随会话更新，选中的消息被撤回时结束选择，正在写的回复不能选。选择期间输入框只是隐藏，进行中的录音会停下并照常转写进输入框。
 
 ### 验证锚点
-- **源码锚点**：`web/src/components/ask/AskZenoWorkspace.tsx`、`web/src/components/AskZenoDrawer.tsx`、`web/src/components/ask/useAskZeno.ts`、`web/src/components/ask/AskMessageRow.tsx`、`web/src/components/ask/QuestionPanel.tsx`、`web/src/components/ask/useQuestionDock.ts`、`web/src/components/ask/usePlanDock.ts`、`web/src/components/ask/SubagentGroup.tsx`；后端 `backend/src/dispatch/`、`backend/src/chat_followup.rs`。
-- **语音源码锚点**：`web/src/components/voice/VoiceControls.tsx`、`web/src/components/voice/useVoiceRecorder.ts`、`web/src/components/voice/dictation.ts`、`web/src/components/voice/microphone.ts`、`web/src/components/voice/voiceStore.ts`、`web/src/components/voice/voiceApi.ts`、`web/src/components/voice/dictationKeys.ts`、`web/src/components/voice/dictationShortcut.ts`、`backend/src/voice/`、`desktop/native/zeno-speech/main.swift`、`mobile/src/voice/`。
+- **源码锚点**：`web/src/components/ask/AskZenoWorkspace.tsx`、`web/src/components/AskZenoDrawer.tsx`、`web/src/components/ask/useAskZeno.ts`、`web/src/components/ask/AskMessageRow.tsx`、`web/src/components/ask/QuestionPanel.tsx`、`web/src/components/ask/useQuestionDock.ts`、`web/src/components/ask/usePlanDock.ts`、`web/src/components/ask/SubagentGroup.tsx`；后端 `backend/src/work/dispatch/`、`backend/src/ask/chat_followup.rs`。
+- **语音源码锚点**：`web/src/components/voice/VoiceControls.tsx`、`web/src/components/voice/useVoiceRecorder.ts`、`web/src/components/voice/dictation.ts`、`web/src/components/voice/microphone.ts`、`web/src/components/voice/voiceStore.ts`、`web/src/components/voice/voiceApi.ts`、`web/src/components/voice/dictationKeys.ts`、`web/src/components/voice/dictationShortcut.ts`、`backend/src/engines/voice/`、`desktop/native/zeno-speech/main.swift`、`mobile/src/voice/`。
 - **API 锚点**：
   - `GET /api/chat/sessions`：返回 `200`，列出当前会话摘要；每个话题带 `children`（子话题，字段见第 5 节）。
   - `GET /api/chat/spawns?session_id=&run_id=`：返回 `200` 与 `children`，一次回复派出的活，按派发顺序；`state` 为派发的原始状态。
@@ -132,7 +132,7 @@
 - **工作区标签栏（多工作区）**：`全部 | 各工作区 | +`，标签是同一份草稿上的范围筛选（`scope`），有未保存改动的标签显示琥珀色圆点。
   - **全部**：连接卡片按工作区分组（点组标题跳到该工作区标签），随后是完整的微信卡片（跨工作区匹配顺序与测试工具只在这里）与所有工作区的 Obsidian 配置。
   - **工作区标签（`WorkspaceTab.tsx`）**：依次为工作区卡片（编辑弹窗里可填「回复要求」，对该工作区的回复草稿生效）、该工作区的数据源、微信分流规则、Obsidian 与本地仓库；尚未保存的工作区不显示 Obsidian。
-  - **本地仓库（`RepoParts.tsx`）**：已登记仓库（`config/repos.json`）随整页草稿增删改，可设置文件夹、名称、用途、关键词、远程仓库、修改方式与归属工作区，验证设置原样保留；同一个仓库可以登记在多个工作区。只在数据源目录里扫描到的仓库（`GET /api/domains/repos`）只读列出，可一键登记。每晚记忆整理后由 `backend/src/repo_learning.rs` 自动登记主人做过事的仓库并写上用途；主人改过的用途和移除的仓库不再动。单空间时直接显示在页面上。
+  - **本地仓库（`RepoParts.tsx`）**：已登记仓库（`config/repos.json`）随整页草稿增删改，可设置文件夹、名称、用途、关键词、远程仓库、修改方式与归属工作区，验证设置原样保留；同一个仓库可以登记在多个工作区。只在数据源目录里扫描到的仓库（`GET /api/domains/repos`）只读列出，可一键登记。每晚记忆整理后由 `backend/src/learning/repo_learning.rs` 自动登记主人做过事的仓库并写上用途；主人改过的用途和移除的仓库不再动。单空间时直接显示在页面上。
 - **数据源一级化（`SourcesConfigPanel`）**：
   - 支持新增 `feishu`、`wecom`、`github`、`cnb`、`gitlab`、`dingtalk`、`slack`、`mail` 等连接器，自动探测本机 CLI 与 Keychain 凭据状态（`GET /api/sources/discover`）。
   - **Slack**：连接弹窗与问 Zeno 的设置卡片都给出 3 步指引和「创建 Slack 应用」链接（`collector-schema.json` 的 `setup_url`，应用信息已预填），粘贴 User OAuth Token 即可；同一工作区可接多个 Slack。只读，见 [design/slack-source.md](design/slack-source.md)。
@@ -182,7 +182,7 @@
 - **已删除**：审批卡片、任务组、自动起草、按工作区全自动。新消息只变成待办，附一张消息卡片。
 
 ### 验证锚点
-- **源码锚点**：`web/src/components/ask/ChildTopicPage.tsx`、`web/src/components/ask/ChildTopicRows.tsx`、`web/src/components/ask/childTopics.ts`、`web/src/components/ask/usePlanApproval.ts`、`web/src/components/SessionDetailDrawer.tsx`、`web/src/components/TaskSessionSections.tsx`、`web/src/components/CodingLoopPanel.tsx`、`web/src/components/CodingLoopRunnerSection.tsx`、`web/src/components/plugins/`（插件包拖放、确认与安装）、`web/src/components/WorktreeInventory.tsx`；后端 `backend/src/dispatch/`、`backend/src/sessions/`、`backend/src/proposals/design.rs`。
+- **源码锚点**：`web/src/components/ask/ChildTopicPage.tsx`、`web/src/components/ask/ChildTopicRows.tsx`、`web/src/components/ask/childTopics.ts`、`web/src/components/ask/usePlanApproval.ts`、`web/src/components/SessionDetailDrawer.tsx`、`web/src/components/TaskSessionSections.tsx`、`web/src/components/CodingLoopPanel.tsx`、`web/src/components/CodingLoopRunnerSection.tsx`、`web/src/components/plugins/`（插件包拖放、确认与安装）、`web/src/components/WorktreeInventory.tsx`；后端 `backend/src/work/dispatch/`、`backend/src/work/sessions/`、`backend/src/work/proposals/design.rs`。
 - **API 锚点**：
   - `GET /api/chat/child?id=`：返回 `200` 与 `child`、`dispatches`（新的在后）；不存在返回 `404`。`child` 含 `id`、`parent_chat`、`kind`（`todo` / `session`）、`title`、`domain`、`todo_id`、`proposal_id`、`state`（`queued` / `running` / `needs_owner` / `completed` / `failed` / `stopped`）、`reason`、`unseen`、`created_at`、`updated_at`。
   - `POST /api/chat/children/seen`、`POST /api/chat/children/hide`（`{id}`）、`POST /api/chat/children/rename`（`{id, title}`，1–60 字；待办的子话题返回 `400`）。
@@ -220,7 +220,7 @@
   - `system`（`StatusLogsTab`）：白名单多日志源排障面板，支持「近 7 天错误与警告」跨文件聚合视图、按日志源/级别/关键词（服务端搜索）/行数筛选，加载后停在最新一行。级别由写日志的一方标注；无级别的行不计数，含失败字样时仅弱高亮。Tab 角标为近 7 天错误数。日志中的密钥会掩码；诊断包（`.md`，可复制或导出）另隐藏邮箱与本地路径，且不含聊天内容、待办标题与任务输出。
 
 ### 验证锚点
-- **源码锚点**：`web/src/components/HealthBanner.tsx`、`web/src/components/SidebarParts.tsx`（`DomainScopeBar` 告警角标）、`web/src/components/StatusPanel.tsx`、`web/src/components/status/StatusOverviewTab.tsx`、`web/src/components/status/StatusSchedulesTab.tsx`、`web/src/components/status/StatusLogsTab.tsx`、`web/src/components/status/useLogInventory.ts`、`backend/src/logs.rs`。
+- **源码锚点**：`web/src/components/HealthBanner.tsx`、`web/src/components/SidebarParts.tsx`（`DomainScopeBar` 告警角标）、`web/src/components/StatusPanel.tsx`、`web/src/components/status/StatusOverviewTab.tsx`、`web/src/components/status/StatusSchedulesTab.tsx`、`web/src/components/status/StatusLogsTab.tsx`、`web/src/components/status/useLogInventory.ts`、`backend/src/setup/logs.rs`。
 - **API 锚点**：
   - `GET /api/health`：返回 `200`，`{"ok": true, "time": "<RFC3339>"}`。
   - `POST /api/health/dismiss`（`{key}`）：忽略指定运行告警并返回最新告警列表，缺 `key` 返回 `400`；仅对控制台本机端口开放。

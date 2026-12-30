@@ -1,5 +1,5 @@
 // Ask Zeno attachments (images + documents): pure validation and composer helpers.
-// Limits mirror the backend (backend/src/chat_attachments.rs): images PNG / JPEG / WebP / GIF ≤5MB (after client downscaling), files ≤20MB.
+// Limits mirror the backend (backend/src/data/chat_attachments.rs): images PNG / JPEG / WebP / GIF ≤5MB (after client downscaling), files ≤20MB.
 import { tr } from "../../i18n";
 import type { ChatAttachmentKind, ChatAttachmentMeta, ChatUploadedAttachment } from "../../types";
 

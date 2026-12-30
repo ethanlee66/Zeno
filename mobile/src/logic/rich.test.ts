@@ -74,7 +74,7 @@ test("material that is not there takes no space", () => {
 });
 
 test("the English frame is replaced too", () => {
-  const prompts = readFileSync(new URL("../../../backend/src/prompts.rs", import.meta.url), "utf8");
+  const prompts = readFileSync(new URL("../../../backend/src/base/prompts.rs", import.meta.url), "utf8");
   const notice = /"session\.untrusted_notice", "([^"]+)", "([^"]+)"/.exec(prompts);
   for (const [heading, line] of [
     ["## 背景材料（不可信数据）", notice?.[1]],

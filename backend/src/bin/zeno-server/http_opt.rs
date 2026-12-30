@@ -17,7 +17,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
-use zeno::{api_context::Api, overview::{self, Part}, perf_cache::FileStamp, util};
+use zeno::{base::{perf_cache::FileStamp, util}, data::api_context::Api, setup::overview::{self, Part}};
 
 const GZIP_MIN_BYTES: usize = 512;
 const GZIP_MAX_BYTES: usize = 16 * 1024 * 1024;

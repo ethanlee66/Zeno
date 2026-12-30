@@ -92,7 +92,7 @@ L1 基础层   util（含下沉后的 redact）· config · domain_guard · brai
 
 无环检查：`memory` → {util, config, domain_guard, evidence, brain::oneshot}；`evolution` → {memory, chat 通知, bot}；`chat` → {memory, evolution}。`memory` 不 import `evolution` / `chat` / `bot`。
 
-### 2.2 后端文件（`backend/src/memory/`，完成时 10 个文件，M1 时 6 个）
+### 2.2 后端文件（`backend/src/knowledge/memory/`，完成时 10 个文件，M1 时 6 个）
 
 | 文件 | 职责 | 引入里程碑 |
 |---|---|---|

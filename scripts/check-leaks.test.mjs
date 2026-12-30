@@ -224,6 +224,7 @@ test("personal data paths are refused, templates and fixtures are not", () => {
     "config/domains.json", "config/leak_patterns.txt", "config/projects.yaml", "CLAUDE.local.md", "AGENTS.md", ".agents/x.json",
     "state/zeno.txt", "briefs/a.md", "todos/work.md", "todos/archive/a.md", "memory/SOUL.md", "memory/domains/a/b.md",
     "inbox/work/mail/latest.json", "data/x.sqlite3", "x.db-wal", "web/.env", "key.p12", `backend/src/${"vault"}/a.rs`,
+    `backend/src/channels/${"vault"}/a.rs`,
   ];
   const allowed = [
     "config/domains.example.json", "todos/README.md", "memory/SOUL.example.md", "inbox/wechat/README.md", "web/AGENTS.md",
