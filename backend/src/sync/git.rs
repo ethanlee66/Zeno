@@ -56,7 +56,7 @@ pub fn token(root: &Path, cfg: &Value) -> Option<String> {
         return Some(v.trim().into());
     }
     let service = s(&cfg["keychain_service"]);
-    (!service.trim().is_empty()).then(|| util::keychain_get(root, service.trim()).ok()).flatten()
+    (!service.trim().is_empty()).then(|| crate::credentials::keychain_get(root, service.trim()).ok()).flatten()
 }
 
 pub struct Http { client: reqwest::blocking::Client }

@@ -112,7 +112,7 @@ pub fn resolve_api_key(root: &Path, cfg: &FastBrainConfig) -> Option<String> {
         }
     }
     let service = if cfg.keychain_service.trim().is_empty() { "zeno-fast-llm-api-key" } else { cfg.keychain_service.trim() };
-    (is_valid_keychain_service(service) && crate::platform::credential_store_supported()).then(|| util::keychain_get(root, service).ok()).flatten()
+    (is_valid_keychain_service(service) && crate::credentials::credential_store_supported()).then(|| crate::credentials::keychain_get(root, service).ok()).flatten()
 }
 
 pub fn is_local_endpoint(base_url: &str) -> bool {
@@ -129,16 +129,16 @@ pub fn save_keychain_key(root: &Path, service: &str, api_key: &str, clear: bool)
     if !is_valid_keychain_service(service) {
         return Err("keychain_service 格式无效（仅允许字母、数字、.、_、-，最多 64 位）".into());
     }
-    if !crate::platform::credential_store_supported() {
+    if !crate::credentials::credential_store_supported() {
         return Err("当前平台不支持系统凭据库；请通过环境变量配置 API Key".into());
     }
     if clear {
-        return crate::platform::credential_delete(root, service);
+        return crate::credentials::credential_delete(root, service);
     }
     let key = api_key.trim();
     if key.is_empty() { return Err("api_key 不能为空".into()); }
     if key.contains(['\n', '\r']) { return Err("api_key 不能包含换行符".into()); }
-    crate::platform::credential_set(root, service, key)
+    crate::credentials::credential_set(root, service, key)
 }
 
 pub fn overlay_llm_config(root: &Path, cfg: &mut BrainConfig) {

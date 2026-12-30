@@ -20,6 +20,16 @@ pub const fn credential_store_supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
+/// Reads a keychain item; a built-in `zeno-*` service that is missing falls back to its pre-rename name (crate::legacy).
+pub fn keychain_get(root: &Path, service: &str) -> Result<String> {
+    keychain_get_exact(root, service).or_else(|e| match crate::legacy::legacy_keychain_service(service) {
+        Some(legacy) => keychain_get_exact(root, &legacy).map_err(|_| e),
+        None => Err(e),
+    })
+}
+fn keychain_get_exact(root: &Path, service: &str) -> Result<String> {
+    credential_get_exact(root, service)
+}
 pub fn credential_get_exact(root: &Path, service: &str) -> Result<String> {
     cached(service, || credential_get_uncached(root, service))
 }
@@ -95,7 +105,7 @@ fn set_uncached(root: &Path, service: &str, key: &str) -> Result<()> {
             return Err(format!("写入钥匙串失败：{}", crate::util::redact(&out.stderr, 160)));
         }
         invalidate_cred(service);
-        if crate::util::keychain_get(root, service).ok().as_deref() != Some(key) {
+        if keychain_get(root, service).ok().as_deref() != Some(key) {
             return Err("写入钥匙串后校验失败，请检查系统钥匙串锁定状态".into());
         }
         Ok(())

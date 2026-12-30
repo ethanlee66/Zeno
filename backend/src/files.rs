@@ -1,10 +1,11 @@
-//! Read-only file cache. A changed file is reparsed; a racing read is never cached.
-use crate::{platform, store::StoreError};
+//! Read-only file cache and the stamps that tell whether a file changed. A changed file is reparsed; a racing read is
+//! never cached.
+use crate::{platform, store_error::StoreError};
 use serde_json::Value;
-use std::{collections::{HashMap, VecDeque}, fs, path::{Path, PathBuf}, sync::Arc};
+use std::{collections::{HashMap, VecDeque}, fs, path::{Path, PathBuf}, sync::Arc, time::SystemTime};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Signature(u64, Option<std::time::SystemTime>, platform::FileFingerprint);
+pub struct Signature(u64, Option<SystemTime>, platform::FileFingerprint);
 
 pub fn signature(path: &Path) -> Result<Option<Signature>, StoreError> {
     match fs::metadata(path) {
@@ -12,6 +13,23 @@ pub fn signature(path: &Path) -> Result<Option<Signature>, StoreError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(StoreError::Read),
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+    pub fp: platform::FileFingerprint,
+}
+
+impl FileStamp {
+    pub fn of_meta(meta: &fs::Metadata) -> Self {
+        Self { len: meta.len(), modified: meta.modified().ok(), fp: platform::file_fingerprint(meta) }
+    }
+}
+
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+    fs::metadata(path).ok().map(|m| FileStamp::of_meta(&m))
 }
 
 #[derive(Default)]
