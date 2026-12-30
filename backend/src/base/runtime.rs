@@ -33,6 +33,7 @@ const USER_BINS: &[&str] = &[
     "~/AppData/Roaming/npm",
     "~/AppData/Local/pnpm",
     "~/AppData/Local/agy/bin",
+    "~/AppData/Local/Programs/OpenAI/Codex/bin",
     "~/AppData/Local/Microsoft/WinGet/Links",
 ];
 const DAEMONS: [(&str, &str, &str); 6] = [
@@ -100,6 +101,7 @@ pub fn cli_search_paths(root: &Path) -> Vec<PathBuf> {
             ("APPDATA", Some("npm")),
             ("LOCALAPPDATA", Some("pnpm")),
             ("LOCALAPPDATA", Some("agy\\bin")),
+            ("LOCALAPPDATA", Some("Programs\\OpenAI\\Codex\\bin")),
             ("LOCALAPPDATA", Some("Microsoft\\WinGet\\Links")),
             ("NVM_SYMLINK", None),
             ("ProgramFiles", Some("nodejs")),

@@ -13,6 +13,14 @@ Also editable in **Settings → AI engine**.
 - **Fast Brain (optional)** — an HTTP model API (OpenAI-compatible, Anthropic, Gemini or Ollama) used for Ask Zeno and, if you opt in, as a fallback for text-only one-shot jobs.
 - **Paused** — no automatic triage.
 
+## Download and sign in from Zeno
+
+The welcome panel and **Settings → AI engine** can set up `claude`, `codex` and `agy` for you (`backend/src/setup/brain_api/connect.rs`). Nothing starts without a click.
+
+- **Download**: runs the install command each vendor documents (`https://claude.ai/install`, `https://chatgpt.com/codex/install`, `https://antigravity.google/cli/install`, each `.sh` or, on Windows, `.ps1`). It installs for your user only, and the vendor's installer may add its folder to the `PATH` of your shell. The desktop apps of Codex, Antigravity and Claude do not replace the CLI.
+- **Sign in**: runs the CLI's own sign-in, which opens the browser on the computer Zeno runs on. The CLI keeps the credentials; Zeno never sees them.
+- Both use the [proxy](configuration.md) set in Zeno, or else the one of the system. A download can take long on a slow connection and can be cancelled.
+
 ## Event router
 
 `backend/target/release/zeno-event-router --mode <mode>` wakes the AI according to `config/brain.json`. Modes: `tick`, `feishu-stream`, `feishu-bot`, `catchup`, `prescreen`, `health`, `reminders`, `housekeeping` (deterministic, no AI call), `memory-dream`, `verify-worker`.

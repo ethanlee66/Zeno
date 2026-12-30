@@ -19,6 +19,8 @@ import {
   DEFAULT_FAST_BRAIN, FALLBACK_FAST_PROVIDERS, FastBrainSection,
   normalizeChatPermissionMode, type RunsFilter,
 } from "./BrainConfigSections";
+import { isConnectable } from "./engineConnect";
+import { EngineConnectNotice } from "./EngineConnectRow";
 import { CollapsibleSection, LabeledField, StatusDot } from "./FormBits";
 import { SettingsTabBar } from "./settings/SettingsTabBar";
 import { Badge, Button, Input, SegmentedControl, Skeleton, Textarea, Tooltip } from "./ui";
@@ -75,12 +77,14 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
   const [fastTesting, setFastTesting] = useState(false);
   const [fastTestResult, setFastTestResult] = useState<BrainTestResponse | null>(null);
 
-  const load = useCallback(async (preserveDraft = false) => {
+  /** `redetect` only looks for the CLIs again: the draft keeps the version it is based on, so saving still notices a conflict. */
+  const load = useCallback(async (redetect = false) => {
     setLoading(true); setError("");
     try {
       const res = await fetchBrainSettings(), norm = cloneConfig(res.config);
+      if (redetect) { setData((p) => p && { ...p, providers: res.providers }); return; }
       setData(res); setVersion(res.version); setFastKeyConfigured(Boolean(res.fast_key_configured)); setSavedConfig(norm);
-      if (!preserveDraft) { setDraft(norm); setExtraArgsText(norm.extra_args.join("\n")); setCustomArgsText(norm.custom.args.join("\n")); }
+      setDraft(norm); setExtraArgsText(norm.extra_args.join("\n")); setCustomArgsText(norm.custom.args.join("\n"));
     } catch (err) { setError(errMsg(err, tr().settings.brain.loadFailed)); }
     finally { setLoading(false); }
   }, []);
@@ -349,7 +353,9 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
                     }}
                   />
 
-                  {activeProvider && activeProvider.id !== "custom" && !activeProvider.installed && !draft.binary.trim() && !testResult?.ok && (
+                  {isConnectable(draft.provider) && !draft.binary.trim() ? (
+                    <EngineConnectNotice key={draft.provider} id={draft.provider} onReady={() => void load(true)} />
+                  ) : activeProvider && activeProvider.id !== "custom" && !activeProvider.installed && !draft.binary.trim() && !testResult?.ok && (
                     <div className="rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-800">
                       {tb.cliMissing(activeProvider.label)}
                     </div>

@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { KeyRound, X, Zap } from "lucide-react";
+import { ExternalLink, KeyRound, X, Zap } from "lucide-react";
 import { apiErrorText, fetchBrainSettings, saveBrainSettings, saveFastBrainKey, testBrainSettings, testFastBrain } from "../api";
 import { brainConfigChanged } from "../configBus";
 import { LOCALE_NAMES, LOCALES, tr, useLocale, useT, type Locale } from "../i18n";
-import type { BrainConfig, BrainProviderId, BrainProviderInfo, BrainTestResponse, FastBrainConfig, FastBrainProviderId } from "../types";
+import type { BrainConfig, BrainProviderId, BrainTestResponse, FastBrainConfig, FastBrainProviderId } from "../types";
 import { errMsg } from "../utils/common";
 import type { ToastFn } from "../utils/useTodoActions";
-import { ProviderIcon } from "./ask/engineDisplay";
 import { DemoBanner, OnboardingCommandLine, readWelcomeDismissed, writeWelcomeDismissed } from "./DemoBanner";
-import { StatusDot } from "./FormBits";
+import { connectStep, isConnectable, useEngineConnections } from "./engineConnect";
+import { EngineConnectRow } from "./EngineConnectRow";
+import { FieldError } from "./FormBits";
 import {
   Badge, Button, Dialog, DialogContent, DialogDescription, DialogTitle,
   Input, SegmentedControl, Select, Skeleton, Tooltip,
@@ -18,7 +19,6 @@ import { ZenoLogo } from "./ZenoLogo";
 export { DemoBanner, readWelcomeDismissed, writeWelcomeDismissed };
 
 const DEMO_COMMAND = "zeno-server --demo";
-const CHAT_CLI_IDS: ReadonlySet<string> = new Set(["claude", "agy"]);
 
 const DEFAULT_FAST_BRAIN: FastBrainConfig = {
   enabled: false, provider: "openai_compatible", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat",
@@ -26,13 +26,13 @@ const DEFAULT_FAST_BRAIN: FastBrainConfig = {
   fallback_on_deep_failure: true, allow_oneshot_fallback: false,
 };
 
-const FAST_PRESETS: Array<{ id: string; label: string; provider: FastBrainProviderId; base_url: string; model: string }> = [
-  { id: "deepseek", label: "DeepSeek", provider: "openai_compatible", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-  { id: "openrouter", label: "OpenRouter", provider: "openai_compatible", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
-  { id: "openai", label: "OpenAI", provider: "openai_compatible", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
-  { id: "anthropic", label: "Anthropic", provider: "anthropic", base_url: "https://api.anthropic.com", model: "claude-3-5-haiku-latest" },
-  { id: "gemini", label: "Gemini", provider: "gemini", base_url: "https://generativelanguage.googleapis.com", model: "gemini-2.5-flash" },
-  { id: "ollama", label: "Ollama", provider: "ollama", base_url: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" },
+const FAST_PRESETS: Array<{ id: string; label: string; provider: FastBrainProviderId; base_url: string; model: string; get_url: string }> = [
+  { id: "deepseek", label: "DeepSeek", provider: "openai_compatible", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat", get_url: "https://platform.deepseek.com/api_keys" },
+  { id: "openrouter", label: "OpenRouter", provider: "openai_compatible", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", get_url: "https://openrouter.ai/settings/keys" },
+  { id: "openai", label: "OpenAI", provider: "openai_compatible", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini", get_url: "https://platform.openai.com/api-keys" },
+  { id: "anthropic", label: "Anthropic", provider: "anthropic", base_url: "https://api.anthropic.com", model: "claude-3-5-haiku-latest", get_url: "https://platform.claude.com/settings/keys" },
+  { id: "gemini", label: "Gemini", provider: "gemini", base_url: "https://generativelanguage.googleapis.com", model: "gemini-2.5-flash", get_url: "https://aistudio.google.com/apikey" },
+  { id: "ollama", label: "Ollama", provider: "ollama", base_url: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b", get_url: "https://ollama.com/download" },
 ];
 
 const isLocalUrl = (raw: string): boolean => {
@@ -44,10 +44,8 @@ const isLocalUrl = (raw: string): boolean => {
 
 const trimSlash = (u: string): string => u.trim().replace(/\/+$/, "");
 
-const matchesPresetUrl = (cfg: Pick<FastBrainConfig, "provider" | "base_url">): boolean => {
-  const b = trimSlash(cfg.base_url);
-  return FAST_PRESETS.some((p) => p.provider === cfg.provider && trimSlash(p.base_url) === b);
-};
+const presetOf = (cfg: Pick<FastBrainConfig, "provider" | "base_url">) =>
+  FAST_PRESETS.find((p) => p.provider === cfg.provider && trimSlash(p.base_url) === trimSlash(cfg.base_url));
 
 function normalizeLoadedFast(raw?: Partial<FastBrainConfig> | null): FastBrainConfig {
   const merged: FastBrainConfig = { ...DEFAULT_FAST_BRAIN, ...(raw ?? {}) };
@@ -64,9 +62,15 @@ function normalizeLoadedFast(raw?: Partial<FastBrainConfig> | null): FastBrainCo
 
 type EngineTab = "cli" | "fast";
 
+/** The model, effort, path and arguments saved for another CLI mean nothing to this one. */
+const withCli = (base: BrainConfig, provider: BrainProviderId): BrainConfig => ({
+  ...base, mode: "local_cli", provider,
+  ...(base.provider === provider ? {} : { model: "", effort: "", binary: "", extra_args: [] }),
+});
+
 /**
- * Minimal first-run welcome: pick a local chat CLI or API / Ollama and land straight on a usable Today view
- * (the built-in default domain needs no setup).
+ * Minimal first-run welcome: sign in to an engine (downloading its CLI if needed) or use an API / Ollama, and land
+ * straight on a usable Today view (the built-in default domain needs no setup).
  */
 export function WelcomePanel({
   open, isDesktop = false, firstRun = true, onStartChatSetup, onOpenManualSettings, onDismiss, onHide, onToast,
@@ -89,7 +93,7 @@ export function WelcomePanel({
   const [loadErr, setLoadErr] = useState(false);
   const [version, setVersion] = useState("");
   const [baseConfig, setBaseConfig] = useState<BrainConfig | null>(null);
-  const [providers, setProviders] = useState<BrainProviderInfo[]>([]);
+  const [cliFound, setCliFound] = useState(false);
   const [fastProviders, setFastProviders] = useState<Array<{ id: FastBrainProviderId; label: string; default_base_url: string; default_model: string }>>([]);
 
   const [engineTab, setEngineTab] = useState<EngineTab>("cli");
@@ -114,35 +118,31 @@ export function WelcomePanel({
     fetchBrainSettings()
       .then((res) => {
         if (cancelled) return;
-        const cliList = (res.providers ?? []).filter((p) => p.id !== "custom");
-        const installedChat = cliList.filter((p) => p.installed && CHAT_CLI_IDS.has(p.id));
+        const installed = (res.providers ?? []).filter((p) => p.id !== "custom" && p.installed);
+        const connectable = installed.filter((p) => isConnectable(p.id));
         const curCfg = res.config;
         const curFast = normalizeLoadedFast(curCfg.fast_brain);
         setVersion(res.version ?? "");
         setBaseConfig(curCfg);
-        setProviders(cliList);
+        setCliFound(installed.length > 0);
         setFastProviders(res.schema?.fast_providers ?? []);
         setFast(curFast);
-        setCustomFast(!matchesPresetUrl(curFast));
+        setCustomFast(!presetOf(curFast));
         setFastKeyConfigured(Boolean(res.fast_key_configured));
-        if (installedChat.length > 0 && !(curFast.enabled && res.fast_key_configured && curCfg.mode === "disabled")) {
-          const preferred = installedChat.find((p) => p.id === curCfg.provider) ?? installedChat[0];
-          setSelectedCli(preferred.id);
-          setEngineTab("cli");
-        } else {
-          if (installedChat[0]) setSelectedCli(installedChat[0].id);
-          setEngineTab("fast");
-        }
+        const preferred = connectable.find((p) => p.id === curCfg.provider) ?? connectable[0];
+        if (preferred) setSelectedCli(preferred.id);
+        const usesFast = curFast.enabled && res.fast_key_configured && (curCfg.mode === "disabled" || !preferred);
+        setEngineTab(usesFast ? "fast" : "cli");
       })
       .catch(() => { if (!cancelled) { setLoadErr(true); setEngineTab("fast"); } })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [open]);
 
-  const chatProviders = useMemo(() => providers.filter((p) => CHAT_CLI_IDS.has(p.id)), [providers]);
-  const installedChatClis = useMemo(() => chatProviders.filter((p) => p.installed), [chatProviders]);
-  const selectedCliInfo = useMemo(() => chatProviders.find((p) => p.id === selectedCli), [chatProviders, selectedCli]);
+  const connections = useEngineConnections(open, (id) => { setSelectedCli(id); setProbeRes(null); setFieldErr(""); });
+  const cliReady = connections.list.some((c) => c.id === selectedCli && connectStep(c) === "ready");
   const needsApiKey = fast.provider !== "ollama" && !isLocalUrl(fast.base_url || FAST_PRESETS[2].base_url);
+  const activePreset = customFast ? undefined : presetOf(fast);
 
   const selectFastProvider = useCallback((nextId: FastBrainProviderId) => {
     setProbeRes(null);
@@ -184,7 +184,7 @@ export function WelcomePanel({
         const res = await testFastBrain({ ...fast, enabled: true });
         setProbeRes(res);
       } else {
-        const res = await testBrainSettings({ ...baseConfig, mode: "local_cli", provider: selectedCli });
+        const res = await testBrainSettings(withCli(baseConfig, selectedCli));
         setProbeRes(res);
       }
     } catch (err) {
@@ -201,15 +201,10 @@ export function WelcomePanel({
     try {
       let nextCfg: BrainConfig;
       if (engineTab === "cli") {
-        if (!selectedCliInfo?.installed) {
-          setEngineTab("fast");
-          setSaving(false);
-          return;
-        }
-        nextCfg = { ...baseConfig, mode: "local_cli", provider: selectedCli };
+        nextCfg = withCli(baseConfig, selectedCli);
       } else {
         if (!(await flushKeyIfNeeded())) { setSaving(false); return; }
-        const anyInstalledCli = providers.some((p) => p.installed);
+        const anyInstalledCli = cliFound || connections.list.some((c) => c.installed);
         nextCfg = {
           ...baseConfig,
           mode: anyInstalledCli ? baseConfig.mode : "disabled",
@@ -273,15 +268,16 @@ export function WelcomePanel({
                   { value: "fast", label: <span className="inline-flex items-center gap-1"><Zap className="h-3 w-3 text-amber-500" aria-hidden="true" />{t.modeFast}</span> },
                 ]}
               />
-              {!loading && !loadErr && (engineTab === "fast" || Boolean(selectedCliInfo?.installed)) && (
+              {!loading && !loadErr && (engineTab === "fast" || cliReady) && (
                 <Button variant="ghost" size="xs" loading={probing} onClick={() => void handleTest()}>
                   {probing ? t.testing : t.testBtn}
                 </Button>
               )}
             </div>
 
-            {loading ? (
-              <div className="grid grid-cols-2 gap-2" aria-label={t.enginesLoading}>
+            {loading || (engineTab === "cli" && connections.list.length === 0 && !connections.error && !loadErr) ? (
+              <div className="space-y-2" aria-label={t.enginesLoading}>
+                <Skeleton className="h-10 rounded-xl" />
                 <Skeleton className="h-10 rounded-xl" />
                 <Skeleton className="h-10 rounded-xl" />
               </div>
@@ -289,47 +285,22 @@ export function WelcomePanel({
               <p className="text-xs text-stone-500">{t.enginesFailed}</p>
             ) : engineTab === "cli" ? (
               <div className="space-y-2">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {chatProviders.map((p) => {
-                    const selectable = p.installed;
-                    const active = selectable && selectedCli === p.id;
-                    return (
-                      <Tooltip key={p.id} content={p.installed ? (p.version || t.installed) : t.notDetected}>
-                        <button
-                          type="button"
-                          disabled={!selectable}
-                          aria-pressed={active}
-                          onClick={() => { if (selectable) { setSelectedCli(p.id); setProbeRes(null); } }}
-                          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-brand/30 ${
-                            active
-                              ? "border-stone-900 bg-stone-900 text-white"
-                              : selectable
-                                ? "border-stone-200 bg-white text-stone-800 hover:border-stone-300"
-                                : "cursor-not-allowed border-stone-200/70 bg-stone-50 text-stone-400"
-                          }`}
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-2">
-                            <ProviderIcon engine="local_cli" provider={p.id} size={16} />
-                            <span className="truncate">{p.label}</span>
-                          </span>
-                          <StatusDot ok={p.installed} />
-                        </button>
-                      </Tooltip>
-                    );
-                  })}
-                </div>
-                {installedChatClis.length === 0 && (
-                  <div className="flex items-center justify-between gap-2 pt-0.5 text-xs text-amber-800">
-                    <span>{t.cliNoChat}</span>
-                    <Button variant="secondary" size="xs" onClick={() => setEngineTab("fast")}>{t.switchToFast}</Button>
-                  </div>
-                )}
+                {connections.list.map((c) => (
+                  <EngineConnectRow
+                    key={c.id}
+                    engine={c}
+                    selected={c.installed && selectedCli === c.id}
+                    onSelect={() => { setSelectedCli(c.id); setProbeRes(null); }}
+                    onAct={(cancel) => { setProbeRes(null); void connections.act(c.id, cancel); }}
+                  />
+                ))}
+                <FieldError message={connections.error} />
               </div>
             ) : (
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {FAST_PRESETS.map((preset) => {
-                    const active = !customFast && fast.provider === preset.provider && trimSlash(fast.base_url) === trimSlash(preset.base_url);
+                    const active = activePreset === preset;
                     return (
                       <button
                         key={preset.id}
@@ -425,6 +396,18 @@ export function WelcomePanel({
               </div>
             )}
 
+            {!loading && !loadErr && engineTab === "fast" && activePreset && !(needsApiKey && fastKeyConfigured) && (
+              <a
+                href={activePreset.get_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-xs text-stone-500 underline-offset-2 transition hover:text-stone-900 hover:underline focus-visible:ring-2 focus-visible:ring-brand/30"
+              >
+                {needsApiKey ? t.fastKeyGet : t.ollamaGet}
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            )}
+
             {probeRes && (
               <div role="status" className={`text-xs ${probeRes.ok ? "text-emerald-700" : "text-rose-600"}`}>
                 {probeRes.ok ? t.testOk(probeRes.model) : (probeRes.error || probeRes.message || t.testFail)}
@@ -439,7 +422,7 @@ export function WelcomePanel({
               size="md"
               className="w-full"
               loading={saving}
-              disabled={loading || (engineTab === "cli" && installedChatClis.length === 0)}
+              disabled={loading || (engineTab === "cli" && !cliReady)}
               onClick={() => void handleSaveAndContinue()}
             >
               {saving ? t.saving : firstRun ? t.getStarted : t.saveOnly}

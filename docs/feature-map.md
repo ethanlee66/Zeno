@@ -18,7 +18,7 @@
 - **演示模式横幅**：以 `zeno-server --demo` 启动时，`GET /api/config` 返回 `demo: true`（`GET /api/overview` 亦返回 `demo: true`），控制台主区域顶部展示 `DemoBanner`，且不自动弹出 `WelcomePanel`。
 
 ### 预期行为
-- 用户可在 `WelcomePanel` 顶部切换界面语言（`zh-CN` / `en`），在「本地 CLI（`claude` / `agy`）」与「Fast Brain（API / Ollama）」两种引擎模式之间切换，支持探测可用性与保存 API Key（Keychain / 环境变量名）。
+- 用户可在 `WelcomePanel` 顶部切换界面语言（`zh-CN` / `en`），在「用账号登录（`claude` / `codex` / `agy`）」与「Fast Brain（API / Ollama）」两种引擎模式之间切换；没装的 CLI 可一键下载并登录，支持探测可用性与保存 API Key（Keychain / 环境变量名）。
 - 保存引擎配置后立即关闭引导并落到可用的 Today 视图——默认内置 `personal` 池无需预先建域即可使用。
 - 已完成初始化（存在 `config/domains.json` 或 `config/brain.json`）后，`first_run` 变为 `false`，并自动清理本地 `zeno.welcome.dismissed` 标记。
 - Demo 模式下所有外部采集器默认关闭、AI 自动分拣暂停，不触碰真实用户数据目录（数据位于隔离临时目录 `$TMPDIR/zeno-demo`）。
@@ -28,6 +28,7 @@
 - **API 锚点**：
   - `GET /api/config`：返回 `200`，包含布尔字段 `demo`、`first_run` 与字符串 `locale`。
   - `GET /api/brain`：返回 `200`，包含 `config` 与 `providers` 列表。
+  - `GET /api/brain/connect`：返回 `200`，`engines` 依次为 `claude`、`codex`、`agy`，各含 `installed`、`signed_in`、`running`、`failed`；同名 `POST {id, cancel?}` 开始或取消下载与登录，仅控制台端口可用。
 - **DOM / 行为锚点**：
   - `--demo` 实例打开 `/` 后，页面完成挂载（退出 `.zeno-splash` 启动占位），主内容区可见 Demo 横幅与三个演示域（`work`、`side`、`personal`）。
   - 首屏加载过程无未捕获 `console.error` 与 `pageerror`。

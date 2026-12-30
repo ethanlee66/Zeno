@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - **Mail attachments of any size and thread-wide refetch for to-do sessions**: removed the 20 MB per-file cap for mail and source attachments, added same-thread mail attachment discovery, read-only on-demand IMAP/EWS refetch (including previously synced messages), a `zeno_fetch_message_attachments` MCP tool to stage message attachments into session `inputs/`, and unavailable-attachment notices with one-click refetch in the to-do workbench.
 - **Pictures and files for to-dos from the phone**: the input of a to-do and of its task session on the phone has the same add button as Ask Zeno, for the album, the camera and files, with or without a text. While a task runs, a message with files waits for the end of the turn. What was sent shows as pictures in the conversation. The names of files in waiting messages and in the first message of a task need the new Zeno on the computer.
+- **Set up an AI engine without a terminal**: the welcome panel lists Claude Code, Codex and Antigravity by the account each one uses. **Download and sign in** gets the missing program with the vendor's own installer and opens the browser to sign in; an engine that is there but signed out offers **Sign in**. The same row appears in **Settings → AI engine** while the chosen engine is not ready. Codex can now be chosen in the welcome panel. For an API key, the panel links to the page of the provider that hands it out.
 
 ### Changed
 
@@ -18,6 +19,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- **Codex from its official installer is found on Windows**: Zeno did not look in the folder that installer uses.
 - **Choice options no longer appear twice in Ask Zeno**: while an open question is shown in the panel above the message box, the reply no longer repeats it as an inline card. Once answered, the reply shows the chosen result on one line as before.
 - **Double-click resets a width again**: a double-click on the edge of the sidebar, the to-do list or the file list did nothing.
 - **Finished tasks show their result on the phone**: the lists on the phone home tab and in **Task history** have a line for what came out of a task, but the computer never sent it. It now sends the first line of the result. It needs the new app and the new Zeno on the computer.

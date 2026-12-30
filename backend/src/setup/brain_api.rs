@@ -6,6 +6,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::path::Path;
 
+pub mod connect;
 mod engines;
 
 fn file_version(path: &Path) -> String {

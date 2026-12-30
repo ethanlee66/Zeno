@@ -137,7 +137,7 @@
   .\bin\zeno-server.exe --demo
   ```
 
-首次启动后确认[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`），在欢迎向导中一步选好已检测到的本机 AI CLI（如 Claude Code / `agy`）或直接内联配置 **Fast Brain**（内置 DeepSeek、OpenRouter、OpenAI、Anthropic、Gemini 与本地 Ollama 预设，API Key 直存系统凭据库；详见 [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md)）。无需先配置工作区，所有内容默认进入同一个默认空间。完成后将直接进入**问 Zeno**，通过自然对话即可接入数据源、设置微信分流规则，并按需创建工作区（需填密钥或扫码/OAuth 授权时自动弹出内联配置卡片，原始凭据绝不进入对话上下文）；你也可以随时在**设置 → 数据源**（数据源与工作区）与**设置 → AI 引擎**中手动配置。仅在接入飞书或企业微信时才分别需要安装 `lark-cli` 或 `wecom-cli`。
+首次启动后确认[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`），在欢迎向导中选择 Claude Code、Codex 或 Antigravity：已安装的 CLI 会自动识别，没有的话 Zeno 会用厂商官方安装程序下载，并打开浏览器登录，全程不需要终端。也可以直接内联配置 **Fast Brain**（内置 DeepSeek、OpenRouter、OpenAI、Anthropic、Gemini 与本地 Ollama 预设，API Key 直存系统凭据库；详见 [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md)）。无需先配置工作区，所有内容默认进入同一个默认空间。完成后将直接进入**问 Zeno**，通过自然对话即可接入数据源、设置微信分流规则，并按需创建工作区（需填密钥或扫码/OAuth 授权时自动弹出内联配置卡片，原始凭据绝不进入对话上下文）；你也可以随时在**设置 → 数据源**（数据源与工作区）与**设置 → AI 引擎**中手动配置。仅在接入飞书或企业微信时才分别需要安装 `lark-cli` 或 `wecom-cli`。
 
 ### 2. 从源码构建
 

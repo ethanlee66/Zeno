@@ -53,6 +53,11 @@ export interface BrainProviderInfo {
   model_labels?: Record<string, string>;
   model_efforts?: Record<string, string[]>;
 }
+/** An engine Zeno can download and sign in to by itself (`/api/brain/connect`). `signed_in` is null while unknown. */
+export interface EngineConnection {
+  id: "claude" | "codex" | "agy"; installed: boolean; signed_in: boolean | null;
+  running: "installing" | "signing_in" | null; failed: { phase: "installing" | "signing_in"; detail: string } | null;
+}
 export interface BrainRunRecord {
   at: string; event_id?: string; mode: string; provider: string; model?: string; effort?: string;
   domain: string; source: string; ok: boolean; exit_code?: number; duration_seconds?: number;
