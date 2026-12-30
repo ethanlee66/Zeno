@@ -19,6 +19,8 @@ import {
   DEFAULT_FAST_BRAIN, FALLBACK_FAST_PROVIDERS, FastBrainSection,
   normalizeChatPermissionMode, type RunsFilter,
 } from "./BrainConfigSections";
+import { isConnectable } from "./engineConnect";
+import { EngineConnectNotice } from "./EngineConnectRow";
 import { CollapsibleSection, LabeledField, StatusDot } from "./FormBits";
 import { SettingsTabBar } from "./settings/SettingsTabBar";
 import { Badge, Button, Input, SegmentedControl, Skeleton, Textarea, Tooltip } from "./ui";
@@ -349,7 +351,9 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
                     }}
                   />
 
-                  {activeProvider && activeProvider.id !== "custom" && !activeProvider.installed && !draft.binary.trim() && !testResult?.ok && (
+                  {isConnectable(draft.provider) && !draft.binary.trim() ? (
+                    <EngineConnectNotice key={draft.provider} id={draft.provider} onReady={() => void load(true)} />
+                  ) : activeProvider && activeProvider.id !== "custom" && !activeProvider.installed && !draft.binary.trim() && !testResult?.ok && (
                     <div className="rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-800">
                       {tb.cliMissing(activeProvider.label)}
                     </div>

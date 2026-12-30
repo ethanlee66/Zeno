@@ -13,6 +13,14 @@ Zeno 本身不「思考」：采集、消息检查、提醒与渲染都是确定
 - **Fast Brain（可选）**：HTTP 模型接口（OpenAI 兼容、Anthropic、Gemini 或 Ollama），用于「问 Zeno」，开启后也可作为文本类单发任务的兜底。
 - **暂停**：不自动分拣。
 
+## 在 Zeno 里下载并登录
+
+欢迎向导和**设置 → AI 引擎**可以直接装好 `claude`、`codex` 和 `agy`（`backend/src/setup/brain_api/connect.rs`），点击后才会开始。
+
+- **下载**：运行各厂商文档给出的安装命令（`https://claude.ai/install`、`https://chatgpt.com/codex/install`、`https://antigravity.google/cli/install`，后缀为 `.sh`，Windows 上为 `.ps1`）。只为当前用户安装，厂商的安装程序可能会把所在目录加进终端的 `PATH`。Codex、Antigravity 和 Claude 的桌面版不能代替 CLI。
+- **登录**：运行 CLI 自带的登录命令，在运行 Zeno 的电脑上打开浏览器。凭据由 CLI 保存，Zeno 不经手。
+- 两步都使用 Zeno 里设置的[代理](configuration.md)，没有设置时使用系统代理。网络较慢时下载会比较久，可以取消。
+
 ## 事件路由
 
 `backend/target/release/zeno-event-router --mode <mode>` 按 `config/brain.json` 唤醒 AI。模式：`tick`、`feishu-stream`、`feishu-bot`、`catchup`、`prescreen`、`health`、`reminders`、`housekeeping`（纯确定性，不调用 AI）、`memory-dream`、`verify-worker`。
