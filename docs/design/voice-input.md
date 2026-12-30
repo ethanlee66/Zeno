@@ -11,7 +11,7 @@
 | `apple`：随桌面端打包的 `zeno-speech` | macOS 26 及以上，系统支持当前语言 | 不离开这台 Mac |
 | `gemini-api`：Google 官方的 [Gemini API CLI](https://ai.google.dev/gemini-api/docs/cli) | 已安装并配置自己的 API key（`gemini-api auth login` 或 `GEMINI_API_KEY`） | **上传到 Google**，用你自己的 API key |
 
-- 顺序由 `backend/src/voice/mod.rs` 的 `LOCAL_FIRST` 决定，另一个引擎兜底；`apple.rs` 与 `gemini.rs` 各管一个引擎，互不知道对方。本机识别最多等 20 秒。语言跟随 Zeno 的界面语言。
+- 顺序由 `backend/src/engines/voice/mod.rs` 的 `LOCAL_FIRST` 决定，另一个引擎兜底；`apple.rs` 与 `gemini.rs` 各管一个引擎，互不知道对方。本机识别最多等 20 秒。语言跟随 Zeno 的界面语言。
 - **只有 `gemini-api` 会让录音离开本机。** 本机优先时，只要录音交给了 `gemini-api`（不论原因），接口就返回 `cloud_fallback: true`，控制台与手机每次都提示；控制台麦克风按钮的说明也写明当前是本机还是云端转写。
 - 本机识别到静音时得到空文本，不算失败，不会上传。
 - 语言包未安装时，第一次录音会在后台下载语言包，这一次先用 `gemini-api`；没有可用的 `gemini-api` 时提示稍后再试。
@@ -45,7 +45,7 @@
 
 | 层 | 位置 |
 |---|---|
-| 后端 | `backend/src/voice/`；路由 `GET /api/voice/status`、`POST /api/voice/transcribe`；手机放行规则在 `backend/src/remote/policy.rs` |
+| 后端 | `backend/src/engines/voice/`；路由 `GET /api/voice/status`、`POST /api/voice/transcribe`；手机放行规则在 `backend/src/server/remote/policy.rs` |
 | 本机识别程序 | `desktop/native/zeno-speech/main.swift`，由 `desktop/scripts/build-speech-helper.mjs` 编译 |
 | 控制台 | `web/src/components/voice/`（`dictation.ts` 是状态机，`microphone.ts` 录音，`voiceStore.ts` 决定是否显示，`dictationKeys.ts` 处理按键） |
 | 桌面端 | `desktop/src/main/permissions.ts`：只有本机控制台页面能申请麦克风，且只限音频 |

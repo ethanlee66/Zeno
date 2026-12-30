@@ -2,7 +2,7 @@ use chrono::{Duration, Local};
 use clap::Parser;
 use serde_json::json;
 use std::{path::{Path, PathBuf}, time::Instant};
-use zeno::{context::Context, store::{Operation, Request, Store}, util::{self, Result, s}};
+use zeno::base::{context::Context, store::{Operation, Request, Store}, util::{self, Result, s}};
 
 #[derive(Parser)]
 #[command(about = "Read-only context benchmark; synthetic temporary data by default")]
@@ -28,7 +28,7 @@ fn run(a: Args) -> Result<serde_json::Value> {
     if a.messages == 0 || a.iterations == 0 { return Err("messages and iterations must be positive".into()); }
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let root = match a.root {
-        Some(root) => zeno::util::canonicalize(root).map_err(|e| e.to_string())?,
+        Some(root) => zeno::base::util::canonicalize(root).map_err(|e| e.to_string())?,
         None => { generate(temp.path(), a.messages)?; temp.path().into() }
     };
     let day = Local::now().format("%Y-%m-%d").to_string();

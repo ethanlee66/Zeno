@@ -1,0 +1,33 @@
+//! What Zeno keeps: to-dos, chats, sessions, cards, drafts, repositories.
+
+pub mod api_context;
+pub mod artifacts;
+pub mod attachment_store;
+pub mod attention;
+pub mod calendar;
+pub mod card_store;
+pub mod chat_attachments;
+pub mod chat_log;
+pub mod chat_permissions;
+pub mod chat_queue;
+pub mod chat_runlog;
+pub mod chat_runs;
+pub mod chat_turns;
+pub mod domain_map;
+pub mod evidence;
+pub mod git_tools;
+pub mod html_views;
+pub mod mcp_binding;
+pub mod merge_watch;
+pub mod next_input;
+pub mod note_vaults;
+pub mod outbox;
+pub mod personas;
+pub mod projects;
+pub mod records;
+pub(crate) mod session_queue;
+pub mod session_store;
+pub mod signals;
+pub mod todo_card;
+pub mod todos;
+pub mod triage_ledger;

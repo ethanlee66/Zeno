@@ -80,7 +80,7 @@ fn network(ip: IpAddr) -> IpAddr {
 mod tests {
     use super::*;
     use super::super::tests::{json_of, raw, test_app};
-    use zeno::{remote::policy::Scope, util};
+    use zeno::{base::util, server::remote::policy::Scope};
 
     const HOST: &str = "zeno.example.com";
 

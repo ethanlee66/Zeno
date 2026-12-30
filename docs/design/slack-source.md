@@ -16,7 +16,7 @@ Status: v1. Not in v1: downloading files, sending, realtime events (Socket Mode)
 - One connection = one Slack workspace; several connections per Zeno workspace are allowed.
 - Never use `assistant.search.context` (Real-Time Search API): its terms forbid storing results.
 
-## 2. Shared chat rows (`backend/src/chat_rows.rs`)
+## 2. Shared chat rows (`backend/src/base/chat_rows.rs`)
 
 Sources listed in `chat_rows::KINDS` write rows in one shape to `<out_rel>/<arrival day>.jsonl`; every reader (triage, guards,
 tick, search, evidence, context, MCP, chat, drafts) goes through that module and never names `slack`. The module header

@@ -1,14 +1,19 @@
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use zeno::{
-    bindings_migration, dispatch_migration, evolution, memory, root_init, runtime, session_store, sources,
-    sources_migration, todo_ids_migration, todos::Todos, triage::memory_eval, util::{self, Result}, wechat_policy,
+    base::{runtime, sources, util::{self, Result}, wechat_policy},
+    data::{session_store, todos::Todos},
+    knowledge::memory,
+    learning::evolution,
+    setup::root_init,
+    migrations::{bindings_migration, dispatch_migration, sources_migration, todo_ids_migration},
+    intake::triage::memory_eval,
 };
 
 #[derive(Parser)]
 #[command(about = "Runtime settings and launchd definition generator")]
 struct Args {
-    #[arg(long, global = true, env = "ZENO_ROOT", default_value_os_t = zeno::legacy::default_root())]
+    #[arg(long, global = true, env = "ZENO_ROOT", default_value_os_t = zeno::base::legacy::default_root())]
     root: PathBuf,
     #[command(subcommand)]
     command: Action,
@@ -160,7 +165,7 @@ fn sessions_export(root: &Path, id: Option<&str>, to: Option<&Path>) -> Result<(
 }
 
 fn init_root(root: &Path, locale: Option<&str>) -> Result<()> {
-    let locale = locale.map(|raw| zeno::i18n::Locale::parse(raw).filter(|_| matches!(raw.trim(), "en" | "zh-CN")).ok_or_else(|| format!("--locale must be en or zh-CN, got {raw}"))).transpose()?;
+    let locale = locale.map(|raw| zeno::base::i18n::Locale::parse(raw).filter(|_| matches!(raw.trim(), "en" | "zh-CN")).ok_or_else(|| format!("--locale must be en or zh-CN, got {raw}"))).transpose()?;
     println!("{}", root_init::init_root(root, locale)?);
     Ok(())
 }

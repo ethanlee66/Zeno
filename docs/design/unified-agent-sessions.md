@@ -7,7 +7,7 @@
 > **部分内容已被 [zeno-dispatcher.md](zeno-dispatcher.md) 取代（2026-12-26）**：任务卡片、转任务会话与派发子任务改为子话题和「转到后台」；排队、插话与续接也适用于没有待办的会话。统一会话内核仍然有效。
 >
 > 状态：**Phase 1–4 已实现（2026-12-20）**。
-> 依据：主人 2026-12-19 四项拍板决策（§0.2）；现有实现 `backend/src/runners/`、`backend/src/proposals.rs`、`backend/src/chat.rs`、`backend/src/mcp/`、`backend/src/worktrees.rs`、`backend/src/reclaim.rs`；关联设计 [coding-runners.md](coding-runners.md)、[chat-subagents.md](chat-subagents.md)、[coding-loop.md](coding-loop.md)。
+> 依据：主人 2026-12-19 四项拍板决策（§0.2）；现有实现 `backend/src/engines/runners/`、`backend/src/work/proposals.rs`、`backend/src/ask/chat.rs`、`backend/src/tools/mcp/`、`backend/src/work/worktrees.rs`、`backend/src/work/reclaim.rs`；关联设计 [coding-runners.md](coding-runners.md)、[chat-subagents.md](chat-subagents.md)、[coding-loop.md](coding-loop.md)。
 > 本文件不含凭据或个人数据；示例均为占位。
 
 ---
@@ -44,7 +44,7 @@ flowchart TB
         ExtEntry["飞书机器人 / Webhook / 自动任务卡<br/>Scope::External / Scope::TaskCard"]
     end
 
-    subgraph Runtime["统一会话内核 backend/src/sessions/"]
+    subgraph Runtime["统一会话内核 backend/src/work/sessions/"]
         Mgr["SessionManager<br/>生命周期 / 原生续接 (--resume) / 跨引擎切换"]
         Queue["TurnScheduler & SteerPipe<br/>服务端排队 / stdin 实时插话 / 中断续发"]
         Stream["UnifiedEventStream<br/>增量文本 + 工具步骤 + Worktree/草稿事件 SSE"]
@@ -53,7 +53,7 @@ flowchart TB
         Mgr --> Scope
     end
 
-    subgraph Runners["可插拔执行器 backend/src/runners/"]
+    subgraph Runners["可插拔执行器 backend/src/engines/runners/"]
         Agy["agy"]
         Codex["codex"]
         Claude["claude"]
@@ -122,6 +122,6 @@ flowchart TB
 ## 4. 四阶段实施路线
 
 1. **Phase 1（Todo 工作台无模式化与同回合直改代码）**：落地 `projects.yaml` `edit_mode`、四执行器本域代码仓只读直通与 `<worktree_root>/<session_id>` 槽位预授权、`zeno_prepare_worktree` MCP 工具与回执实时绑定、以及 `TodoAdeComposer` 去模式化交互。
-2. **Phase 2（统一后端 `AgentSession` 存储、队列与 `fast` Runner）**：新增 `backend/src/sessions/`，下沉服务端消息队列（默认回车入队）、实时 Steer 与权限通道，封装 `fast` Runner，解除 Todo 会话对空壳 `ActionProposal` 的依赖。
+2. **Phase 2（统一后端 `AgentSession` 存储、队列与 `fast` Runner）**：新增 `backend/src/work/sessions/`，下沉服务端消息队列（默认回车入队）、实时 Steer 与权限通道，封装 `fast` Runner，解除 Todo 会话对空壳 `ActionProposal` 的依赖。
 3. **Phase 3（统一前端 `<ZenoSessionThread />`）**：合并 `useAskZeno.ts` 与 `useSessionDetailStream.ts` + `TodoAdeTimeline.tsx`，统一 SSE 事件帧、附件管线与消息排队/插话交互。
 4. **Phase 4（问 Zeno / 飞书 / Webhook / 子任务全面切入并退役 `chat.rs`）**：将 `AskZenoWorkspace`、`feishu_bot.rs`、`hooks.rs`、`chat_followup.rs`、`search.rs` 切换至 `sessions/`，兼容迁移历史 `state/chat_sessions/` 并清理旧无状态聊天栈。

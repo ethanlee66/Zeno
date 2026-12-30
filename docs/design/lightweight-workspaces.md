@@ -5,7 +5,7 @@
 > **2026-12-29：严格隔离已移除，工作区只表示归属。** 下文关于严格隔离工作区、域守卫（`domain_guard`）和话题绑定工作区的内容是历史记录。
 
 > 状态：**设计方案稿（2026-12-20）**。
-> 关联模块：`backend/src/config.rs`、`backend/src/config_api.rs`、`backend/src/sources.rs`、`backend/src/setup_tools.rs`、`backend/src/domain_guard.rs`、`backend/src/brain/scope_paths.rs`、`backend/src/mcp/binding.rs`、`backend/src/memory/`、`backend/src/note_vaults.rs`、`web/src/domains.tsx`、`web/src/components/settings/`（`SourcesConfigPanel.tsx`、`WorkspacesConfigPanel.tsx`、`ConfigDraftProvider.tsx`）、`web/src/components/Onboarding.tsx`。
+> 关联模块：`backend/src/base/config.rs`、`backend/src/setup/config_api.rs`、`backend/src/base/sources.rs`、`backend/src/setup/setup_tools.rs`、`backend/src/domain_guard.rs`、`backend/src/engines/brain/scope_paths.rs`、`backend/src/tools/mcp/binding.rs`、`backend/src/knowledge/memory/`、`backend/src/data/note_vaults.rs`、`web/src/domains.tsx`、`web/src/components/settings/`（`SourcesConfigPanel.tsx`、`WorkspacesConfigPanel.tsx`、`ConfigDraftProvider.tsx`）、`web/src/components/Onboarding.tsx`。
 > 关联设计：[unified-agent-sessions.md](unified-agent-sessions.md)、[memory-system.md](memory-system.md)。
 > 本文件不含任何凭据或个人数据；示例中的公司、项目与标签名均为虚构占位。
 
@@ -76,7 +76,7 @@ flowchart TB
 
 ## 2. 配置与数据模型解耦设计
 
-### 2.1 隐式默认主池与 `domains.json` 瘦身（`backend/src/config.rs`）
+### 2.1 隐式默认主池与 `domains.json` 瘦身（`backend/src/base/config.rs`）
 
 1. **缺失 `config/domains.json` 时的内置默认主池**：
    - `Domains::load(root)` 在 `config/domains.json` 不存在时**不再返回错误**，而是返回内置单空间注册表（根据 `runtime::locale(root)` 本地化显示名称）：
@@ -105,12 +105,12 @@ flowchart TB
    - 用户与 AI 工具（`setup_tools`）创建隔离工作区时，仅需关心 3 个核心输入：**名称（`label`）**、**ID（可由名称自动 slug 推导）**、**是否严格隔离（`isolation`，新建工作区默认 `"strict"`，主池固定 `"normal"`）**，可选配颜色（`color`）。
    - `short_label`、`brief_tag`、`inbox_dir` 从新建表单与 `setup_tools` 参数文档中移除，全部由后端自动推导（`short_label = label`、`brief_tag = label`、`inbox_dir = format!("inbox/{id}")`）；老配置文件中的存量字段继续原样解析保留。
 
-3. **待办轻量标签（`#tag`）替代非隔离生活域（`backend/src/todos.rs`）**：
+3. **待办轻量标签（`#tag`）替代非隔离生活域（`backend/src/data/todos.rs`）**：
    - 支持在待办文本中识别轻量标签 token（如 `#家庭`、`#阅读` 或反引号包裹的 `` `#family` ``），解析出 `Todo.tags: Vec<String>` 供前端筛选芯片使用（不参与 `todo_id` 哈希，增删改标签零迁移成本，不切分文件与记忆）。
 
 ---
 
-### 2.2 数据源（Connections）扁平化与去 Bucket 化（`backend/src/sources.rs`）
+### 2.2 数据源（Connections）扁平化与去 Bucket 化（`backend/src/base/sources.rs`）
 
 将信源从“域的附属字典”升级为一级连接实例（v1 老格式启动时一次性迁移，不再读取），同时解开同平台多账号限制并隐藏微信分桶。
 
@@ -168,11 +168,11 @@ flowchart TB
 
 ### 2.3 本地代码仓与 Obsidian 库的隔离弹性化
 
-1. **本地代码仓（`backend/src/projects.rs`）**：
+1. **本地代码仓（`backend/src/data/projects.rs`）**：
    - 支持扁平登记或默认归属主池；只有绑定到 `strict` 隔离工作区的仓库才纳入该工作区的排他围栏。
    - 在默认主池的待办或问 Zeno 中，可自由访问默认主池仓库及用户手选的任意非 `strict` 本地文件夹；一旦手选或命中了绑定在某个 `strict` 隔离工作区（如 `work`）下的仓库，会话自动升级为 `work` 隔离作用域（见 §3.1），防止把公司仓库代码带入非隔离上下文。
 
-2. **Obsidian 笔记库（`backend/src/note_vaults.rs`）**：
+2. **Obsidian 笔记库（`backend/src/data/note_vaults.rs`）**：
    - 解除“所有空间的 `root_dir` 绝对禁止重叠”的一刀切限制，改为**按 `isolation` 级别校验**：
      - `isolation: normal` 的空间之间允许共用同一个 Obsidian Vault（通过 `inbox_subdir` 区分写入子目录）；
      - `isolation: strict` 的隔离工作区，其生效根目录（可以是独立 Vault，也可以是主 Vault 下的专属隔离目录，如 `~/Obsidian/MainVault/Work` vs `~/Obsidian/MainVault/Personal`）必须与其它任何空间的生效根目录互不相等且互不父子嵌套。这样单个 Obsidian 库的用户无需被迫新建多个 Vault 也能实现目录级物理隔离。
@@ -195,7 +195,7 @@ flowchart TB
    - 多工作区模式：默认处于**统筹视角（`Overview`）**；当用户在话题上选定某工作区标签，或调用 `zeno_prepare_worktree(repo)` 命中某 `strict` 隔离工作区 `W` 的仓库时，该话题自动绑定并收紧到工作区 `W`（防止在同一话题后续回合继续访问其他隔离工作区仓库）。
 3. **后台分拣 / 巡检 / 自动任务卡**：严格绑定触发信源所属的工作区。
 
-### 3.2 读写挂载矩阵（`backend/src/brain/scope_paths.rs`）
+### 3.2 读写挂载矩阵（`backend/src/engines/brain/scope_paths.rs`）
 
 | 当前会话作用域 | 可读范围（`allow_read`） | 硬性禁读（`deny_read`） | 可写范围（`allow_write`） |
 | :--- | :--- | :--- | :--- |
@@ -249,7 +249,7 @@ flowchart TB
    - 单空间时展示一句话说明：*“当前所有待办与记忆默认互通。若你同时兼顾主业与副业，可创建隔离工作区开启防串域防火墙。”* + `[+ 新建隔离工作区]`。
    - 对已有多个历史域的老用户，非默认域卡片提供一键 **「合并回默认空间…」** 操作（见 §5.2）。
 
-### 4.4 对话式配置工具瘦身（`backend/src/setup_tools.rs`）
+### 4.4 对话式配置工具瘦身（`backend/src/setup/setup_tools.rs`）
 - `zeno_configure_source`：移除 `if demo::is_first_run(root) { return err("尚未创建任何域...") }` 限制；`domain` / `workspace` 改为可选参数，不传直接绑入默认主池。用户对 Zeno 说*“帮我连一下 GitHub 和邮箱”*，一步直出授权卡片，无需先建域。
 - `zeno_configure_domains`：定位收敛为“当用户明确表示需要把主业/副业隔离时，创建或管理隔离工作区及微信分流词”。
 
@@ -302,6 +302,6 @@ flowchart TB
 ### Phase 4：待办 `#tag` 轻标签与老用户「一键合并回默认空间」工具
 - **后端**：
   - `todos.rs`：解析任务行 `#tag` 标签并在 `/api/overview` 返回；
-  - `config_api.rs` & `bin/zeno-domains.rs`：实现 `merge` 原子合并事务（待办 + 记忆 + 信源 + 路由 + 别名继承 + 自动备份）。（**后端 + CLI + HTTP 已实现**，2026-12-21：`backend/src/domain_merge.rs`，契约见 [phase4-merge-api.md](phase4-merge-api.md)；控制台向导：`web/src/components/settings/WorkspaceMergeDialog.tsx`）
+  - `config_api.rs` & `bin/zeno-domains.rs`：实现 `merge` 原子合并事务（待办 + 记忆 + 信源 + 路由 + 别名继承 + 自动备份）。（**后端 + CLI + HTTP 已实现**，2026-12-21：`backend/src/setup/domain_merge.rs`，契约见 [phase4-merge-api.md](phase4-merge-api.md)；控制台向导：`web/src/components/settings/WorkspaceMergeDialog.tsx`）
 - **前端**：
   - 今日列表支持轻量 `#tag` 过滤胶囊；「隔离工作区」设置页上线非敏感历史域一键「合并回默认空间」向导。

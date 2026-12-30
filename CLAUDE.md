@@ -4,7 +4,7 @@ For working **on Zeno's codebase** (runtime agent manuals live in `templates/roo
 
 ## Layout
 
-- `backend/` — Rust crate `zeno` (`src/`, binaries in `src/bin/`, integration tests in `backend/tests/`).
+- `backend/` — Rust crate `zeno` (`src/`, binaries in `src/bin/`, integration tests in `backend/tests/`). Every module is in one of the folders listed in `backend/src/lib.rs`, lowest first; what belongs in a folder is said at the top of its `mod.rs`.
 - `web/` — React + Vite console served from `web/dist` (UI rules: `web/AGENTS.md`).
 - `desktop/` — Electron app (`Zeno.app`) supervising backend services.
 - `pi-worker/` — Node Fast Brain worker (`pi-worker/dist` is gitignored; build before running backend).
@@ -16,7 +16,7 @@ For working **on Zeno's codebase** (runtime agent manuals live in `templates/roo
 
 | Rule | Automated Gate |
 |---|---|
-| Prompt `zh-CN`/`en` file & `{placeholder}` sync, backend legacy prefix isolation (`backend/src/legacy.rs` only), backend non-test file cap (1200 lines + ratchets), backend foundation modules using nothing above them + no two backend modules using each other, directly or through others, backend test temp-root isolation, web structured `ToastOptions` tone guard, desktop `i18n.ts` parity & sensitive `console.*` log guard, former project name only at its compatibility sites | `node scripts/check-guardrails.mjs` |
+| Prompt `zh-CN`/`en` file & `{placeholder}` sync, backend legacy prefix isolation (`backend/src/base/legacy.rs` only), backend non-test file cap (1200 lines + ratchets), backend modules only in the folders of `backend/src`, no folder using a later one + no two backend modules using each other, directly or through others, backend test temp-root isolation, web structured `ToastOptions` tone guard, desktop `i18n.ts` parity & sensitive `console.*` log guard, former project name only at its compatibility sites | `node scripts/check-guardrails.mjs` |
 | Web UI design tokens, Radix controls, Tailwind v4 `ring-inset`, `slate-*`/`rounded-2xl`/`useEffect`/timer ratchets | `pnpm --dir web check:ui` |
 | No hardcoded CJK strings outside `web/src/i18n` | `node web/scripts/check-i18n.mjs --max 0` |
 | Rust lint & compiler warnings | `cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings` |

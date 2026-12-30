@@ -136,17 +136,17 @@ running_review (pass_with_notes) ─► passed_with_notes ──► building_del
 
 ### 2.1 与现有模块的衔接
 
-现有 `backend/src/proposals.rs` 已有约 1,380 行，不宜继续膨胀。新能力全部收敛到独立模块 `backend/src/verify/`，仅在现有模块增加极小接口：
+现有 `backend/src/work/proposals.rs` 已有约 1,380 行，不宜继续膨胀。新能力全部收敛到独立模块 `backend/src/engines/verify/`，仅在现有模块增加极小接口：
 
 | 现有文件 | 最小改动 |
 |---|---|
-| `backend/src/runners/mod.rs` | 新增 `send_message(root, thread_id, message)`（封装 `runner.send_followup(session_id, message)`，复用现有 env strip 与超时管理）；可选封装 `--output-schema` 校验辅助 |
-| `backend/src/proposals.rs` | ① `SessionExecutionReceipt` 增补可选字段 `worktree_path` 与轻摘要字段 `verification_state` / `verification_verdict` / `risk_tier`；② `persist_harvest` 在落盘后不再直接草率发最终通知，而是调用 `verify::enqueue_after_harvest`（当 `coding_loop.enabled == true` 时；关闭时 100% 保持原行为）；③ 支持「返工轮次再次收割」：`harvest_finished_sessions` 也检查 `verification_state == "waiting_session"` 的提案 |
-| `backend/src/events/mod.rs` | 在 `reminders` 周期中调用非阻塞的 `verify::tick(root, dry)`（仅捞取到期任务派给后台 worker 或检查进行中状态，绝不长时间占用 `reminders` 进程） |
-| `backend/src/projects.rs` | `ProjectRepo` 可选读取 `config/projects.yaml` 中的仓库级 `verify` 策略配置 |
-| `backend/src/api.rs` | 挂载 `/api/proposals/:domain/:id/verification` 及相关操作路由 |
+| `backend/src/engines/runners/mod.rs` | 新增 `send_message(root, thread_id, message)`（封装 `runner.send_followup(session_id, message)`，复用现有 env strip 与超时管理）；可选封装 `--output-schema` 校验辅助 |
+| `backend/src/work/proposals.rs` | ① `SessionExecutionReceipt` 增补可选字段 `worktree_path` 与轻摘要字段 `verification_state` / `verification_verdict` / `risk_tier`；② `persist_harvest` 在落盘后不再直接草率发最终通知，而是调用 `verify::enqueue_after_harvest`（当 `coding_loop.enabled == true` 时；关闭时 100% 保持原行为）；③ 支持「返工轮次再次收割」：`harvest_finished_sessions` 也检查 `verification_state == "waiting_session"` 的提案 |
+| `backend/src/base/events/mod.rs` | 在 `reminders` 周期中调用非阻塞的 `verify::tick(root, dry)`（仅捞取到期任务派给后台 worker 或检查进行中状态，绝不长时间占用 `reminders` 进程） |
+| `backend/src/data/projects.rs` | `ProjectRepo` 可选读取 `config/projects.yaml` 中的仓库级 `verify` 策略配置 |
+| `backend/src/server/api.rs` | 挂载 `/api/proposals/:domain/:id/verification` 及相关操作路由 |
 
-### 2.2 新增 `backend/src/verify/` 目录结构与依赖方向
+### 2.2 新增 `backend/src/engines/verify/` 目录结构与依赖方向
 
 ```
 L4 编排入口   events/mod.rs · api.rs · proposals.rs（仅触发入队/读摘要）

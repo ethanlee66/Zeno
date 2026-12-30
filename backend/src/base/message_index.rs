@@ -1,0 +1,156 @@
+//! Per-domain query index over the collected messages.
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug)]
+pub struct Message {
+    pub id: String,
+    pub domain: String,
+    pub channel: String,
+    pub chat: String,
+    pub time_us: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Response {
+    pub status: &'static str,
+    pub index: Option<usize>,
+    pub indices: Vec<usize>,
+}
+
+impl Response {
+    fn new(status: &'static str, index: Option<usize>, indices: Vec<usize>) -> Self {
+        Self {
+            status,
+            index,
+            indices,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Index {
+    rows: Vec<Message>,
+    by_id: HashMap<String, Vec<usize>>,
+    by_chat: HashMap<(String, String, String), Vec<usize>>,
+}
+
+impl Index {
+    pub fn new(rows: Vec<Message>) -> Self {
+        let mut index = Self {
+            rows,
+            ..Self::default()
+        };
+        for (i, row) in index.rows.iter().enumerate() {
+            index.by_id.entry(row.id.clone()).or_default().push(i);
+            index
+                .by_chat
+                .entry((row.domain.clone(), row.channel.clone(), row.chat.clone()))
+                .or_default()
+                .push(i);
+        }
+        for group in index.by_chat.values_mut() {
+            // Preserve the first occurrence of each ID, matching the Python contract.
+            let mut seen = HashSet::new();
+            group.retain(|i| seen.insert(index.rows[*i].id.clone()));
+            group.sort_by(|a, b| {
+                let a = &index.rows[*a];
+                let b = &index.rows[*b];
+                (a.time_us, &a.id).cmp(&(b.time_us, &b.id))
+            });
+        }
+        index
+    }
+
+    pub fn lookup(&self, domain: &str, id: &str) -> Response {
+        let Some(hits) = self.by_id.get(id) else {
+            return Response::new("not_found", None, vec![]);
+        };
+        let Some(&i) = hits.iter().find(|&&i| self.rows[i].domain == domain) else {
+            return Response::new("domain_mismatch", None, vec![]);
+        };
+        let target = &self.rows[i];
+        let group = &self.by_chat[&(
+            target.domain.clone(),
+            target.channel.clone(),
+            target.chat.clone(),
+        )];
+        let key = (target.time_us, &target.id);
+        let split = group.partition_point(|&j| {
+            let row = &self.rows[j];
+            (row.time_us, &row.id) < key
+        });
+        let mut context = group[split.saturating_sub(8)..split].to_vec();
+        context.extend(
+            group[split..]
+                .iter()
+                .copied()
+                .filter(|&j| {
+                    let row = &self.rows[j];
+                    row.id != id && (row.time_us, &row.id) > key
+                })
+                .take(4),
+        );
+        Response::new("ok", Some(i), context)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, domain: &str, channel: &str, time_us: i64) -> Message {
+        Message {
+            id: id.into(),
+            domain: domain.into(),
+            channel: channel.into(),
+            chat: "same".into(),
+            time_us,
+        }
+    }
+
+    #[test]
+    fn duplicate_ids_and_chats_do_not_cross_domains_or_channels() {
+        let index = Index::new(vec![
+            row("target", "a", "wechat", 2),
+            row("target", "b", "wechat", 2),
+            row("before", "b", "wechat", 1),
+            row("secret", "a", "wechat", 1),
+            row("other-channel", "b", "feishu", 1),
+            row("after", "b", "wechat", 3),
+        ]);
+        assert_eq!(
+            index.lookup("b", "target"),
+            Response::new("ok", Some(1), vec![2, 5])
+        );
+        assert_eq!(
+            index.lookup("c", "target"),
+            Response::new("domain_mismatch", None, vec![])
+        );
+        assert_eq!(
+            index.lookup("a", "missing"),
+            Response::new("not_found", None, vec![])
+        );
+    }
+
+    #[test]
+    fn bounded_context_is_chronological_and_deduplicated() {
+        let mut rows: Vec<_> = (0..30)
+            .rev()
+            .map(|n| row(&format!("m{n:02}"), "a", "wechat", n))
+            .collect();
+        rows.push(row("m14", "a", "wechat", 14));
+        let index = Index::new(rows);
+        let result = index.lookup("a", "m15");
+        let ids: Vec<_> = result
+            .indices
+            .iter()
+            .map(|&i| index.rows[i].id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "m07", "m08", "m09", "m10", "m11", "m12", "m13", "m14", "m16", "m17", "m18", "m19"
+            ]
+        );
+    }
+}

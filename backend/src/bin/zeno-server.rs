@@ -21,13 +21,15 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::{Semaphore, mpsc}, time::timeout};
 use zeno::{
-    api_context::Api, chat_runlog::{Frame, Subscriber}, context::Context, hooks, hooks_config,
-    plugin_package::{Kind, MAX_ZIP_BYTES},
-    runners::package, sync::plugin,
+    base::{context::Context, hooks_config, plugin_package::{Kind, MAX_ZIP_BYTES}},
+    data::{api_context::Api, chat_runlog::{Frame, Subscriber}},
+    channels::sync::plugin,
+    engines::runners::package,
+    server::hooks,
 };
 
 #[cfg(test)]
-#[path = "../testkit/fake_program.rs"]
+#[path = "../base/testkit/fake_program.rs"]
 mod fake_program;
 #[path = "zeno-server/hooks_listener.rs"]
 mod hooks_listener;
@@ -61,19 +63,19 @@ fn sse_frame(event: &str, id: Option<u64>, data: &Value) -> String {
 }
 
 struct StreamPollTick {
-    snap: zeno::records::runner::SessionSnapshot,
-    events: Vec<zeno::records::runner::SessionEvent>,
+    snap: zeno::data::records::runner::SessionSnapshot,
+    events: Vec<zeno::data::records::runner::SessionEvent>,
     turn_count: u32,
 }
 
 async fn stream_session_events(
     root: PathBuf,
-    target: zeno::proposals::SessionStreamTarget,
+    target: zeno::work::proposals::SessionStreamTarget,
     initial_after_seq: u64,
     tx: mpsc::UnboundedSender<Result<String, Infallible>>,
 ) {
     let mut last_seq = initial_after_seq;
-    let mut tail = zeno::runners::events::SessionTail::default();
+    let mut tail = zeno::engines::runners::events::SessionTail::default();
     let mut last_snap_sig = String::new();
     let mut idle_ticks: u32 = 0;
     let mut ticks_since_liveness: u32 = 0;
@@ -95,11 +97,11 @@ async fn stream_session_events(
             target.managed,
             last_seq,
         );
-        let polled = tokio::task::spawn_blocking(move || -> std::result::Result<(zeno::runners::events::SessionTail, Option<StreamPollTick>), String> {
+        let polled = tokio::task::spawn_blocking(move || -> std::result::Result<(zeno::engines::runners::events::SessionTail, Option<StreamPollTick>), String> {
             if !force && !tail.changed(&r, &sid) { return Ok((tail, None)); }
             let tick = if managed {
                 let mut read = tail.read(&r, &sid)?;
-                zeno::proposals::mark_editable(&r, &dom, &pid, &mut read.snapshot.messages);
+                zeno::work::proposals::mark_editable(&r, &dom, &pid, &mut read.snapshot.messages);
                 let mut events: Vec<_> = read.events.into_iter().filter(|e| e.seq > after).collect();
                 if events.len() > 500 {
                     events = events.split_off(events.len() - 500);
@@ -107,12 +109,12 @@ async fn stream_session_events(
                 StreamPollTick { snap: read.snapshot, events, turn_count: read.turn_count }
             } else {
                 let r_opt = (!rid.trim().is_empty()).then_some(rid.as_str());
-                let snap = zeno::runners::poll_status(&r, r_opt, &sid, zeno::runners::MAX_STATUS_MESSAGES, 15.0)?;
+                let snap = zeno::engines::runners::poll_status(&r, r_opt, &sid, zeno::engines::runners::MAX_STATUS_MESSAGES, 15.0)?;
                 let turn_count = (snap.messages.iter().filter(|m| m.role == "user").count() as u32).max(1);
                 StreamPollTick { snap, events: vec![], turn_count }
             };
-            if !zeno::runners::is_active(&tick.snap) {
-                zeno::sessions::settle::harvest_stream_completion(&r, &dom, &pid, &tick.snap);
+            if !zeno::engines::runners::is_active(&tick.snap) {
+                zeno::work::sessions::settle::harvest_stream_completion(&r, &dom, &pid, &tick.snap);
             }
             Ok((tail, Some(tick)))
         }).await;
@@ -175,7 +177,7 @@ async fn stream_session_events(
             sent_any = true;
         }
 
-        if !zeno::runners::is_active(&snap) {
+        if !zeno::engines::runners::is_active(&snap) {
             let _ = tx.send(Ok(sse_frame("done", None, &json!({"state": snap.state.as_str(), "last_seq": last_seq}))));
             break;
         }
@@ -215,8 +217,8 @@ fn json_response(status: u16, value: Value) -> Response {
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(value.to_string())).unwrap()
 }
-fn error(status: u16, message: &str) -> Response { json_response(status, json!({"ok": false, "code": zeno::http::status_code(status), "error": message})) }
-fn error_tr(root: &std::path::Path, status: u16, code: &str) -> Response { let (st, v) = zeno::http::error_tr(root, status, code, &[]); json_response(st, v) }
+fn error(status: u16, message: &str) -> Response { json_response(status, json!({"ok": false, "code": zeno::base::http::status_code(status), "error": message})) }
+fn error_tr(root: &std::path::Path, status: u16, code: &str) -> Response { let (st, v) = zeno::base::http::error_tr(root, status, code, &[]); json_response(st, v) }
 fn busy(status: u16, code: &str, message: &str, retry_after: u32) -> Response {
     let mut r = json_response(status, json!({"ok": false, "code": code, "error": message}));
     r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
@@ -274,7 +276,7 @@ where F: FnOnce() -> Result<(u16, Value), String> + Send + 'static {
     }
 }
 async fn shutdown_signal() {
-    while !zeno::runtime::cancelled() { tokio::time::sleep(Duration::from_millis(50)).await; }
+    while !zeno::base::runtime::cancelled() { tokio::time::sleep(Duration::from_millis(50)).await; }
 }
 
 fn cors(response: &mut Response, headers: &HeaderMap, port: u16) {
@@ -325,7 +327,7 @@ async fn dispatch_inbound_hook(root: PathBuf, hook_id: String, request: Request,
 fn post_content_type_error(path: &str, ct: &str) -> Option<Response> {
     // Voice transcribe takes audio/* (or application/octet-stream): not CORS-simple types either.
     if path == "/api/voice/transcribe" {
-        return (!zeno::voice::is_allowed_upload_content_type(ct))
+        return (!zeno::engines::voice::is_allowed_upload_content_type(ct))
             .then(|| error(415, "Content-Type must be audio/* or application/octet-stream"));
     }
     // Raw uploads use application/octet-stream: like application/json it is not a CORS-simple type, so a
@@ -378,7 +380,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
                 let (domain, id) = (first("domain"), first("id"));
                 let after_seq = first("after_seq").trim().parse::<u64>().unwrap_or(0);
                 let root = app.api.root.clone();
-                let target = match tokio::task::spawn_blocking(move || zeno::proposals::resolve_session_stream_target(&root, &domain, &id)).await {
+                let target = match tokio::task::spawn_blocking(move || zeno::work::proposals::resolve_session_stream_target(&root, &domain, &id)).await {
                     Ok(Ok(Ok(t))) => t,
                     Ok(Ok(Err((code, body)))) => return json_response(code, body),
                     _ => return error(500, "failed to load session stream"),
@@ -401,7 +403,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
             }
             if let Some(rest) = path.strip_prefix("/api/chat/attachments/") {
                 let (root, rest) = (app.api.root.clone(), rest.to_string());
-                return match tokio::task::spawn_blocking(move || zeno::chat_attachments::serve(&root, &rest)).await {
+                return match tokio::task::spawn_blocking(move || zeno::data::chat_attachments::serve(&root, &rest)).await {
                     Ok(Ok(served)) => {
                         let mut r = Response::builder().header(header::CONTENT_TYPE, served.mime)
                             .header(header::CACHE_CONTROL, "private, max-age=31536000, immutable")
@@ -419,7 +421,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
             if path == "/api/files/raw" {
                 let params: Vec<_> = form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
                 let root = app.api.root.clone();
-                return match tokio::task::spawn_blocking(move || zeno::file_preview::serve_raw(&root, &params)).await {
+                return match tokio::task::spawn_blocking(move || zeno::work::file_preview::serve_raw(&root, &params)).await {
                     Ok(Ok(served)) => {
                         let mut r = Response::builder()
                             .header(header::CONTENT_TYPE, served.mime)
@@ -441,7 +443,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
             if let Some(rest) = path.strip_prefix("/api/deliverables/") {
                 // `/api/deliverables/<domain>/<proposal_id>/<index>`: manifest entries by index only, always a download.
                 let (root, rest) = (app.api.root.clone(), rest.to_string());
-                return match tokio::task::spawn_blocking(move || zeno::task_session::serve_path(&root, &rest)).await {
+                return match tokio::task::spawn_blocking(move || zeno::engines::task_session::serve_path(&root, &rest)).await {
                     Ok(Ok(served)) => Response::builder().header(header::CONTENT_TYPE, served.mime)
                         .header(header::CACHE_CONTROL, "private, no-store")
                         .header("X-Content-Type-Options", "nosniff")
@@ -451,7 +453,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
                     _ => error(404, "deliverable not found"),
                 };
             }
-            if let Some(part) = zeno::overview::Part::of_path(path) { return http_opt::serve_overview(app, request.headers(), part).await; }
+            if let Some(part) = zeno::setup::overview::Part::of_path(path) { return http_opt::serve_overview(app, request.headers(), part).await; }
             if !path.starts_with("/api/") { return http_opt::static_file(app, path, request.headers()).await; }
         }
         _ => return error(501, "unsupported method"),
@@ -462,13 +464,13 @@ async fn dispatch(app: &App, request: Request) -> Response {
     if native_post && path == "/mcp" {
         let bytes = match read_body(request, 4_000_000, 10).await { Ok(b) => b, Err(r) => return r };
         let Ok(message) = serde_json::from_slice::<Value>(&bytes) else {
-            return json_response(400, zeno::mcp::error(Value::Null, -32700, "Parse error"));
+            return json_response(400, zeno::tools::mcp::error(Value::Null, -32700, "Parse error"));
         };
         if !message.is_object() && !message.is_array() {
-            return json_response(400, zeno::mcp::error(Value::Null, -32600, "Invalid Request"));
+            return json_response(400, zeno::tools::mcp::error(Value::Null, -32600, "Invalid Request"));
         }
         let mut api = app.api.clone();
-        return match tokio::task::spawn_blocking(move || zeno::mcp::handle(&mut api, &message)).await {
+        return match tokio::task::spawn_blocking(move || zeno::tools::mcp::handle(&mut api, &message)).await {
             Ok(Some(v)) => json_response(200, v),
             Ok(None) => Response::builder().status(202).body(Body::empty()).unwrap(),
             Err(_) => error(500, "MCP operation failed; check state before retrying"),
@@ -480,22 +482,22 @@ async fn dispatch(app: &App, request: Request) -> Response {
         let (domain, todo_id, session, name) = (first("domain"), first("todo_id"), first("proposal_id"), first("name"));
         let bytes = match timeout(Duration::from_secs(CHAT_UPLOAD_BODY_TIMEOUT_SECS), to_bytes(request.into_body(), CHAT_UPLOAD_BODY_LIMIT)).await {
             Ok(Ok(b)) => b,
-            Ok(Err(_)) => return invalid_attachment(413, &zeno::i18n::t(&app.api.root, "err.attachment_too_large", &[])),
+            Ok(Err(_)) => return invalid_attachment(413, &zeno::base::i18n::t(&app.api.root, "err.attachment_too_large", &[])),
             Err(_) => return error(408, "request body timeout"),
         };
         let root = app.api.root.clone();
-        return match tokio::task::spawn_blocking(move || -> std::result::Result<zeno::records::task::InputRef, String> {
+        return match tokio::task::spawn_blocking(move || -> std::result::Result<zeno::data::records::task::InputRef, String> {
             let trimmed_dom = domain.trim();
             if trimmed_dom.is_empty() || trimmed_dom == "all" {
                 return Err("domain 必须为单一明确域".into());
             }
-            let store = zeno::todos::Todos::new(&root);
+            let store = zeno::data::todos::Todos::new(&root);
             let Some(dom) = store.lookup(trimmed_dom)? else {
                 return Err(format!("unknown domain: {trimmed_dom}"));
             };
-            let meta = zeno::attachments::store_upload(&root, &dom, if todo_id.is_empty() { &session } else { &todo_id }, &name, &bytes)?;
-            let r = zeno::records::task::InputRef::source_attachment(&meta.source_id, &meta.sha256);
-            let mut resolved = zeno::task_session::resolve_inputs(&root, &dom, &[r])?;
+            let meta = zeno::channels::attachments::store_upload(&root, &dom, if todo_id.is_empty() { &session } else { &todo_id }, &name, &bytes)?;
+            let r = zeno::data::records::task::InputRef::source_attachment(&meta.source_id, &meta.sha256);
+            let mut resolved = zeno::engines::task_session::resolve_inputs(&root, &dom, &[r])?;
             resolved.pop().ok_or_else(|| "无法解析上传附件".into())
         }).await {
             Ok(Ok(inp)) => json_response(200, json!({"ok": true, "input": inp})),
@@ -507,7 +509,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
         let confirmed = installs.then(|| form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "sha256").map(|(_, v)| v.into_owned()).unwrap_or_default());
         let bytes = match timeout(Duration::from_secs(CHAT_UPLOAD_BODY_TIMEOUT_SECS), to_bytes(request.into_body(), MAX_ZIP_BYTES)).await {
             Ok(Ok(b)) => b,
-            Ok(Err(_)) => return error(413, &zeno::i18n::t(&app.api.root, "plugin.zip_too_large", &[])),
+            Ok(Err(_)) => return error(413, &zeno::base::i18n::t(&app.api.root, "plugin.zip_too_large", &[])),
             Err(_) => return error(408, "request body timeout"),
         };
         let root = app.api.root.clone();
@@ -524,11 +526,11 @@ async fn dispatch(app: &App, request: Request) -> Response {
         let name = form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "name").map(|(_, v)| v.into_owned()).unwrap_or_default();
         let bytes = match timeout(Duration::from_secs(CHAT_UPLOAD_BODY_TIMEOUT_SECS), to_bytes(request.into_body(), CHAT_UPLOAD_BODY_LIMIT)).await {
             Ok(Ok(b)) => b,
-            Ok(Err(_)) => return invalid_attachment(413, &zeno::i18n::t(&app.api.root, "err.attachment_too_large", &[])),
+            Ok(Err(_)) => return invalid_attachment(413, &zeno::base::i18n::t(&app.api.root, "err.attachment_too_large", &[])),
             Err(_) => return error(408, "request body timeout"),
         };
         let root = app.api.root.clone();
-        return match tokio::task::spawn_blocking(move || zeno::chat_attachments::upload(&root, &sid, &name, &bytes)).await {
+        return match tokio::task::spawn_blocking(move || zeno::data::chat_attachments::upload(&root, &sid, &name, &bytes)).await {
             Ok(Ok(up)) => {
                 let mut att = json!(up.meta);
                 if let Some(n) = up.text_chars { att["text_chars"] = json!(n); }
@@ -544,50 +546,50 @@ async fn dispatch(app: &App, request: Request) -> Response {
         let params: Vec<_> = form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
         let first = |k| params.iter().find(|(p, v)| p == k && !v.is_empty()).map(|(_, v)| v.clone());
         let (query_mime, query_format) = (first("mime"), first("format"));
-        let bytes = match timeout(zeno::voice::TRANSCRIBE_BODY_TIMEOUT, to_bytes(request.into_body(), zeno::voice::MAX_AUDIO_BYTES)).await {
+        let bytes = match timeout(zeno::engines::voice::TRANSCRIBE_BODY_TIMEOUT, to_bytes(request.into_body(), zeno::engines::voice::MAX_AUDIO_BYTES)).await {
             Ok(Ok(b)) => b,
             Ok(Err(_)) => return audio_too_large(),
             Err(_) => return error(408, "request body timeout"),
         };
         let root = app.api.root.clone();
         return run_blocking(
-            move || Ok(zeno::voice::transcribe(&root, &bytes, &ct, query_mime.as_deref(), query_format.as_deref())),
+            move || Ok(zeno::engines::voice::transcribe(&root, &bytes, &ct, query_mime.as_deref(), query_format.as_deref())),
             "voice transcription failed",
             true,
         ).await;
     }
     if native_post && path == "/api/chat/ask" {
-        let device = request.extensions().get::<zeno::remote::chat::DeviceAsk>().cloned();
+        let device = request.extensions().get::<zeno::server::remote::chat::DeviceAsk>().cloned();
         let body = match read_json_obj(request, CHAT_ASK_BODY_LIMIT, false).await { Ok(v) => v, Err(r) => return r };
-        let ticket = zeno::chat::ChatTicket::new(&body);
+        let ticket = zeno::ask::chat::ChatTicket::new(&body);
         let chat_permit = match timeout(CHAT_PERMIT_WAIT, app.chat_permits.clone().acquire_owned()).await {
             Ok(Ok(p)) => p,
-            _ => return busy(429, "chat_busy", &zeno::i18n::t(&app.api.root, "err.chat_busy", &[]), 5),
+            _ => return busy(429, "chat_busy", &zeno::base::i18n::t(&app.api.root, "err.chat_busy", &[]), 5),
         };
         let root = app.api.root.clone();
         if body["stream"] == false {
-            return run_blocking(move || { let _p = chat_permit; Ok(zeno::chat_followup::ask_sync(&root, &body, &ticket)) }, "chat operation failed", true).await;
+            return run_blocking(move || { let _p = chat_permit; Ok(zeno::ask::chat_followup::ask_sync(&root, &body, &ticket)) }, "chat operation failed", true).await;
         }
         // Start the run and attach this response to its log from seq 0.
         let (sub, rx) = sse_channel();
         let sub = match device { Some(d) => d.follow(sub), None => sub };
         tokio::task::spawn_blocking(move || {
             let _p = chat_permit;
-            zeno::chat_followup::ask_attached(&root, &body, &ticket, sub);
+            zeno::ask::chat_followup::ask_attached(&root, &body, &ticket, sub);
         });
         return sse_response(rx);
     }
     if native_post && path == "/api/chat/attach" {
         let body = match read_json_obj(request, 100_000, false).await { Ok(v) => v, Err(r) => return r };
         let sid = body["session_id"].as_str().unwrap_or("").trim().to_string();
-        if !zeno::records::chat::valid_session_id(&sid) { return error_tr(&app.api.root, 400, "invalid_session_id"); }
+        if !zeno::data::records::chat::valid_session_id(&sid) { return error_tr(&app.api.root, 400, "invalid_session_id"); }
         let after_seq = body["after_seq"].as_u64().unwrap_or(0);
         let (sub, rx) = sse_channel();
-        match zeno::chat_runs::run_log(&sid) {
+        match zeno::data::chat_runs::run_log(&sid) {
             // The client followed an earlier run: this one is new to it from the start.
             Some(log) if body["run_id"].as_str().is_some_and(|id| id != log.run_id) => log.attach(0, sub),
             Some(log) => log.attach(after_seq, sub),
-            None => { sub(&Frame::unlogged("error", json!({"ok": false, "code": "no_active_run", "error": zeno::i18n::t(&app.api.root, "err.no_active_run", &[])}))); }
+            None => { sub(&Frame::unlogged("error", json!({"ok": false, "code": "no_active_run", "error": zeno::base::i18n::t(&app.api.root, "err.no_active_run", &[])}))); }
         }
         return sse_response(rx);
     }
@@ -616,7 +618,7 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
 struct Args {
     #[arg(long, default_value = "127.0.0.1")] host: String,
     #[arg(long, default_value_t = 3721)] port: u16,
-    #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::legacy::default_root())] root: PathBuf,
+    #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::base::legacy::default_root())] root: PathBuf,
     #[arg(long)] web_dist: Option<PathBuf>,
     /// Explore with fictional data in a throwaway root ($TMPDIR/zeno-demo); collectors off, AI auto-triage paused.
     #[arg(long)] demo: bool,
@@ -630,64 +632,64 @@ struct Args {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let matches = Args::command().get_matches();
     let args = Args::from_arg_matches(&matches)?;
-    let root_source = zeno::legacy::root_source(&matches, "root");
-    zeno::runtime::install_signal_cleanup().map_err(io::Error::other)?;
-    let web = args.web_dist.clone().unwrap_or_else(|| zeno::runtime::code_dir().join("web/dist"));
+    let root_source = zeno::base::legacy::root_source(&matches, "root");
+    zeno::base::runtime::install_signal_cleanup().map_err(io::Error::other)?;
+    let web = args.web_dist.clone().unwrap_or_else(|| zeno::base::runtime::code_dir().join("web/dist"));
     let root = if args.demo {
         let locale = match args.locale.as_deref() {
-            Some(raw) => zeno::i18n::Locale::parse(raw).ok_or_else(|| io::Error::other(format!("--locale must be en or zh-CN, got {raw}")))?,
-            None => zeno::runtime::system_default_locale(),
+            Some(raw) => zeno::base::i18n::Locale::parse(raw).ok_or_else(|| io::Error::other(format!("--locale must be en or zh-CN, got {raw}")))?,
+            None => zeno::base::runtime::system_default_locale(),
         };
-        let root = zeno::demo::prepare(&zeno::demo::default_dir(), locale, args.reset).map_err(io::Error::other)?;
-        zeno::root_init::ensure_skeleton(&root).map_err(io::Error::other)?;
+        let root = zeno::knowledge::demo::prepare(&zeno::knowledge::demo::default_dir(), locale, args.reset).map_err(io::Error::other)?;
+        zeno::setup::root_init::ensure_skeleton(&root).map_err(io::Error::other)?;
         println!("Demo mode ({}): fictional data in {} — collectors off, AI auto-triage paused. Re-seed with --demo --reset.", locale.as_str(), root.display());
         root
     } else {
-        zeno::root_init::ensure_skeleton(&args.root).map_err(io::Error::other)?;
-        zeno::util::canonicalize(&args.root)?
+        zeno::setup::root_init::ensure_skeleton(&args.root).map_err(io::Error::other)?;
+        zeno::base::util::canonicalize(&args.root)?
     };
-    eprintln!("zeno-server: data root {} (source: {}), code dir {}", root.display(), if args.demo { "demo" } else { root_source }, zeno::runtime::code_dir().display());
-    zeno::root_init::refresh_managed_files(&root);
-    zeno::mcp_binding::clear_stale_run_binding(&root);
+    eprintln!("zeno-server: data root {} (source: {}), code dir {}", root.display(), if args.demo { "demo" } else { root_source }, zeno::base::runtime::code_dir().display());
+    zeno::setup::root_init::refresh_managed_files(&root);
+    zeno::data::mcp_binding::clear_stale_run_binding(&root);
     // First: the settings steps look for todo ids in conversations. Without them the rest of Zeno still works.
-    if let Err(e) = zeno::session_store::open_at_start(&root) { zeno::events::eprint("error", &format!("conversations are not available: {e}")); }
-    match zeno::settings_migration::run(&root) {
+    if let Err(e) = zeno::data::session_store::open_at_start(&root) { zeno::base::events::eprint("error", &format!("conversations are not available: {e}")); }
+    match zeno::migrations::settings_migration::run(&root) {
         Ok(plan) => {
             for line in &plan.log { println!("settings migration: {line}"); }
-            for line in &plan.warnings { zeno::events::eprint("warn", &format!("settings migration warning: {line}")); }
+            for line in &plan.warnings { zeno::base::events::eprint("warn", &format!("settings migration warning: {line}")); }
         }
-        Err(e) => zeno::events::eprint("error", &format!("settings migration skipped: {e}")),
+        Err(e) => zeno::base::events::eprint("error", &format!("settings migration skipped: {e}")),
     }
     // Replies from before pictures were kept with them. Reads and copies files, so the console does not wait for it.
-    { let root = root.clone(); std::thread::spawn(move || zeno::chat_attachments::reply_images::backfill(&root)); }
-    zeno::runners::resident::enable(&zeno::turn_host::ZenoHost);
-    zeno::runners::model_cache::warm(&root);
+    { let root = root.clone(); std::thread::spawn(move || zeno::data::chat_attachments::reply_images::backfill(&root)); }
+    zeno::engines::runners::resident::enable(&zeno::tools::turn_host::ZenoHost);
+    zeno::engines::runners::model_cache::warm(&root);
     if !args.demo {
-        zeno::runners::resident::warm(&root);
+        zeno::engines::runners::resident::warm(&root);
         let root = root.clone();
-        std::thread::spawn(move || zeno::triage::todo_cards::watch(&root));
+        std::thread::spawn(move || zeno::intake::triage::todo_cards::watch(&root));
     }
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     let port = listener.local_addr()?.port();
-    zeno::chat::set_permission_url(format!("http://127.0.0.1:{port}/api/chat/permission/request"));
-    zeno::chat_turns::set_url(format!("http://127.0.0.1:{port}/api/chat/dispatch"));
-    let held = zeno::chat_queue::pause_all_on_startup(&root);
+    zeno::ask::chat::set_permission_url(format!("http://127.0.0.1:{port}/api/chat/permission/request"));
+    zeno::data::chat_turns::set_url(format!("http://127.0.0.1:{port}/api/chat/dispatch"));
+    let held = zeno::data::chat_queue::pause_all_on_startup(&root);
     if held > 0 { println!("Ask Zeno queue: {held} session queue(s) paused after restart"); }
     // Dispatched work: repair after a restart, start what waits, harvest what ended and report it.
-    zeno::chat_followup::start_watcher(root.clone());
+    zeno::ask::chat_followup::start_watcher(root.clone());
     let app = App {
         api: Api::new(&root), context: Arc::new(Mutex::new(Context::new(&root))),
         web, port,
-        permits: Arc::new(Semaphore::new(64)), chat_permits: zeno::chat::chat_permits(),
+        permits: Arc::new(Semaphore::new(64)), chat_permits: zeno::ask::chat::chat_permits(),
         http_opt: http_opt::HttpOpt::default(),
     };
     println!("Zeno Console (Rust) listening on http://{}:{port}", args.host);
     match hooks_config::listener_port(&root) {
         Some(p) if p != port => hooks_listener::spawn(root.clone(), p),
-        Some(p) => zeno::events::log_warn(&root, &format!("hooks listener disabled: port {p} is the console port")),
+        Some(p) => zeno::base::events::log_warn(&root, &format!("hooks listener disabled: port {p} is the console port")),
         None => {}
     }
-    zeno::remote_config::set_console_port(port);
+    zeno::base::remote_config::set_console_port(port);
     tokio::spawn(remote_listener::supervise(app.clone()));
     axum::serve(listener, Router::new().fallback(handle).with_state(app)).with_graceful_shutdown(shutdown_signal()).await?;
     Ok(())
@@ -696,7 +698,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::{*, hooks_listener::*};
-    use zeno::util::s;
+    use zeno::base::util::s;
     fn test_app(root: &std::path::Path) -> App {
         App { api: Api::new(root), context: Arc::new(Mutex::new(Context::new(root))), web: root.join("web/dist"), port: 3721, permits: Arc::new(Semaphore::new(4)), chat_permits: Arc::new(Semaphore::new(1)), http_opt: http_opt::HttpOpt::default() }
     }
@@ -744,10 +746,10 @@ mod tests {
     async fn deliverables_are_downloads_by_index_within_their_domain_only() {
         let root = tempfile::tempdir().unwrap();
         let r = root.path();
-        zeno::util::write_json(&r.join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]})).unwrap();
+        zeno::base::util::write_json(&r.join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "work", "label": "Work"}, {"id": "side", "label": "Side", "is_default": true}]})).unwrap();
         let (pid, body) = ("p_dl00000001", "<h1>report</h1>".as_bytes());
         let sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(body));
-        zeno::util::write_json(&r.join(format!("state/proposals/work/{pid}.json")), &json!({"id": pid, "kind": "task_session", "domain": "work", "status": "executed",
+        zeno::base::util::write_json(&r.join(format!("state/proposals/work/{pid}.json")), &json!({"id": pid, "kind": "task_session", "domain": "work", "status": "executed",
             "payload": {"title": "t", "prompt": "p"}, "receipt": {"runner_id": "codex", "session_id": "ses_1", "delivery": {"delivery_md": true, "files": [
                 {"index": 1, "name": "sub/report.html", "size": body.len(), "sha256": sha, "stored": true}, {"index": 2, "name": "big.bin", "size": 9, "stored": false}]}}})).unwrap();
         let files = r.join(format!("state/deliverables/work/{pid}/files"));
@@ -835,7 +837,7 @@ mod tests {
     fn plugin_zip(protocol: &str, script: &str) -> Vec<u8> {
         use std::io::Write;
         let doc = json!({"protocol": protocol, "channel": "wechat", "id": "demo", "label": "Demo", "version": "1.0", "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
-            "command": "run.sh", "files": [{"path": "run.sh", "sha256": zeno::util::sha256(script, 64), "executable": true}]});
+            "command": "run.sh", "files": [{"path": "run.sh", "sha256": zeno::base::util::sha256(script, 64), "executable": true}]});
         let mut w = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
         for (name, text) in [("plugin.json", doc.to_string()), ("run.sh", script.to_string())] {
             w.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
@@ -871,7 +873,7 @@ mod tests {
         let app = test_app(root.path());
         let octet = [("content-type", "application/octet-stream"), ("origin", "http://127.0.0.1:3721")];
         let zip = plugin_zip("zeno-collector-v1", "#!/bin/sh\ncase \"$1\" in\nmanifest) echo '{\"protocol\":\"zeno-collector-v1\",\"channel\":\"wechat\",\"id\":\"demo\",\"version\":\"1.0\"}' ;;\n*) echo '{\"state\":\"ready\"}' ;;\nesac\n");
-        let (inspect, install) = ("/api/wechat/plugin/inspect", format!("/api/wechat/plugin/install?sha256={}", zeno::util::sha256(&zip, 64)));
+        let (inspect, install) = ("/api/wechat/plugin/inspect", format!("/api/wechat/plugin/install?sha256={}", zeno::base::util::sha256(&zip, 64)));
         assert_raw_plugin_upload(&app, &[inspect, &install], &zip).await;
         assert!(!root.path().join("state/plugins/wechat-app").exists());
         let res = route(&app, upload_req(inspect, &octet, zip.clone())).await;
@@ -898,7 +900,7 @@ mod tests {
         let octet = [("content-type", "application/octet-stream"), ("origin", "http://127.0.0.1:3721")];
         let json_ct = [("content-type", "application/json"), ("origin", "http://127.0.0.1:3721")];
         let zip = plugin_zip("zeno-runner-v1", "#!/bin/sh\necho '{\"protocol\":\"zeno-runner-v1\",\"id\":\"external:demo\",\"label\":\"Demo\"}'\n");
-        let (inspect, install, uninstall) = ("/api/runners/plugin/inspect", format!("/api/runners/plugin/install?sha256={}", zeno::util::sha256(&zip, 64)), "/api/runners/plugin/uninstall");
+        let (inspect, install, uninstall) = ("/api/runners/plugin/inspect", format!("/api/runners/plugin/install?sha256={}", zeno::base::util::sha256(&zip, 64)), "/api/runners/plugin/uninstall");
         assert_raw_plugin_upload(&app, &[inspect, &install], &zip).await;
         let doc = body_json(route(&app, upload_req(inspect, &octet, zip.clone())).await).await;
         assert_eq!((&doc["ok"], &doc["package"]["id"], &doc["package"]["size"], &doc["installed"]), (&json!(true), &json!("demo"), &json!(zip.len()), &Value::Null));
@@ -925,7 +927,7 @@ mod tests {
     #[tokio::test]
     async fn locale_route_supports_put_json_only_and_cors_allows_put() {
         let root = tempfile::tempdir().unwrap();
-        zeno::util::write_json(&root.path().join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "personal", "label": "Personal", "is_default": true}]})).unwrap();
+        zeno::base::util::write_json(&root.path().join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "personal", "label": "Personal", "is_default": true}]})).unwrap();
         let app = test_app(root.path());
         let json_ct = [("content-type", "application/json")];
         let got = body_json(route(&app, req(Method::GET, "/api/settings/locale", "127.0.0.1:3721", &[], "")).await).await;
@@ -1048,16 +1050,16 @@ mod tests {
     async fn files_preview_and_raw_http_routes_enforce_magic_byte_inline_safety_and_domain_scope() {
         let root = tempfile::tempdir().unwrap();
         let r = root.path();
-        zeno::util::write_json(
+        zeno::base::util::write_json(
             &r.join("config/domains.json"),
             &json!({"domains": [{"id": "work", "inbox_dir": "inbox/work"}, {"id": "side", "inbox_dir": "inbox/side", "is_default": true}]}),
         )
         .unwrap();
-        zeno::util::write_json(&r.join("config/wechat_policy.json"), &json!({"redaction_mode": "standard"})).unwrap();
+        zeno::base::util::write_json(&r.join("config/wechat_policy.json"), &json!({"redaction_mode": "standard"})).unwrap();
 
         let png = b"\x89PNG\r\n\x1a\n0000IHDR";
-        let img = zeno::attachments::store_bytes(r, "work", "om_f1", "feishu", "截图.png", png, zeno::attachments::Match::exact()).unwrap();
-        let html_spoof = zeno::attachments::store_bytes(r, "work", "om_f2", "feishu", "trap.png", b"<script>alert(1)</script>", zeno::attachments::Match::exact()).unwrap();
+        let img = zeno::channels::attachments::store_bytes(r, "work", "om_f1", "feishu", "截图.png", png, zeno::channels::attachments::Match::exact()).unwrap();
+        let html_spoof = zeno::channels::attachments::store_bytes(r, "work", "om_f2", "feishu", "trap.png", b"<script>alert(1)</script>", zeno::channels::attachments::Match::exact()).unwrap();
 
         let app = test_app(r);
         let inline_img = route(
@@ -1109,7 +1111,7 @@ mod tests {
     #[tokio::test]
     async fn voice_routes_enforce_content_type_size_origin_and_demo_safety() {
         let dir = tempfile::tempdir().unwrap();
-        let demo_root = zeno::demo::prepare(&dir.path().join("demo"), zeno::i18n::Locale::En, false).unwrap();
+        let demo_root = zeno::knowledge::demo::prepare(&dir.path().join("demo"), zeno::base::i18n::Locale::En, false).unwrap();
         let app = test_app(&demo_root);
 
         // GET /api/voice/status in demo mode
@@ -1119,7 +1121,7 @@ mod tests {
         // POST /api/voice/transcribe enforces Content-Type, origin, size limit, and demo safety
         assert_eq!(route(&app, upload_req("/api/voice/transcribe", &[("content-type", "text/plain")], b"hi".to_vec())).await.status(), 415);
         assert_eq!(route(&app, upload_req("/api/voice/transcribe", &[("content-type", "audio/webm"), ("origin", "http://evil.example")], b"hi".to_vec())).await.status(), 403);
-        let big = route(&app, upload_req("/api/voice/transcribe", &[("content-type", "audio/webm")], vec![0u8; zeno::voice::MAX_AUDIO_BYTES + 1])).await;
+        let big = route(&app, upload_req("/api/voice/transcribe", &[("content-type", "audio/webm")], vec![0u8; zeno::engines::voice::MAX_AUDIO_BYTES + 1])).await;
         assert_eq!(big.status(), 413);
         assert_eq!(body_json(big).await["code"], json!("audio_too_large"));
         let demo_stt = route(&app, upload_req("/api/voice/transcribe", &[("content-type", "audio/webm;codecs=opus")], b"1234".to_vec())).await;

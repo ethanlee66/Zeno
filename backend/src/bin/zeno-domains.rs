@@ -1,11 +1,11 @@
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
-use zeno::{domain_map, domain_merge::{self, MergeArgs, TagChoice}};
+use zeno::{data::domain_map, setup::domain_merge::{self, MergeArgs, TagChoice}};
 
 #[derive(Parser)]
 #[command(about = "Print the current domain map, or merge a workspace into another space")]
 struct Args {
-    #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::legacy::default_root(), global = true)]
+    #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::base::legacy::default_root(), global = true)]
     root: PathBuf,
     #[arg(long, global = true)] json: bool,
     #[command(subcommand)] cmd: Option<Cmd>,
@@ -59,7 +59,7 @@ fn main() {
     };
     let tag = if no_tag { TagChoice::None } else { tag.map_or(TagChoice::Default, TagChoice::Label) };
     let args = MergeArgs { from, into, tag };
-    let en = zeno::runtime::locale(&a.root) == zeno::i18n::Locale::En;
+    let en = zeno::base::runtime::locale(&a.root) == zeno::base::i18n::Locale::En;
     let res = if abandon {
         domain_merge::abandon(&a.root, &args.from).map(|r| {
             let text = if en {

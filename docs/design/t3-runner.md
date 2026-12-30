@@ -8,7 +8,7 @@
 
 T3 Code 自己管理线程、worktree 和多家模型供应商。它和别的外部编排器一样，只通过 `zeno-runner-v1` 接入；主程序不认识 T3 Code，也不随安装包附带这个插件。插件放在本仓库，是为了直接复用后端的配置读取、环境变量清理与数据结构，也作为外部插件协议的一个完整例子。
 
-代码：`backend/src/t3_runner/mod.rs`、`backend/src/t3_runner/stop.rs`、`backend/src/bin/zeno-runner-t3.rs`；端到端测试 `backend/tests/t3_runner.rs` 用假的 `t3` 和假的 T3 Code 服务跑完整个协议。
+代码：`backend/src/engines/t3_runner/mod.rs`、`backend/src/engines/t3_runner/stop.rs`、`backend/src/bin/zeno-runner-t3.rs`；端到端测试 `backend/tests/t3_runner.rs` 用假的 `t3` 和假的 T3 Code 服务跑完整个协议。
 
 ## 2. 协议映射
 

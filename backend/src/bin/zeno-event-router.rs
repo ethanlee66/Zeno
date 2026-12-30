@@ -1,11 +1,11 @@
 use clap::Parser;
 use std::path::PathBuf;
-use zeno::{draft_compose, events, router, runtime};
+use zeno::{base::{events, runtime}, work::draft_compose, server::router};
 
 #[derive(Parser)]
 #[command(about = "Local event guards, realtime streams, health and due reminders")]
 struct Args {
-    #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::legacy::default_root())]
+    #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::base::legacy::default_root())]
     root: PathBuf,
     #[arg(long, value_parser = ["tick", "feishu-stream", "wecom-stream", "feishu-bot", "catchup", "prescreen", "health", "reminders", "housekeeping", "memory-dream", "runner-worker"])]
     mode: String,
@@ -22,7 +22,7 @@ struct Args {
 fn main() {
     let a = Args::parse();
     let result = runtime::install_signal_cleanup().and_then(|_| {
-        zeno::mcp_binding::clear_stale_run_binding(&a.root);
+        zeno::data::mcp_binding::clear_stale_run_binding(&a.root);
         router::run(&a.root, &router::Options {
             mode: a.mode, session: a.session, dry_run: a.dry_run, seed: a.seed, force: a.force, skip_sync: a.skip_sync,
             wechat_watched: a.wechat_watched, wechat_changed: a.wechat_changed,

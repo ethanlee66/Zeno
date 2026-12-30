@@ -362,7 +362,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 10.6 实现偏差（2026-12-11）
 
-实现：`backend/src/reclaim.rs`（预览 / 执行 / 日志）+ `worktrees.rs`（清单新增字段）+ `worktrees/blockers.rs`（能否回收的判定）；接口 `GET /api/worktrees`（新增 `reclaimable` / `confirmable` / `reclaim_blockers`、`session_dirs`、`strays`、`prunable`、`totals.reclaimable{,_bytes}`）、`POST /api/reclaim/preview`、`POST /api/reclaim`、`GET /api/reclaim/log?domain=&limit=`。
+实现：`backend/src/work/reclaim.rs`（预览 / 执行 / 日志）+ `worktrees.rs`（清单新增字段）+ `worktrees/blockers.rs`（能否回收的判定）；接口 `GET /api/worktrees`（新增 `reclaimable` / `confirmable` / `reclaim_blockers`、`session_dirs`、`strays`、`prunable`、`totals.reclaimable{,_bytes}`）、`POST /api/reclaim/preview`、`POST /api/reclaim`、`GET /api/reclaim/log?domain=&limit=`。
 
 | # | 设计 | 实现 |
 |---|---|---|
@@ -434,7 +434,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 11.7 实现偏差（2026-12-11）
 
-实现：`backend/src/attachment_store.rs`（类型、上限、存储、缓存）、`attachments.rs`（引用、下载、清理）；邮件 `sync/mail/{mod,normalize,imap,ews}.rs`；分拣计时 `triage_ledger.rs`；周期任务 `events` 的 reminders tick；卡片 `task_session.rs` / `proposals.rs`；控制台 `TaskSessionSections.tsx` / `SessionApprovalCard.tsx`。
+实现：`backend/src/data/attachment_store.rs`（类型、上限、存储、缓存）、`attachments.rs`（引用、下载、清理）；邮件 `sync/mail/{mod,normalize,imap,ews}.rs`；分拣计时 `triage_ledger.rs`；周期任务 `events` 的 reminders tick；卡片 `task_session.rs` / `proposals.rs`；控制台 `TaskSessionSections.tsx` / `SessionApprovalCard.tsx`。
 
 | # | 设计 | 实现 |
 |---|---|---|
@@ -659,7 +659,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 16.3 实现偏差（2026-12-12）
 
-实现：`backend/src/task_models.rs`（解析、可用性检查、预览、失效检测）；`records/coding_loop.rs`（`coding_loop.models` 解析）；`task_settings.rs`（`models` 校验与合并）；`proposals.rs`（`create_session_proposal` 写入、`validate_session_params` 重新解析、`payload.model_source`）；`runners/`（`models_api` 附 `task_defaults`）；控制台 `CodingLoopPanel.tsx`（「默认模型」）、`RunnerModelPicker.tsx`（「跟随全局默认」行、共享模型列表缓存）、`SessionApprovalCard.tsx`（来源标注、切换预览）。
+实现：`backend/src/engines/task_models.rs`（解析、可用性检查、预览、失效检测）；`records/coding_loop.rs`（`coding_loop.models` 解析）；`task_settings.rs`（`models` 校验与合并）；`proposals.rs`（`create_session_proposal` 写入、`validate_session_params` 重新解析、`payload.model_source`）；`runners/`（`models_api` 附 `task_defaults`）；控制台 `CodingLoopPanel.tsx`（「默认模型」）、`RunnerModelPicker.tsx`（「跟随全局默认」行、共享模型列表缓存）、`SessionApprovalCard.tsx`（来源标注、切换预览）。
 
 | # | 设计 | 实现 |
 |---|---|---|

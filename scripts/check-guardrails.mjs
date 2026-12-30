@@ -17,22 +17,17 @@ const BACKEND_MAX_LINES = 1200;
 // Counts may only decrease, never increase. Lower the ceiling in the same PR when shrinking a file.
 const BACKEND_FILE_LINE_RATCHET = {};
 
-// Bottom layer of backend/src: top-level modules every other one may use. They may only use each other.
-const BACKEND_FOUNDATION = new Set([
-  "chat_pattern", "config", "credentials", "feishu_ids", "files", "http", "i18n", "legacy", "local_path", "locale", "perf_cache",
-  "platform", "runtime", "runtime_config", "sources", "store", "store_error", "timestamps", "tls", "tz", "untrusted", "util",
-  "websocket", "wechat_policy",
-]);
-
-// The order of the top-level backend modules, each using only what is before it (no loops, rule backend-module-cycle):
-// foundation, records (stored types), stores and collectors, brain (engines), runners, proposals, sessions, dispatch, chat,
-// chat_followup, then mcp, triage, router and api.
+// The folders of backend/src, lowest first: code in a folder may use its own folder and the ones before it. Every module
+// is in one of them (`crate::<folder>::<module>`); what a folder holds is said in its mod.rs.
+const BACKEND_FOLDERS = [
+  "base", "data", "knowledge", "channels", "engines", "work", "learning", "setup", "migrations", "ask", "intake", "tools", "server",
+];
 
 // The project's former name may appear only at explicit compatibility sites (docs/MIGRATING.md): in whole files that
 // exist to accept or migrate it …
 const LEGACY_NAME = "jar" + "vis";
 const LEGACY_NAME_ALLOW_FILES = new Set([
-  "backend/src/legacy.rs", "backend/tests/legacy_compat.rs", "desktop/src/main/legacy.ts",
+  "backend/src/base/legacy.rs", "backend/tests/legacy_compat.rs", "desktop/src/main/legacy.ts",
   "desktop/src/tests/legacy.test.ts",
   "desktop/src/tests/dataroot.test.ts", // legacy root env var / desktop-config key fallbacks
   "web/src/legacy.ts",
@@ -65,7 +60,7 @@ const TEST_REAL_PATH_RULES = [
 // instead of failing. `state/runner_sessions/<id>/turns/` stays a directory.
 const OLD_SESSION_FILE_RE = /state\/chat_sessions|state\/chat(?:\/main|")|\brunner_sessions\/[^"]*\.jsonl?\b|"messages\.jsonl"|"events\.jsonl"|"meta\.json"/;
 // The DingTalk collector's own event log.
-const OLD_SESSION_FILE_ALLOW = new Set(["backend/src/sync/dingtalk.rs"]);
+const OLD_SESSION_FILE_ALLOW = new Set(["backend/src/channels/sync/dingtalk.rs"]);
 
 const SENSITIVE_IDENT_RE = /[A-Za-z0-9_$]*(?:token|cookie|password|passwd|secret)[A-Za-z0-9_$]*/i;
 const SENSITIVE_TEMPLATE_LABEL_RE = /\b(?:token|cookie|cookies|password|passwd|secret)\s*[:=]\s*$/i;
@@ -332,33 +327,51 @@ function analyzeRustFile(code, wholeFileIsTest) {
 }
 
 /**
- * Names used directly under the crate root (`crate::x`, `crate::{x, y::z}`, and `super::x` reaching it) in non-test code;
- * `*` for a use that hides which modules it means: the crate under another name, or everything in it.
+ * The paths starting at `text[at]` (a name, `*` or a `{...}` of them), each cut after `depth` names, as `{ names, at }`:
+ * `{a::b::c, d::{e, f}}` with depth 2 gives a::b, d::e and d::f.
  */
-function crateRootRefs(parsed, moduleDepth) {
+function pathsAt(text, at, depth) {
+  at += /^\s*/.exec(text.slice(at, at + 200))[0].length;
+  if (text[at] === "{") {
+    const paths = [];
+    let nested = 0;
+    let expectPath = true;
+    for (let i = at + 1; i < text.length; i++) {
+      const c = text[i];
+      if (expectPath && /[A-Za-z_*{]/.test(c)) {
+        paths.push(...pathsAt(text, i, depth));
+        expectPath = false;
+      }
+      if (c === "{") nested++;
+      else if (c === "}" && nested-- === 0) break;
+      else if (c === "," && nested === 0) expectPath = true;
+    }
+    return paths;
+  }
+  const [, name, more] = /^(\*|[A-Za-z0-9_]+)(\s*::\s*(?=[A-Za-z_*{]))?/.exec(text.slice(at, at + 200)) ?? [];
+  if (!name) return [];
+  if (!more || depth === 1) return [{ names: [name], at }];
+  return pathsAt(text, at + name.length + more.length, depth - 1).map((p) => ({ names: [name, ...p.names], at: p.at }));
+}
+
+/**
+ * Modules (`folder::module`) that non-test code of a file uses, through `crate::` or a `super::` that leaves its module;
+ * `*` for a use that hides which modules it means: the crate or a folder as a whole, or under another name.
+ */
+function backendModuleRefs(parsed, modPath) {
   const text = parsed.cleanLines.map((l, i) => (parsed.isTestLines[i] ? "" : l)).join("\n");
   const refs = [];
-  for (const m of text.matchAll(/\bcrate\s+(?:as|self)\b|(?<![A-Za-z0-9_:])(?:::)?zeno::/g)) refs.push({ name: "*", line: lineNumberAt(text, m.index) });
-  for (const m of text.matchAll(/(?<![A-Za-z0-9_:])(crate::|(?:super::)+)\s*([A-Za-z_][A-Za-z0-9_]*|\{|\*)/g)) {
-    // More `super::` than the file is deep: from an inline module.
-    if (m[1] !== "crate::" && m[1].length / "super::".length < moduleDepth) continue;
-    if (m[2] !== "{") {
-      refs.push({ name: m[2], line: lineNumberAt(text, m.index) });
-      continue;
-    }
-    let depth = 0;
-    let expectName = true;
-    for (let i = m.index + m[0].length - 1; i < text.length; i++) {
-      const c = text[i];
-      if (c === "{") depth++;
-      else if (c === "}") { if (--depth === 0) break; }
-      else if (c === "," && depth === 1) expectName = true;
-      else if (expectName && depth === 1 && /[A-Za-z_]/.test(c)) {
-        const name = /^[A-Za-z0-9_]+/.exec(text.slice(i))[0];
-        refs.push({ name: name === "self" ? "*" : name, line: lineNumberAt(text, i) });
-        expectName = false;
-        i += name.length - 1;
-      }
+  const add = (module, at) => refs.push({ module, line: lineNumberAt(text, at) });
+  const isWhole = (name) => name === undefined || name === "*" || name === "self";
+  for (const m of text.matchAll(/\bcrate\s+(?:as|self)\b|(?<![A-Za-z0-9_:])(?:::)?zeno::/g)) add("*", m.index);
+  for (const m of text.matchAll(/(?<![A-Za-z0-9_:])(crate::|(?:super::)+)(?=\s*[A-Za-z_{*])/g)) {
+    // `super::` once for each level up to the folder; more often: the crate root, or from an inline module.
+    const fromRoot = m[1] === "crate::";
+    if (!fromRoot && m[1].length / "super::".length < modPath.length - 1) continue;
+    for (const { names: [first, second], at } of pathsAt(text, m.index + m[1].length, 2)) {
+      if (BACKEND_FOLDERS.includes(first)) add(isWhole(second) ? "*" : `${first}::${second}`, at);
+      else if (isWhole(first)) add("*", at);
+      else if (!fromRoot) add(`${modPath[0]}::${first}`, at);
     }
   }
   return refs;
@@ -469,7 +482,7 @@ function checkBackend() {
   const sessionFileHits = [];
   const lineHits = [];
   const lineRatchetStats = [];
-  const layerHits = [];
+  const folderHits = [];
   const cycleHits = [];
   const hiddenHits = [];
   const testProgramHits = [];
@@ -482,8 +495,8 @@ function checkBackend() {
     const rel = relPath(file);
     const raw = readNormalized(file);
     const isPureTestsRs = rel === "backend/src/tests.rs" || rel.endsWith("/tests.rs");
-    const isWholeTestFile = isPureTestsRs || rel === "backend/src/testkit.rs";
-    const isLegacyFile = rel === "backend/src/legacy.rs";
+    const isWholeTestFile = isPureTestsRs || rel === "backend/src/base/testkit.rs";
+    const isLegacyFile = rel === "backend/src/base/legacy.rs";
 
     // Rule 3: Backend non-test file line count cap + ratchet
     if (!isPureTestsRs) {
@@ -505,17 +518,21 @@ function checkBackend() {
 
     const parsed = analyzeRustFile(raw, isWholeTestFile);
 
-    // Rules 6 & 7 input: which top-level module uses which (binaries and lib.rs are above all of them; tests, also the
-    // files of a tests/ directory, may use any)
+    // Rules 6 & 7 input: which module uses which (binaries and lib.rs are above all of them; tests, also the files of a
+    // tests/ directory, may use any)
     const modPath = rel.slice("backend/src/".length).replace(/(?:\/mod)?\.rs$/, "").split("/");
     const isTestOnly = isWholeTestFile || rel.endsWith("_tests.rs") || modPath.includes("tests");
-    if (!isTestOnly && modPath[0] !== "bin" && modPath[0] !== "lib") {
-      crateRefs.push({ rel, from: modPath[0], rawLines: parsed.rawLines, refs: crateRootRefs(parsed, modPath.length) });
+    const isModuleList = modPath.length === 1 && (modPath[0] === "lib" || BACKEND_FOLDERS.includes(modPath[0]));
+    const isModule = modPath[0] !== "bin" && !isModuleList;
+    if (isModule && !(modPath.length > 1 && BACKEND_FOLDERS.includes(modPath[0]))) {
+      folderHits.push({ file: rel, line: 1, snippet: "not in one of the folders" });
+    } else if (isModule && !isTestOnly) {
+      crateRefs.push({ rel, from: `${modPath[0]}::${modPath[1]}`, rawLines: parsed.rawLines, refs: backendModuleRefs(parsed, modPath) });
     }
 
-    // Rule 7 input: names every module can reach under the crate root although they come from one of the modules.
+    // Rule 7 input: names every module can reach under the crate root or a folder although they come from a module.
     if (!isTestOnly) {
-      const shared = modPath[0] === "lib" ? /\buse\s+(?!std\b)|(?<![A-Za-z0-9_:])[a-z][a-z0-9_]*::/ : /#\[macro_export\b/;
+      const shared = isModuleList ? /\buse\s+(?!std\b)|(?<![A-Za-z0-9_:])[a-z][a-z0-9_]*::/ : /#\[macro_export\b/;
       parsed.cleanLines.forEach((text, idx) => {
         if (!parsed.isTestLines[idx] && shared.test(text) && !/^\s*use std\b/.test(text)) {
           hiddenHits.push({ file: rel, line: idx + 1, snippet: parsed.rawLines[idx].trim() });
@@ -540,7 +557,7 @@ function checkBackend() {
     }
 
     // Rule 5: old conversation files outside session_store/ (comments and test code excluded)
-    if (!isWholeTestFile && !rel.startsWith("backend/src/session_store/") && !OLD_SESSION_FILE_ALLOW.has(rel)) {
+    if (!isWholeTestFile && !rel.startsWith("backend/src/data/session_store/") && !OLD_SESSION_FILE_ALLOW.has(rel)) {
       for (let idx = 0; idx < parsed.cleanLines.length; idx++) {
         if (!parsed.isTestLines[idx] && OLD_SESSION_FILE_RE.test(parsed.cleanLines[idx])) {
           sessionFileHits.push({ file: rel, line: idx + 1, snippet: parsed.rawLines[idx].trim() });
@@ -567,15 +584,17 @@ function checkBackend() {
     }
   }
 
-  // Rule 6: the foundation uses nothing above it. Rule 7: no module uses itself through others.
+  // Rule 6: a folder uses nothing from a later one. Rule 7: no module uses itself through others.
+  const folderOrder = (module) => BACKEND_FOLDERS.indexOf(module.split("::")[0]);
   const graph = new Map(crateRefs.map(({ from }) => [from, new Map()]));
   for (const { rel, from, rawLines, refs } of crateRefs) {
-    for (const { name, line } of refs) {
-      if (name === "*") hiddenHits.push({ file: rel, line, snippet: rawLines[line - 1].trim() });
-      if (name === from || !graph.has(name)) continue;
-      const hit = { file: rel, line, snippet: `[${from} -> ${name}] ${rawLines[line - 1].trim()}` };
-      if (!graph.get(from).has(name)) graph.get(from).set(name, hit);
-      if (BACKEND_FOUNDATION.has(from) && !BACKEND_FOUNDATION.has(name)) layerHits.push(hit);
+    for (const { module, line } of refs) {
+      const snippet = rawLines[line - 1].trim();
+      if (module === "*") hiddenHits.push({ file: rel, line, snippet });
+      if (module === from || !graph.has(module)) continue;
+      const hit = { file: rel, line, snippet: `[${from} -> ${module}] ${snippet}` };
+      if (!graph.get(from).has(module)) graph.get(from).set(module, hit);
+      if (folderOrder(module) > folderOrder(from)) folderHits.push(hit);
     }
   }
   const reported = new Set();
@@ -588,22 +607,22 @@ function checkBackend() {
     });
   }
 
-  return { legacyHits, testPathHits, sessionFileHits, lineHits, lineRatchetStats, layerHits, cycleHits, hiddenHits, testProgramHits, srcCount: srcFiles.length, testCount: integTestFiles.length };
+  return { legacyHits, testPathHits, sessionFileHits, lineHits, lineRatchetStats, folderHits, cycleHits, hiddenHits, testProgramHits, srcCount: srcFiles.length, testCount: integTestFiles.length };
 }
 
 // Making a file executable, and shell loops that only end when someone ends them.
 const TEST_PROGRAM_RE = /set_executable\(|mode\(0o7[0-7]{2}\)|while (?::|true); *do|while \[[^\]]*\]; *do sleep/;
 
-/** Rule 8: fake programs of tests come from backend/src/testkit/fake_program.rs. */
+/** Rule 8: fake programs of tests come from backend/src/base/testkit/fake_program.rs. */
 function scanTestProgramLine(rel, line, rawLine, hits) {
   if (TEST_PROGRAM_RE.test(rawLine)) hits.push({ file: rel, line, snippet: rawLine.trim() });
 }
 
 function scanTestPathLine(rel, lineNo, cleanLine, rawLine, hits) {
-  // Narrow exemption: backend/src/logs.rs::bundle_is_safe_to_share verifies that home-dir redaction
+  // Narrow exemption: backend/src/setup/logs.rs::bundle_is_safe_to_share verifies that home-dir redaction
   // converts `{home}/ZenoData/x` into the literal redacted display string `"~/ZenoData/x"`.
   const effectiveLine =
-    rel === "backend/src/logs.rs"
+    rel === "backend/src/setup/logs.rs"
       ? cleanLine.replace(/"~\/ZenoData\/x"/g, '"<redacted-assertion>"')
       : cleanLine;
 
@@ -1018,10 +1037,10 @@ const STRICT_RULES = [
   },
   {
     id: "backend-legacy-prefix",
-    title: "Legacy env/tool prefix outside backend/src/legacy.rs and tests",
+    title: "Legacy env/tool prefix outside backend/src/base/legacy.rs and tests",
     hits: backend.legacyHits,
     max: 0,
-    fix: "Keep legacy env/tool name compatibility strictly inside backend/src/legacy.rs (and test code); use ZENO_* / zeno_* elsewhere.",
+    fix: "Keep legacy env/tool name compatibility strictly inside backend/src/base/legacy.rs (and test code); use ZENO_* / zeno_* elsewhere.",
   },
   {
     id: "backend-test-data-root",
@@ -1032,38 +1051,38 @@ const STRICT_RULES = [
   },
   {
     id: "backend-session-files",
-    title: "Old conversation files read or written outside backend/src/session_store/",
+    title: "Old conversation files read or written outside backend/src/data/session_store/",
     hits: backend.sessionFileHits,
     max: 0,
     fix: "Read and write chats and task sessions through crate::session_store (state/zeno.db); only runner_sessions/<id>/turns/ is still a directory.",
   },
   {
-    id: "backend-layers",
-    title: "Foundation module of backend/src using a module above it",
-    hits: backend.layerHits,
+    id: "backend-folders",
+    title: "Backend modules outside the folders of backend/src, or using a later folder",
+    hits: backend.folderHits,
     max: 0,
-    fix: "Modules in BACKEND_FOUNDATION (scripts/check-guardrails.mjs) may only use each other: move the code that needs the upper module up into it, or the shared part down into the foundation.",
+    fix: "Put the module into the folder it belongs to; a folder may use only itself and the ones before it in BACKEND_FOLDERS (scripts/check-guardrails.mjs): move the code that needs the upper module up, or the shared part down.",
   },
   {
     id: "backend-module-cycle",
-    title: "Top-level backend/src modules that use each other",
+    title: "Backend modules that use each other",
     hits: backend.cycleHits,
     max: 0,
-    fix: "The uses listed below form a loop. Return the value to the caller, pass in what is needed, or move the shared part into a module below both (order: comment at BACKEND_FOUNDATION).",
+    fix: "The uses listed below form a loop. Return the value to the caller, pass in what is needed, or move the shared part into a module below both.",
   },
   {
     id: "backend-hidden-uses",
     title: "Uses of the crate that hide which modules they mean",
     hits: backend.hiddenHits,
     max: 0,
-    fix: "Write `crate::<module>`: with `use crate as x`, `crate::{self}`, `crate::*`, `zeno::`, a module's name used in lib.rs or `#[macro_export]`, backend-module-cycle cannot see the use.",
+    fix: "Write `crate::<folder>::<module>`: with `use crate as x`, `use crate::<folder>`, `crate::*`, `zeno::`, a module's name used in lib.rs or a folder's mod.rs, or `#[macro_export]`, backend-folders and backend-module-cycle cannot see the use.",
   },
   {
     id: "backend-test-programs",
     title: "Fake programs of backend tests made by hand, or waiting without end",
     hits: backend.testProgramHits,
     max: 0,
-    fix: "Write them with `testkit::write_exec_script` / `write_fake_program` (macOS checks every new executable for seconds, longer than the limits under test) and wait with `wait_until` (backend/src/testkit/fake_program.sh), which gives up.",
+    fix: "Write them with `testkit::write_exec_script` / `write_fake_program` (macOS checks every new executable for seconds, longer than the limits under test) and wait with `wait_until` (backend/src/base/testkit/fake_program.sh), which gives up.",
   },
   {
     id: "web-structured-toast",

@@ -208,7 +208,7 @@ Zeno 现在的任务会话与之相比有三处差距：
 | M1 派出 | 子任务登记表与 `spawn_url`、`zeno_spawn_agent`（MCP + Fast Brain）、域判定、上限与每日计数、建卡 + 队列 `spawn` 条目 + `approve_spawn`、runner `allow_spawn`、`spawn` 帧、`session_pending` 排除 | `chat.rs`、`brain/providers/`、`mcp/*`、`proposals.rs`、`auto_mode.rs`、`runners/*`、`chat_queue.rs` |
 | M2 跟进 | `harvest_one_with_hooks`、服务端监视、批次汇合与超时、跟进通道、跟进回合模板与运行参数、`subagent_report` 记录 | 新 `chat_spawns.rs`、`proposals.rs`、`events/mod.rs`、`chat.rs` |
 | M3 控制台 | 内嵌分组、`/api/chat/spawns`、抽屉打开卡片、跟进气泡、设置里的 `allow_spawn` 开关、i18n | `web/src/components/ask/*`、设置页、`api.ts`、`types.ts`、`i18n` |
-| M4 提示词与文档 | §5 规则、快照、`docs/ask-zeno.md`（中英）、`CHANGELOG.md` | `scripts/prompts/*`、`backend/src/prompts.rs` |
+| M4 提示词与文档 | §5 规则、快照、`docs/ask-zeno.md`（中英）、`CHANGELOG.md` | `scripts/prompts/*`、`backend/src/base/prompts.rs` |
 
 测试一律用临时数据根和假 runner。M1 覆盖：伪造 / 过期 nonce 被拒、全部视角域判定、上限、自动模式暂停与 runner 未允许时退回。M2 覆盖：重启恢复、部分跟进只发一次、会话删除兜底、跟进不被主人队列暂停卡住、跟进回合不能派子任务。
 
