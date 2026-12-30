@@ -566,6 +566,7 @@ export function AskZenoWorkspace({
                     <MessageItem
                       editDisabled={streaming} editing={idx === editedAt}
                       m={m} replyText={choiceMeta.replies.get(m.id)}
+                      asking={!selecting && dock.step !== null && question?.id === m.id}
                       canRetry={!streaming && m.id === choiceMeta.lastAsst && choiceMeta.lastAsked !== undefined}
                       isCompact={isCompact} chatPermissionMode={chatPermissionMode} ctx={ctx}
                       selecting={selecting} selected={share.selected?.has(m.id) ?? false}

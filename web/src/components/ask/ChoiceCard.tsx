@@ -30,7 +30,7 @@ export function ChoiceCard({ choice, state, compact = false, fold = false }: {
 
   if (fold && !expanded) {
     const [Icon, iconClass] = state.kind === "open" ? [CircleHelp, "text-amber-700"] as const : picked.length ? [Check, undefined] as const : [MessageSquareReply, "text-stone-400"] as const;
-    const meta = state.kind === "open" ? t.below : picked.length ? picked.map((o) => o.label).join(" · ") : t.replied;
+    const meta = state.kind === "open" ? t.pending : picked.length ? picked.map((o) => o.label).join(" · ") : t.replied;
     return <FoldedCard icon={Icon} iconClass={iconClass} title={title} meta={<span className="truncate" title={meta}>{meta}</span>} onOpen={() => setExpanded(true)} />;
   }
 

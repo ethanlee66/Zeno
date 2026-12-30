@@ -273,7 +273,6 @@ const ask = {
     chosen: (ids: string[]) => `已选 ${ids.join("、")}`,
     replied: "已回复",
     fallbackQuestion: "请选择一个方案",
-    below: "在下方选择",
     step: (i: number, n: number) => `${i} / ${n}`,
     prev: "上一个",
     next: "下一个",

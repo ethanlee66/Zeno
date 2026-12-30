@@ -271,7 +271,6 @@ const ask = {
     chosen: (ids: string[]) => `Chose ${ids.join(", ")}`,
     replied: "Replied",
     fallbackQuestion: "Pick an option",
-    below: "Choose below",
     step: (i: number, n: number) => `${i} / ${n}`,
     prev: "Previous",
     next: "Next",
