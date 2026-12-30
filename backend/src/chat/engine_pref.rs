@@ -156,7 +156,7 @@ pub fn engines(root: &Path) -> Result<Http> {
         Ok(loaded) => loaded,
         Err(e) => return Ok(crate::http::error(500, redact(&e, 200))),
     };
-    let (catalog, for_tasks) = runners::chat_models(root);
+    let (catalog, for_tasks) = task_models::chat_models(root);
     let selected = || task_models::resolve_listed(root, SESSION_DIR, &catalog).0;
     let mut out = json!({"ok": true, "default": default_pref(root, &cfg, selected), "chat_permission_mode": cfg.chat_permission_mode});
     if let Some(all_providers) = for_tasks {
