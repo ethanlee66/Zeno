@@ -1,7 +1,7 @@
 //! Turns answered by a local CLI or a task runner.
 use super::{
     ChatToolRecord, EnginePref, HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, RETRIEVAL_MAX_CHARS,
-    engine_pref::chat_cli_config, external::run_external_chat, history::{history_window_indexed, main_context_block},
+    cli_exec::execute_chat_streaming, engine_pref::chat_cli_config, external::run_external_chat, history::{history_window_indexed, main_context_block},
     retrieval::retrieval_block_capped, rewind, runs::DeliveredSteer,
     system_context::{cli_permission_rules, external_permission_rules}, tools::{audit_snapshot_diff, record_chat_usage, todo_snapshot},
     turn::{
@@ -421,7 +421,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         if !delta.is_empty() { emit("delta", json!({"text": delta})); }
     };
     let mut run = (!stop()).then(|| {
-        providers::execute_chat_streaming(root, &run_cfg, prompt, &images, &ctx.session_id, &channels, Some(&stop), pipe.clone(), &mut |ev| {
+        execute_chat_streaming(root, &run_cfg, prompt, &images, &ctx.session_id, &channels, Some(&stop), pipe.clone(), &mut |ev| {
             stream_cb(&mut gate, &mut st.tools_used, &mut st.trace, &mut st.steers, emit, ev);
         })
     });
@@ -433,7 +433,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         channels.session_resume = Some(None);
         let retry_pipe = (run_cfg.provider == "claude").then(|| Arc::new(chat_runs::ClaudeSteerPipe::default()));
         ctx.steer().mode = retry_pipe.clone().map_or(SteerMode::Unsupported, SteerMode::Claude);
-        run = Some(providers::execute_chat_streaming(root, &run_cfg, &full_prompt, &images, &ctx.session_id, &channels, Some(&stop), retry_pipe, &mut |ev| {
+        run = Some(execute_chat_streaming(root, &run_cfg, &full_prompt, &images, &ctx.session_id, &channels, Some(&stop), retry_pipe, &mut |ev| {
             stream_cb(&mut gate, &mut st.tools_used, &mut st.trace, &mut st.steers, emit, ev);
         }));
     }

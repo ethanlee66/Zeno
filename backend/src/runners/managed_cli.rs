@@ -13,6 +13,7 @@ use super::{
 use crate::{
     chat_attachments::reply_images,
     events::{self, redact},
+    git_tools,
     records::runner::{AttachedWorktree, ManagedSessionMeta, SessionEvent, SessionProgress, canonical}, runtime,
     session_store::runner::{self as store, SessionTx},
     util::{self, Result, iso_now},
@@ -614,7 +615,7 @@ pub fn execute_chat_runner_turn(
         })),
     ));
     let wt_slot = (!meta.design_only).then(|| {
-        let s = worktree_mgr::session_worktree_slot(root, &slot_session_id);
+        let s = git_tools::session_worktree_slot(root, &slot_session_id);
         let _ = fs::create_dir_all(&s);
         s
     });
@@ -877,7 +878,7 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
         prompt.clone()
     };
     let slot_dir = meta.domain.as_deref().is_some_and(|d| !d.trim().is_empty() && !d.eq_ignore_ascii_case("all")).then(|| {
-        let dir = worktree_mgr::session_worktree_slot(root, session_id);
+        let dir = git_tools::session_worktree_slot(root, session_id);
         let _ = fs::create_dir_all(&dir);
         dir
     });

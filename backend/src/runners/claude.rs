@@ -10,12 +10,12 @@ use super::{
     events::SessionEventRecorder,
     managed_cli::{self, TurnOutput},
     model_cache::saved_default_models,
-    trim_opt, valid_model_token, valid_option_token, worktree_mgr,
+    trim_opt, valid_model_token, valid_option_token,
 };
 use crate::{
     brain::providers::{self, claude::{find_binary, runner_cfg}, model_list::{CliModel, ModelList, locked}},
     events::redact,
-    records::runner::ManagedSessionMeta, runtime,
+    git_tools, records::runner::ManagedSessionMeta, runtime,
     sessions::steer::TurnSteers,
     util::{self, Result, first_str, s},
 };
@@ -226,10 +226,10 @@ pub(crate) fn build_turn_args(
         ].join(",");
         args.extend(["--allowedTools".into(), allowed]);
     }
-    let mut add_dirs: Vec<PathBuf> = worktree_mgr::worktree_git_dirs(root, Path::new(&meta.workspace_path));
+    let mut add_dirs: Vec<PathBuf> = git_tools::worktree_git_dirs(root, Path::new(&meta.workspace_path));
     if let Some(wt) = trim_opt(meta.worktree_path.as_deref()).map(Path::new).filter(|p| p.is_dir()) {
         if !add_dirs.iter().any(|d| d == wt) { add_dirs.push(wt.to_path_buf()); }
-        for gd in worktree_mgr::worktree_git_dirs(root, wt) {
+        for gd in git_tools::worktree_git_dirs(root, wt) {
             if !add_dirs.contains(&gd) { add_dirs.push(gd); }
         }
     }
@@ -486,7 +486,7 @@ impl TaskRunner for ClaudeRunner {
             supports_model_catalog: true,
             supports_open_external: false,
             supports_read_only: false,
-            worktree_root: Some(worktree_mgr::default_worktree_root(root)),
+            worktree_root: Some(git_tools::default_worktree_root(root)),
         }
     }
 

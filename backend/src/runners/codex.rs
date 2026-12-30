@@ -9,12 +9,12 @@ use super::{
     model_cache::saved_default_models,
     questions::{Question, choice_text},
     resident::{self, Profile},
-    RUNNER_STRIP_ENV, trim_opt, valid_model_token, valid_option_token, worktree_mgr,
+    RUNNER_STRIP_ENV, trim_opt, valid_model_token, valid_option_token,
 };
 use crate::{
     brain::providers::{self, codex::{find_binary, runner_cfg}, model_list::{CliModel, ModelList, locked}},
     events::redact,
-    i18n::Locale,
+    git_tools, i18n::Locale,
     records::runner::ManagedSessionMeta, runtime,
     sessions::steer::TurnSteers,
     util::{self, Result, expand, first_str, s},
@@ -474,7 +474,7 @@ impl TaskRunner for CodexRunner {
             supports_model_catalog: true,
             supports_open_external: false,
             supports_read_only: false,
-            worktree_root: Some(worktree_mgr::default_worktree_root(root)),
+            worktree_root: Some(git_tools::default_worktree_root(root)),
         }
     }
 

@@ -17,7 +17,7 @@ mod parse;
 pub use access::{CHAT_SECRET_PATHS, CHAT_PROTECTED_PATHS, ChatAccess, chat_secret_paths, agy_chat_settings, agy_session_settings, agy_mcp_binding_warning, ensure_agy_workspace_mcp};
 pub(crate) use access::agy_global_has_zeno;
 pub(super) use access::claude_path_rule;
-pub use chat::{chat_binary, chat_access, ChatImages, ChatImageFile, chat_turn_access_with_extra, build_chat_invocation_with_session, ChatPermissionChannel, ChatDispatchChannel, ChatChannels, execute_chat, execute_chat_streaming};
+pub use chat::{chat_binary, chat_access, ChatImages, ChatImageFile, chat_turn_access_with_extra, build_chat_invocation_with_session, ChatPermissionChannel, ChatDispatchChannel, ChatChannels, execute_chat};
 #[cfg(test)]
 pub use chat::build_chat_invocation;
 pub use invoke::{Invocation, RunScope, build_invocation, execute, tags_triage_run, execute_with_binding};
@@ -26,7 +26,7 @@ pub(super) use invoke::{push_opt_flag, agy_stream_base_args, agy_user_stdin, inv
 pub use parse::{CliRunResult, ParsedOutput, ChatStreamEvent, parse_output_full};
 #[cfg(test)]
 pub use parse::{stream_line_event, parse_output};
-pub(crate) use parse::{CHAT_ARGS, cli_usage};
+pub(crate) use parse::{CHAT_ARGS, StreamLineDecoder, cli_usage};
 
 pub const PROVIDERS: &[&str] = &["claude", "codex", "agy", "opencode", "custom"];
 pub const EFFORTS: &[&str] = &["", "low", "medium", "high", "xhigh", "max"];
@@ -158,4 +158,4 @@ pub fn mcp_binary_path() -> PathBuf {
 pub(crate) fn round_dur(started: Instant) -> f64 { (started.elapsed().as_secs_f64() * 100.0).round() / 100.0 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

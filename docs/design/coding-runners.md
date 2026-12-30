@@ -86,7 +86,7 @@ flowchart TB
 backend/src/runners/
 ├── mod.rs           # Trait、统一模型（StartSessionRequest / SessionSnapshot / ModelCatalog）、token 校验
 ├── registry.rs      # RunnerRegistry：加载内置 + external 插件，按 runner_id 解析与路由
-├── worktree_mgr.rs  # Zeno 自管 git worktree（create / locate / root）
+├── worktree_mgr.rs  # Zeno 自管 git worktree（create / rollback；目录定位在 backend/src/git_tools.rs）
 ├── managed_cli.rs   # 通用异步进程托管器（detached worker、PID 存活检测、session JSON 持久化、日志）
 ├── codex.rs         # Codex CLI 适配器
 ├── opencode.rs      # OpenCode CLI 适配器

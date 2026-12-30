@@ -7,9 +7,9 @@ use crate::{
     brain::{BrainConfig, providers},
     chat_turns,
     events,
-    i18n::Locale,
+    git_tools, i18n::Locale,
     mcp_binding, records::{chat::ChatPermissionMode, runner::valid_session_id},
-    runners::{questions::{Question, choice_text}, worktree_mgr},
+    runners::questions::{Question, choice_text},
     runtime,
     usage::TokenUsage,
     util::{self, trim_opt},
@@ -109,7 +109,7 @@ pub fn try_execute_chat_acp(
         .bind_session_id
         .as_deref()
         .filter(|sid| valid_session_id(sid))
-        .map(|sid| worktree_mgr::session_worktree_slot(root, sid));
+        .map(|sid| git_tools::session_worktree_slot(root, sid));
     if let Some(slot) = &wt_slot {
         let _ = fs::create_dir_all(slot);
         if !access.read_dirs.contains(slot) { access.read_dirs.push(slot.clone()); }

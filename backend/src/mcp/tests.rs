@@ -1110,7 +1110,7 @@ fn todo_ade_prepare_worktree_attaches_live_branch_and_keeps_cwd() {
     // Prompt lists domain repos + `zeno_prepare_worktree` instruction, and no worktree exists yet.
     let p_doc = crate::card_store::read_proposal(r, "work", &pid).unwrap().unwrap();
     let initial_cwd = crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap().workspace_path;
-    assert!(!crate::runners::worktree_mgr::session_worktree_slot(r, &sid).exists());
+    assert!(!crate::git_tools::session_worktree_slot(r, &sid).exists());
 
     // Turn 1 runs without calling zeno_prepare_worktree -> slot is granted to claude and auto-cleaned afterwards.
     let w1 = crate::runners::run_worker(r, &sid).unwrap();
@@ -1118,7 +1118,7 @@ fn todo_ade_prepare_worktree_attaches_live_branch_and_keeps_cwd() {
     let args_logged = std::fs::read_to_string(&log_args).unwrap();
     assert!(args_logged.contains("mcp__zeno__zeno_prepare_worktree"), "{args_logged}");
     assert!(args_logged.contains(&work_repo.to_string_lossy().into_owned()), "{args_logged}");
-    assert!(!crate::runners::worktree_mgr::session_worktree_slot(r, &sid).exists(), "empty slot removed after turn");
+    assert!(!crate::git_tools::session_worktree_slot(r, &sid).exists(), "empty slot removed after turn");
 
     // Now simulate the bound MCP server calling `zeno_prepare_worktree` during a coding turn.
     let mut api = Api::new(r);

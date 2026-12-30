@@ -8,12 +8,12 @@ use super::{
     managed_cli::{self, TurnOutput},
     model_cache::saved_default_models,
     resident::{self, Profile},
-    trim_opt, valid_model_token, worktree_mgr,
+    trim_opt, valid_model_token,
 };
 use crate::{
     brain::providers::{self, agy::{MODELS, efforts_of, extract_denied_actions, find_binary, launch_effort, normalize_selection, probe_cli_models, runner_cfg}, model_list::CliModel},
     events::redact,
-    records::runner::ManagedSessionMeta, runtime,
+    git_tools, records::runner::ManagedSessionMeta, runtime,
     util::{self, Result, first_str, s},
 };
 use serde_json::{Value, json};
@@ -151,10 +151,10 @@ pub(crate) fn parse_agy_stream_json(stdout: &str) -> AgyTurnParsed {
 }
 
 fn collect_turn_add_dirs(root: &Path, meta: &ManagedSessionMeta) -> Vec<PathBuf> {
-    let mut dirs = worktree_mgr::worktree_git_dirs(root, Path::new(&meta.workspace_path));
+    let mut dirs = git_tools::worktree_git_dirs(root, Path::new(&meta.workspace_path));
     if let Some(wt) = trim_opt(meta.worktree_path.as_deref()).map(Path::new).filter(|p| p.is_dir()) {
         dirs.push(wt.to_path_buf());
-        dirs.extend(worktree_mgr::worktree_git_dirs(root, wt));
+        dirs.extend(git_tools::worktree_git_dirs(root, wt));
     }
     let mounts = super::scoped_repo_mounts(root, meta);
     dirs.extend(mounts.worktree_slot);
@@ -415,7 +415,7 @@ impl TaskRunner for AgyRunner {
             supports_model_catalog: true,
             supports_open_external: false,
             supports_read_only: false,
-            worktree_root: Some(worktree_mgr::default_worktree_root(root)),
+            worktree_root: Some(git_tools::default_worktree_root(root)),
         }
     }
 

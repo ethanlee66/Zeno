@@ -5,12 +5,12 @@ use super::{
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     events::SessionEventRecorder,
     managed_cli::{self, TurnOutput},
-    trim_opt, valid_model_token, worktree_mgr,
+    trim_opt, valid_model_token,
 };
 use crate::{
     brain::providers::{self, opencode::{find_binary, runner_cfg}},
     events::redact,
-    records::runner::ManagedSessionMeta, runtime,
+    git_tools, records::runner::ManagedSessionMeta, runtime,
     util::{Result, first_str, s},
 };
 use serde_json::{Value, json};
@@ -264,7 +264,7 @@ impl TaskRunner for OpenCodeRunner {
             supports_model_catalog: true,
             supports_open_external: false,
             supports_read_only: false,
-            worktree_root: Some(worktree_mgr::default_worktree_root(root)),
+            worktree_root: Some(git_tools::default_worktree_root(root)),
         }
     }
 

@@ -26,11 +26,12 @@ pub mod worktree_mgr;
 mod tests;
 
 use crate::{
-    git_tools::valid_git_ref, http::Http,
+    git_tools::{self, valid_git_ref}, http::Http,
     brain::providers,
     events::redact,
     records::runner::{
-        ManagedSessionMeta, RUNNER_STRIP_ENV, SessionMessage, SessionSnapshot, SessionState, valid_model_token, valid_option_token,
+        ManagedSessionMeta, RUNNER_STRIP_ENV, SessionMessage, SessionSnapshot, SessionState, valid_model_token,
+        valid_option_token,
         valid_runner_name, valid_session_id,
     },
     runtime,
@@ -255,7 +256,7 @@ pub(crate) fn scoped_repo_mounts(
     root: &Path,
     meta: &ManagedSessionMeta,
 ) -> ScopedRepoMounts {
-    let slot_dir = worktree_mgr::session_worktree_slot(root, &meta.session_id);
+    let slot_dir = git_tools::session_worktree_slot(root, &meta.session_id);
     let is_chat_all = meta.is_chat()
         && trim_opt(meta.domain.as_deref()).is_none_or(|d| d.eq_ignore_ascii_case("all"));
     let dom_opt = trim_opt(meta.domain.as_deref()).filter(|d| !d.eq_ignore_ascii_case("all"));
@@ -297,7 +298,7 @@ pub(crate) fn scoped_repo_mounts(
         if !covered_by_slot && !out.direct_write_repos.contains(&wt_canon) {
             out.direct_write_repos.push(wt_canon.clone());
         }
-        for gd in worktree_mgr::worktree_git_dirs(root, &wt_canon) {
+        for gd in git_tools::worktree_git_dirs(root, &wt_canon) {
             let fenced = fence_root && gd.starts_with(&root_canon);
             if !fenced && !out.readonly_repo_git_dirs.contains(&gd) {
                 out.readonly_repo_git_dirs.push(gd);
@@ -316,7 +317,7 @@ pub(crate) fn scoped_repo_mounts(
             }
         } else if repo.is_git {
             if !out.readonly_repos.contains(&canon) {
-                for gd in worktree_mgr::repo_git_dirs(root, &canon) {
+                for gd in git_tools::repo_git_dirs(root, &canon) {
                     let fenced = fence_root && gd.starts_with(&root_canon);
                     if !fenced && !out.readonly_repo_git_dirs.contains(&gd) {
                         out.readonly_repo_git_dirs.push(gd);

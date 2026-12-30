@@ -111,13 +111,13 @@ fn unwrap_agy_mcp_call(name: String, su: &Value) -> (String, Value) {
 }
 
 #[derive(Default)]
-pub(super) struct StreamLineDecoder {
+pub(crate) struct StreamLineDecoder {
     agy_last_text_step: Option<u64>,
     claude_saw_thinking_delta: bool,
 }
 
 impl StreamLineDecoder {
-    pub(super) fn decode(&mut self, provider: &str, line: &str) -> (Vec<ChatStreamEvent>, bool) {
+    pub(crate) fn decode(&mut self, provider: &str, line: &str) -> (Vec<ChatStreamEvent>, bool) {
         if provider != "claude" && provider != "agy" { return (vec![], true); }
         let trimmed = line.trim();
         if trimmed.is_empty() { return (vec![], true); }

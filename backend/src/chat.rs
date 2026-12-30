@@ -16,6 +16,7 @@ use std::{cell::RefCell, path::Path, sync::{Arc, LazyLock, OnceLock, atomic::{At
 use crate::{session_store::chat as store_chat, util::iso_now};
 
 mod cli;
+mod cli_exec;
 mod compaction;
 mod engine_pref;
 mod external;
