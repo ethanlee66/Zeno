@@ -19,8 +19,9 @@ const BACKEND_FILE_LINE_RATCHET = {};
 
 // Bottom layer of backend/src: top-level modules every other one may use. They may only use each other.
 const BACKEND_FOUNDATION = new Set([
-  "config", "feishu_ids", "files", "http", "i18n", "legacy", "local_path", "perf_cache", "platform", "runtime", "sources", "store",
-  "timestamps", "tls", "tz", "untrusted", "util", "websocket", "wechat_policy",
+  "chat_pattern", "config", "credentials", "feishu_ids", "files", "http", "i18n", "legacy", "local_path", "locale", "perf_cache",
+  "platform", "runtime", "runtime_config", "sources", "store", "store_error", "timestamps", "tls", "tz", "untrusted", "util",
+  "websocket", "wechat_policy",
 ]);
 
 // Size of the largest group of top-level backend modules that all depend on each other. May only decrease. The order the

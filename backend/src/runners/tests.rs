@@ -934,7 +934,7 @@ fn claude_runner_exec_resume_and_all_providers_aggregation() {
         }
     })).unwrap();
 
-    let (_, models_doc) = models_api(r, None).unwrap();
+    let (_, models_doc) = crate::task_models::models_api(r, None).unwrap();
     let all_provs = models_doc["all_providers"].as_array().unwrap();
     assert!(all_provs.iter().any(|p| p["driver"] == "claude" && p["runner_id"] == "claude"), "{all_provs:?}");
     assert!(all_provs.iter().any(|p| p["driver"] == "codex" && p["runner_id"] == "codex"), "{all_provs:?}");

@@ -88,7 +88,7 @@ flowchart TB
 
 1. **会话启动（0 Git 分支开销）**：
    - 进程 `cwd` 固定为 `<state_dir>/session-workspaces/<scope>/<session_id>/`。
-   - 每次回合执行前确保会话专属空槽位目录 `<worktree_root>/<session_id>/` 存在；回合结束若未创建任何 Worktree，用非递归 `fs::remove_dir` 静默移除空目录，磁盘不留空壳，亦不触发 `reclaim::strays` 误报。
+   - 每次回合执行前确保会话专属空槽位目录 `<worktree_root>/<session_id>/` 存在；回合结束若未创建任何 Worktree，用非递归 `fs::remove_dir` 静默移除空目录，磁盘不留空壳，亦不触发 `worktrees::blockers::strays` 误报。
 2. **分执行器沙箱挂载矩阵**：
    - **本域直改目录（`edit_mode: direct` 或非 Git 本地目录）**：授予完整读写权限。
    - **本域常规 Git 代码仓 `<repo>`**：

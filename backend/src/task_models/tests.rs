@@ -174,7 +174,7 @@ fn local_skill_hint_fires_with_a_claude_type_default_only() {
 fn models_api_previews_each_task_type() {
     let (_tmp, r) = env();
     set_task_models(&r, json!({"default": {"provider": "antigravity", "model": NEON}, "general": {"provider": "claudeAgent", "model": SONNET}}));
-    let (code, out) = crate::runners::models_api(&r, None).unwrap();
+    let (code, out) = models_api(&r, None).unwrap();
     assert_eq!(code, 200);
     let d = &out["task_defaults"];
     assert_eq!((&d["code"]["model"], &d["code"]["source"], &d["general"]["model"], &d["general"]["source"]), (&json!(NEON), &json!(GLOBAL_DEFAULT), &json!(SONNET), &json!(TYPE_DEFAULT)));
@@ -211,7 +211,7 @@ fn active_runner_entry_wins_over_legacy_without_per_key_fall_through() {
     let card = proposals::create_session_proposal(&r, ask(None, "修 svc 每执行器")).unwrap();
     assert_eq!(model_of(&card), (Some("claudeAgent"), Some(SONNET), TYPE_DEFAULT));
     hash_ok(&card);
-    let (code, out) = crate::runners::models_api(&r, None).unwrap();
+    let (code, out) = models_api(&r, None).unwrap();
     assert_eq!(code, 200);
     assert_eq!((&out["task_defaults"]["code"]["model"], &out["task_defaults"]["general"]["source"]), (&json!(SONNET), &json!(RUNNER_DEFAULT)));
 }
@@ -237,7 +237,7 @@ fn preview_is_keyed_on_the_listed_runner_id() {
     let legacy = json!({"runner_id": "", "providers": [{"id": "claudeAgent", "models": [{"id": OPUS}, {"id": SONNET}]}]});
     let d = preview(&r, &legacy);
     assert_eq!((&d["code"]["model"], &d["general"]["model"]), (&json!(OPUS), &json!(SONNET)), "empty runner id ⇒ legacy block");
-    let (_, out) = crate::runners::models_api(&r, Some("external:mock")).unwrap();
+    let (_, out) = models_api(&r, Some("external:mock")).unwrap();
     assert_eq!(out["task_defaults"]["code"]["model"], OPUS, "mock has no entry ⇒ legacy");
 }
 

@@ -79,7 +79,7 @@ fn resolve_hook_secret(root: &Path, rule: &HookRule) -> Option<String> {
         return Some(v.trim().into());
     }
     let kc = rule.secret_keychain.trim();
-    (!kc.is_empty() && fast::is_valid_keychain_service(kc)).then(|| util::keychain_get(root, kc).ok()).flatten()
+    (!kc.is_empty() && fast::is_valid_keychain_service(kc)).then(|| crate::credentials::keychain_get(root, kc).ok()).flatten()
 }
 
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

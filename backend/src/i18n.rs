@@ -1,24 +1,12 @@
 //! zh-CN / en catalog for user-visible backend text (API errors, desktop notifications, Feishu cards) and the
 //! fixed vocabulary of generated todo Markdown. The effective locale per data root comes from
-//! [`crate::runtime::locale`]. LLM prompts live in [`crate::prompts`]; model-written content is never translated.
+//! [`crate::locale::locale`]. LLM prompts live in [`crate::prompts`]; model-written content is never translated.
 //!
 //! Markdown is written in the root's locale but every parser accepts all spellings (see the alias helpers at
 //! the end), so years of existing zh-CN todos and files written after a locale switch keep working.
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Locale { ZhCn, En }
-
-impl Locale {
-    /// Accepts BCP-47 / POSIX spellings (`zh-CN`, `zh_CN.UTF-8`, `zh-Hans`, `en`, `en_US` …).
-    pub fn parse(raw: &str) -> Option<Self> {
-        let v = raw.trim().to_ascii_lowercase();
-        if v == "zh" || v.starts_with("zh-") || v.starts_with("zh_") || v.starts_with("zh.") { Some(Self::ZhCn) }
-        else if v == "en" || v.starts_with("en-") || v.starts_with("en_") || v.starts_with("en.") { Some(Self::En) }
-        else { None }
-    }
-    pub fn as_str(self) -> &'static str { match self { Self::ZhCn => "zh-CN", Self::En => "en" } }
-}
+pub use crate::locale::Locale;
 
 /// (key, zh-CN, en). An empty `en` falls back to zh-CN; keys double as stable machine codes where noted.
 const CATALOG: &[(&str, &str, &str)] = &[
@@ -392,7 +380,7 @@ pub fn fill(template: &str, args: &[(&str, &str)]) -> String {
 }
 
 /// [`tr`] with the effective locale of `root`.
-pub fn t(root: &Path, key: &str, args: &[(&str, &str)]) -> String { tr(crate::runtime::locale(root), key, args) }
+pub fn t(root: &Path, key: &str, args: &[(&str, &str)]) -> String { tr(crate::locale::locale(root), key, args) }
 
 // ---------------------------------------------------------------------------
 // Markdown vocabulary shared by writers (locale-specific spelling) and parsers (every spelling).
@@ -411,13 +399,6 @@ pub fn has_child_prefix(line: &str, prefixes: &[&str]) -> bool { prefixes.iter()
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn locale_parse_accepts_common_spellings() {
-        for raw in ["zh-CN", "zh_CN.UTF-8", "zh-Hans", "ZH", "zh_TW"] { assert_eq!(Locale::parse(raw), Some(Locale::ZhCn), "{raw}"); }
-        for raw in ["en", "en-US", "en_GB.UTF-8"] { assert_eq!(Locale::parse(raw), Some(Locale::En), "{raw}"); }
-        for raw in ["", "fr", "C", "english"] { assert_eq!(Locale::parse(raw), None, "{raw}"); }
-    }
 
     #[test]
     fn tr_fills_args_and_falls_back_without_panicking() {

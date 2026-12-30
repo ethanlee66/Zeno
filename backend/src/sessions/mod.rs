@@ -311,7 +311,7 @@ mod tests {
             }
         })).unwrap();
 
-        let (_, models_doc) = crate::runners::models_api(r, None).unwrap();
+        let (_, models_doc) = crate::task_models::models_api(r, None).unwrap();
         let all_provs = models_doc["all_providers"].as_array().unwrap();
         assert!(all_provs.iter().any(|p| p["runner_id"] == "fast" && p["driver"] == "fast"), "{all_provs:?}");
 

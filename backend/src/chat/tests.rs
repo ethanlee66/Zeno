@@ -204,7 +204,7 @@ fn engines_catalog_default_chain_and_cli_config() {
     write_brain(r, json!({"mode": "local_cli", "provider": "custom", "binary": fake, "custom": {"binary": fake}}));
     let doc = engines(r).unwrap().1;
     assert!(doc["default"].is_null() && doc.get("options").is_none());
-    assert_eq!(doc["catalog"], crate::runners::models_api(r, None).unwrap().1);
+    assert_eq!(doc["catalog"], crate::task_models::models_api(r, None).unwrap().1);
     assert!(doc["catalog"]["all_providers"].is_array() && doc["catalog"]["task_defaults"].is_object() && doc["catalog"]["runners"].is_array());
     for provider in ["codex", "opencode"] {
         write_brain(r, json!({"mode": "local_cli", "provider": provider, "binary": fake}));

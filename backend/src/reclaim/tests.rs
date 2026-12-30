@@ -100,7 +100,7 @@ impl Fx {
         })).unwrap();
     }
 }
-fn find<'a>(inv: &'a worktrees::Inventory, dir: &str) -> &'a Worktree { inv.worktrees.iter().find(|w| w.path.ends_with(dir)).unwrap() }
+fn find<'a>(inv: &'a worktrees::Inventory, dir: &str) -> &'a worktrees::Worktree { inv.worktrees.iter().find(|w| w.path.ends_with(dir)).unwrap() }
 fn reasons(out: &Value) -> Vec<String> {
     out["results"].as_array().unwrap().iter().map(|r| r["skipped_reason"].as_str().unwrap_or("ok").to_string()).collect()
 }

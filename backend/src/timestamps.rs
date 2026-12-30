@@ -1,5 +1,5 @@
 //! Message timestamps, retaining their original fixed offset for API serialization.
-use crate::store::StoreError;
+use crate::store_error::StoreError;
 use chrono::{DateTime, Datelike, Duration, FixedOffset, Local, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Timelike, Utc};
 use serde_json::Value;
 

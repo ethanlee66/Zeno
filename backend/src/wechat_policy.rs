@@ -2,7 +2,7 @@
 //! WeChat source. It lives in `config/wechat_policy.json`; [`migration`] moves it there from its former place.
 pub mod migration;
 
-use crate::{config::Pattern, util::{self, Result, s}};
+use crate::{chat_pattern::Pattern, util::{self, Result, s}};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 

@@ -146,7 +146,7 @@ fn discover_git_remotes(root: &Path) -> Value {
 }
 
 fn has_keychain_entry(root: &Path, service: &str) -> bool {
-    crate::platform::credential_store_supported() && fast::is_valid_keychain_service(service) && util::keychain_get(root, service).is_ok()
+    crate::credentials::credential_store_supported() && fast::is_valid_keychain_service(service) && crate::credentials::keychain_get(root, service).is_ok()
 }
 
 pub fn probe_lark_cli(root: &Path) -> (bool, Vec<Value>) {
@@ -162,7 +162,7 @@ pub fn probe_wecom_cli(root: &Path) -> (bool, Vec<Value>) {
 }
 
 pub fn discover(root: &Path, services_csv: &str) -> Result<Http> {
-    let keychain_supported = crate::platform::credential_store_supported();
+    let keychain_supported = crate::credentials::credential_store_supported();
     let (lark, wecom_res, gh, git_creds, git_remotes, keychain) = std::thread::scope(|scope| {
         let t_lark = scope.spawn(|| probe_lark_cli(root));
         let t_wecom = scope.spawn(|| probe_wecom_cli(root));

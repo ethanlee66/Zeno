@@ -209,6 +209,6 @@ mod tests {
         let bare = dir.path().join("bare");
         init_root(&bare, None).unwrap();
         assert!(!bare.join("config/runtime.json").exists());
-        assert_eq!(runtime::resolve_locale(&bare, &|| None), (Locale::En, runtime::LocaleSource::Default));
+        assert_eq!(crate::locale::resolve_locale(&bare, &|| None), (Locale::En, runtime::LocaleSource::Default));
     }
 }

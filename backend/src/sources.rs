@@ -1,5 +1,5 @@
 //! Per-domain collector configuration; credentials never appear in public collector summaries.
-use crate::{config::{Domain, Domains}, i18n::Locale, util::{self, Result, arr, s}};
+use crate::{config::{Domain, Domains}, locale::Locale, util::{self, Result, arr, s}};
 use serde_json::{Map, Value, json};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::LazyLock};
 
@@ -524,7 +524,7 @@ pub fn read_doc(root: &Path) -> Result<Value> {
     let bytes = util::read(&path)?;
     if bytes.is_empty() { return Ok(json!({})); }
     let doc = serde_json::from_slice(&bytes).map_err(|_| format!("{}: cannot read JSON", path.display()))?;
-    reject_legacy(&doc, &path.to_string_lossy(), crate::runtime::locale(root))?;
+    reject_legacy(&doc, &path.to_string_lossy(), crate::locale::locale(root))?;
     Ok(doc)
 }
 

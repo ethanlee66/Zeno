@@ -82,7 +82,7 @@ pub fn resolve_root_with(env_root: Option<String>, build_code_dir: &Path, home: 
 /// [`resolve_root_with`] for this process: `ZENO_ROOT` / `JARVIS_ROOT`, the build checkout, `$HOME/ZenoData`.
 pub fn resolve_root() -> (PathBuf, RootSource) {
     let home = crate::platform::home_dir();
-    resolve_root_with(env_compat("ROOT"), &crate::runtime::build_code_dir(), (!home.as_os_str().is_empty()).then_some(home))
+    resolve_root_with(env_compat("ROOT"), &crate::platform::build_code_dir(), (!home.as_os_str().is_empty()).then_some(home))
 }
 
 /// Default `--root` for the binaries when neither the flag nor `ZENO_ROOT` (clap's own env) is set.

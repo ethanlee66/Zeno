@@ -611,16 +611,6 @@ pub fn load_json_dir<T: DeserializeOwned>(dir: &Path) -> Vec<T> {
 pub fn config_version(path: &Path) -> String {
     sha(read(path).unwrap_or_default(), 16)
 }
-/// Reads a keychain item; a built-in `zeno-*` service that is missing falls back to its pre-rename name (crate::legacy).
-pub fn keychain_get(root: &Path, service: &str) -> Result<String> {
-    keychain_get_exact(root, service).or_else(|e| match crate::legacy::legacy_keychain_service(service) {
-        Some(legacy) => keychain_get_exact(root, &legacy).map_err(|_| e),
-        None => Err(e),
-    })
-}
-fn keychain_get_exact(root: &Path, service: &str) -> Result<String> {
-    crate::platform::credential_get_exact(root, service)
-}
 /// Copy `data` to `state/backups/<name>-<timestamp>.json`, keeping the newest 20 per name.
 /// Failing to write the backup is an error; failing to prune an old one is not.
 pub fn backup(root: &Path, name: &str, data: &[u8]) -> Result<()> {
