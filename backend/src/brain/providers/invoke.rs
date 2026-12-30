@@ -1,10 +1,10 @@
 //! Command assembly and execution of background (non-chat) runs, and the argument helpers chats share.
 use super::{
     CHAT_MCP_TOOL_TIMEOUT_MS, STRIPPED_ENV,
-    access::{agy_session_settings, claude_scoped_rules, ensure_agy_workspace_mcp, flag_safe}, cli_env, mcp_binary_path,
+    agy, access::{agy_session_settings, claude_scoped_rules, ensure_agy_workspace_mcp, flag_safe}, cli_env, mcp_binary_path,
     parse::{CliRunResult, parse_output_full}, resolve_binary, round_dur, spec,
 };
-use crate::{brain::{BrainConfig, scope_paths::{self, ScopePaths}}, runners::agy, runtime, util::{self, Result}};
+use crate::{brain::{BrainConfig, scope_paths::{self, ScopePaths}}, runtime, util::{self, Result}};
 use serde_json::json;
 use std::{path::{Path, PathBuf}, time::Instant};
 

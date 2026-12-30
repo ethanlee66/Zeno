@@ -13,7 +13,7 @@ pub(super) fn review(
     todos: &[Todo],
 ) -> Result<Option<(SingleShotOutcome, Vec<String>)>> {
     let reviewed = triage_ledger::reviewed_ids(root, domain);
-    let converted = overview::converted_for_domain(root, domain)?;
+    let converted = todos::converted_for_domain(root, domain)?;
     let evidence: Vec<_> = cols
         .iter()
         .filter(|c| c.kind == "feishu")

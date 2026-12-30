@@ -1,12 +1,17 @@
 //! Local CLI provider catalog, binary discovery, command assembly, and structured output parsing.
 use super::BrainConfig;
-use crate::{runtime, util::{self, expand}};
+use crate::{runtime, util::expand};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::{Path, PathBuf}, time::Instant};
 
 mod access;
+pub(crate) mod agy;
 mod chat;
+pub(crate) mod claude;
+pub(crate) mod codex;
 mod invoke;
+pub(crate) mod model_list;
+pub(crate) mod opencode;
 mod parse;
 
 pub use access::{CHAT_SECRET_PATHS, CHAT_PROTECTED_PATHS, ChatAccess, chat_secret_paths, agy_chat_settings, agy_session_settings, agy_mcp_binding_warning, ensure_agy_workspace_mcp};
@@ -151,16 +156,6 @@ pub fn mcp_binary_path() -> PathBuf {
 }
 
 pub(super) fn round_dur(started: Instant) -> f64 { (started.elapsed().as_secs_f64() * 100.0).round() / 100.0 }
-
-pub fn redact_secrets(raw: &str) -> String {
-    let out = util::redact_secret_patterns(raw);
-    let trimmed = out.trim();
-    if trimmed.chars().count() > 64_000 {
-        format!("{}…", trimmed.chars().take(63_999).collect::<String>())
-    } else {
-        trimmed.into()
-    }
-}
 
 #[cfg(test)]
 mod tests;

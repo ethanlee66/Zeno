@@ -1,6 +1,6 @@
 //! Structured CLI output: run results, usage, and the live events of a streaming chat.
-use super::{CHAT_PERMISSION_PROMPT_TOOL, redact_secrets};
-use crate::{events::redact, tool_args, usage::TokenUsage, util::{self, s}};
+use super::CHAT_PERMISSION_PROMPT_TOOL;
+use crate::{events::redact, tool_args, usage::TokenUsage, util::{self, redact_secrets, s}};
 use serde_json::{Value, json};
 
 pub struct CliRunResult {
@@ -402,7 +402,7 @@ pub fn parse_output_full(provider: &str, code: i32, stdout: &str, stderr: &str) 
             }
             if code == 0 && status == "SUCCESS" && err_field.is_empty() {
                 if response.trim().is_empty() {
-                    let denied = crate::runners::agy::extract_denied_actions(&doc["denied_actions"]);
+                    let denied = super::agy::extract_denied_actions(&doc["denied_actions"]);
                     if !denied.is_empty() {
                         return meta.err_coded(
                             "permission_denied",

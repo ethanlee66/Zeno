@@ -268,7 +268,7 @@ pub(crate) fn tick_at(root: &Path, now: DateTime<Utc>) {
     });
     for (p, snap) in probed {
         if let Some(t) = runners::latest_assistant_text(&snap) {
-            with_index(root, |i| i.latest.insert(p.id.clone(), clip(&crate::brain::providers::redact_secrets(&t), LATEST_TEXT_CHARS)));
+            with_index(root, |i| i.latest.insert(p.id.clone(), clip(&crate::util::redact_secrets(&t), LATEST_TEXT_CHARS)));
         }
         // Terminal at the runner ⇒ harvested now, with the same hooks as the periodic harvest.
         events::harvest_one_with_hooks(root, &p.domain, &p.id, Some(snap));

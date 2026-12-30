@@ -10,7 +10,7 @@
 mod extract;
 pub mod reply_images;
 
-use crate::util::{self, Result, s};
+use crate::util::{self, Result, s, sniff_mime};
 use base64::Engine as _;
 use extract::{OLE_MAGIC, Ooxml, PdfText, ZIP_MAGIC};
 use serde::{Deserialize, Serialize};
@@ -79,14 +79,6 @@ struct Sidecar {
 /// Result of `POST /api/chat/attachments/<session_id>`.
 #[derive(Clone, Debug)]
 pub struct Uploaded { pub meta: ChatAttachment, pub text_chars: Option<usize>, pub note: Option<String> }
-
-pub fn sniff_mime(b: &[u8]) -> Option<&'static str> {
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") { Some("image/png") }
-    else if b.starts_with(&[0xFF, 0xD8, 0xFF]) { Some("image/jpeg") }
-    else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") { Some("image/gif") }
-    else if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" { Some("image/webp") }
-    else { None }
-}
 
 fn ext_of(mime: &str) -> &'static str { EXTS.iter().find(|(m, _)| *m == mime).map_or("bin", |(_, e)| e) }
 fn mime_of_ext(ext: &str) -> Option<&'static str> { EXTS.iter().find(|(_, e)| *e == ext).map(|(m, _)| *m) }

@@ -1,5 +1,5 @@
 //! Per-todo artifacts agents attach (`state/artifacts/<domain>/<todo_id>.json`).
-use crate::{brain::providers, todos::{Todo, Todos}, util::{self, Lock, Result}};
+use crate::{todos::{Todo, Todos}, util::{self, Lock, Result}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -107,7 +107,7 @@ pub fn attach(
     };
     let clean_title = util::clean(title.trim());
     if clean_title.is_empty() { return Err("title 不能为空".into()); }
-    let clean_md = providers::redact_secrets(markdown);
+    let clean_md = util::redact_secrets(markdown);
     if clean_md.is_empty() { return Err("markdown 不能为空".into()); }
 
     let now = util::iso_now();

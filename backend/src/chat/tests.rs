@@ -6,7 +6,7 @@ use super::{
 use crate::{
     brain::{self, providers}, chat_attachments::{self, ChatAttachment}, chat_permissions, chat_queue,
     chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber}, dispatch::{tools as dispatch_tools, turns},
-    events::{array, date}, i18n::Locale, prompts, proposals, runners::{ModelCatalog, registry},
+    events::{array, date}, i18n::Locale, prompts::{self, steer_engine_text}, proposals, runners::{ModelCatalog, registry},
     session_store::{self, chat as store_chat}, task_models, task_session::SESSION_DIR,
     testkit::{root_with_domains, write_exec_script}, todos::Todos, util::{self, iso_now, s},
 };
@@ -286,7 +286,7 @@ fn codex_efforts_the_catalog_offers_are_accepted() {
     rt["task_runner"]["active"] = json!("codex");
     rt["task_runner"]["runners"]["codex"]["binary"] = json!(bin);
     util::write_json(&r.join("config/runtime.json"), &rt).unwrap();
-    util::write_json(&r.join("state/runner_models/codex.json"), &json!({"binary": crate::runners::codex::find_binary(r).unwrap(), "at": 1, "models": [
+    util::write_json(&r.join("state/runner_models/codex.json"), &json!({"binary": crate::brain::providers::codex::find_binary(r).unwrap(), "at": 1, "models": [
         {"id": "gpt-a", "label": "A", "efforts": ["minimal", "low", "max", "ultra"], "default_effort": "low"}, {"id": "claude-b", "label": "B", "efforts": ["none", "high"]}, {"id": "plain-c", "label": "C"}]})).unwrap();
     write_brain(r, json!({"mode": "disabled"}));
     let (_, cfg) = brain::load(r, &json!({})).unwrap();

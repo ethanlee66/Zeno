@@ -2,7 +2,7 @@
 use super::{
     ChatToolRecord, EnginePref, HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, RETRIEVAL_MAX_CHARS,
     engine_pref::chat_cli_config, external::run_external_chat, history::{history_window_indexed, main_context_block},
-    records::{NativeHandle, RULES_REV}, retrieval::retrieval_block_capped, rewind, runs::{DeliveredSteer, SteerMode, steer_engine_text},
+    records::{NativeHandle, RULES_REV}, retrieval::retrieval_block_capped, rewind, runs::{DeliveredSteer, SteerMode},
     system_context::{cli_permission_rules, external_permission_rules}, tools::{audit_snapshot_diff, record_chat_usage, todo_snapshot},
     turn::{
         TraceState, TurnCtx, TurnError, TurnState, deliver_steer, engine_owner_text,
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     brain::{self, providers}, chat_attachments::{self, StoredAttachment}, chat_permissions, dispatch::turns,
-    events::redact, i18n::Locale, prompts, util,
+    events::redact, i18n::Locale, prompts::{self, steer_engine_text}, util,
 };
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, sync::Arc};
@@ -231,7 +231,7 @@ fn run_task_runner_chat(
                 });
             }
             st.final_text = if let Some(txt) = res.assistant_text.as_deref().filter(|t| !t.trim().is_empty() && !gate.emitted) {
-                providers::redact_secrets(txt).trim().into()
+                util::redact_secrets(txt).trim().into()
             } else {
                 gate.streamed
             };
@@ -245,7 +245,7 @@ fn run_task_runner_chat(
                 });
             }
             let raw_text = res.assistant_text.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(&gate.streamed);
-            st.final_text = providers::redact_secrets(raw_text).trim().into();
+            st.final_text = util::redact_secrets(raw_text).trim().into();
             if !st.final_text.is_empty() && !gate.emitted { emit("delta", json!({"text": st.final_text})); }
             st.handled = true;
         }
@@ -456,10 +456,10 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         None => st.cancelled = true,
         Some(Ok(res)) if res.cancelled => {
             st.cancelled = true;
-            st.final_text = if res.ok && st.steers.is_empty() { providers::redact_secrets(&res.full_text).trim().into() } else { gate.streamed.clone() };
+            st.final_text = if res.ok && st.steers.is_empty() { util::redact_secrets(&res.full_text).trim().into() } else { gate.streamed.clone() };
         }
         Some(Ok(res)) if res.ok => {
-            let text = providers::redact_secrets(if !res.full_text.trim().is_empty() { &res.full_text } else { &res.summary });
+            let text = util::redact_secrets(if !res.full_text.trim().is_empty() { &res.full_text } else { &res.summary });
             st.cancelled |= stop();
             // With steers the reply is what the owner watched stream (steer offsets point into it); the `result` text
             // would drop the narration before tool calls and misplace the markers.

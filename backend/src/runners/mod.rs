@@ -26,11 +26,11 @@ pub mod worktree_mgr;
 mod tests;
 
 use crate::{
-    http::Http,
+    git_tools::valid_git_ref, http::Http,
     brain::providers,
     events::redact,
     runtime,
-    util::{Result, first_str, s},
+    util::{self, Result, check_token, first_str, s},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -614,22 +614,8 @@ pub fn trim_opt(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|v| !v.is_empty())
 }
 
-fn check_token(raw: &str, min: usize, max: usize, ok: impl Fn(u8) -> bool) -> bool {
-    let t = raw.trim();
-    t.len() >= min && t.len() <= max && !t.starts_with('-') && t.bytes().all(ok)
-}
-
 pub fn valid_session_id(id: &str) -> bool {
     check_token(id, 4, 128, |b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
-}
-
-pub fn valid_git_ref(raw: &str) -> bool {
-    let t = raw.trim();
-    check_token(t, 1, 120, |b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.'))
-        && !t.starts_with('/')
-        && !t.ends_with('/')
-        && !t.contains("..")
-        && !t.contains("//")
 }
 
 pub fn valid_model_token(raw: &str) -> bool {
@@ -667,7 +653,7 @@ pub fn latest_assistant_text(snap: &SessionSnapshot) -> Option<String> {
         .rev()
         .filter(|m| !m.role.trim().eq_ignore_ascii_case("user"))
         .find_map(|m| {
-            let cleaned = providers::redact_secrets(&m.text).trim().to_string();
+            let cleaned = util::redact_secrets(&m.text).trim().to_string();
             (!cleaned.is_empty()).then_some(cleaned)
         })
 }
@@ -719,7 +705,7 @@ pub fn snapshot_from_json(doc: &Value) -> Result<SessionSnapshot> {
                     }
                 })
             })?;
-        let cleaned = providers::redact_secrets(&text).trim().to_string();
+        let cleaned = util::redact_secrets(&text).trim().to_string();
         (!cleaned.is_empty()).then_some(SessionMessage { role, text: cleaned, ..Default::default() })
     }).collect();
     let pick = |keys: &[&str]| first_str(root_obj, keys).or_else(|| first_str(doc, keys)).map(str::to_string);
@@ -946,7 +932,7 @@ pub fn send_followup(root: &Path, runner_id: Option<&str>, session_id: &str, mes
 /// `raw_path` only when `raw` differs from the redacted text (consumed and deleted by the worker on turn start). The raw
 /// file comes first: a worker starts as soon as it sees `prompt_path`.
 pub(crate) fn write_turn_prompts(prompt_path: &Path, raw_path: &Path, raw: &str) -> Result<String> {
-    let clean = providers::redact_secrets(raw);
+    let clean = util::redact_secrets(raw);
     let _ = std::fs::remove_file(raw_path);
     if raw != clean {
         use std::io::Write as _;
@@ -980,7 +966,7 @@ pub fn send_followup_with_meta(
     if raw.is_empty() { return Err("消息内容不能为空".into()); }
     let with_reminder = |external: bool| crate::next_input::with_reminder(crate::runtime::locale(root), raw, meta.release_ok, meta.plan_only, external);
     if managed_cli::read_meta(root, sid)?.is_some() {
-        let fallback_display = providers::redact_secrets(raw);
+        let fallback_display = util::redact_secrets(raw);
         return managed_cli::send_followup_with_meta(
             root,
             sid,

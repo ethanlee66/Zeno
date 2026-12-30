@@ -5,7 +5,6 @@
 //! Cards drafted before task sessions (`task_session_version == 0`) keep their baked prompt and the legacy shared
 //! scratch directory; everything here only applies to version ≥ 1.
 use crate::{
-    brain::providers,
     chat_attachments,
     i18n::{self, Locale},
     prompts,
@@ -213,7 +212,7 @@ pub fn clean_acceptance_list(raw: &[String]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for item in raw {
         let flat = util::clean(item);
-        let t = untrusted::line(&providers::redact_secrets(strip_bullet(&flat)), ACCEPTANCE_CHARS);
+        let t = untrusted::line(&util::redact_secrets(strip_bullet(&flat)), ACCEPTANCE_CHARS);
         if t.is_empty() || out.contains(&t) { continue; }
         out.push(t);
         if out.len() >= MAX_ACCEPTANCE { break; }
@@ -556,7 +555,7 @@ pub fn prepare_workspace(root: &Path, domain: &str, dir: &Path, refs: &[InputRef
 /// (keeping the persisted `proposal.json` redacted).
 pub fn unredact_ade_lead(loc: Locale, domain: &str, todo_id: Option<&str>, stored: &str, raw_owner: Option<&str>) -> String {
     let (Some(tid), Some(raw)) = (todo_id, raw_owner) else { return stored.to_string(); };
-    let red = providers::redact_secrets(raw);
+    let red = util::redact_secrets(raw);
     if raw == red { return stored.to_string(); }
     ["session.ade.lead", "session.ade.lead_dispatch"].into_iter().find_map(|key| {
         let lead = |text: &str| prompts::tr(loc, key, &[("domain", domain), ("todo_id", tid), ("instruction", text)]);
@@ -579,7 +578,7 @@ pub fn session_body(loc: Locale, task: &str, background: &[String]) -> String {
 
 /// A quoted-context chunk for the background block (chat `context` argument).
 pub fn context_chunk(loc: Locale, raw: &str) -> Option<String> {
-    let t = untrusted::text(&providers::redact_secrets(raw.trim()));
+    let t = untrusted::text(&util::redact_secrets(raw.trim()));
     (!t.trim().is_empty()).then(|| prompts::tr(loc, "session.bg.context", &[("text", t.trim())]))
 }
 
@@ -598,7 +597,7 @@ pub fn reference_section(loc: Locale, memory: &str, skills: &str, local: &[&crat
         parts.push(hint);
     }
     if parts.is_empty() { return String::new(); }
-    let body = untrusted::text(&providers::redact_secrets(&parts.join("\n\n"))).trim().to_string();
+    let body = untrusted::text(&util::redact_secrets(&parts.join("\n\n"))).trim().to_string();
     format!("{}{body}\n{END}\n", prompts::tr(loc, "session.reference", &[("notice", prompts::text(loc, "session.reference_notice")), ("begin", BEGIN)]))
 }
 
@@ -738,7 +737,7 @@ pub fn read_delivery_md(dir: &Path) -> Option<String> {
     if !crate::platform::file_identity_matches(&md, &f.metadata().ok()?) { return None; }
     let mut bytes = vec![];
     Read::by_ref(&mut f).take(DELIVERY_MD_MAX_BYTES).read_to_end(&mut bytes).ok()?;
-    let text = providers::redact_secrets(String::from_utf8_lossy(&bytes).trim());
+    let text = util::redact_secrets(String::from_utf8_lossy(&bytes).trim());
     (!text.is_empty()).then_some(text)
 }
 

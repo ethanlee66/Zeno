@@ -1,5 +1,8 @@
 use super::*;
-use crate::{testkit::write_repos, verify::git_snap::tests::g, domain_pick::tests::marker_root, draft_compose::tests::{calls, fake_agy, fake_replies}, prompts::{assert_en, assert_zh_snapshot, en_root}};
+use crate::{
+    git_tools::tests::g, testkit::write_repos, domain_pick::tests::marker_root,
+    draft_compose::tests::{calls, fake_agy, fake_replies}, prompts::{assert_en, assert_zh_snapshot, en_root},
+};
 use chrono::Duration as Ago;
 
 fn at(mins: i64) -> String { (Local::now() - Ago::minutes(mins)).to_rfc3339_opts(chrono::SecondsFormat::Secs, false) }

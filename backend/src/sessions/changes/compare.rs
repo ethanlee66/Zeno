@@ -1,6 +1,6 @@
 //! What a session's code is compared with (`docs/design/code-changes.md` §2).
 use super::{git, places::Origin};
-use crate::{merge_watch::{branch_fork_point, is_hex_oid, merge_base}, worktrees::canonical};
+use crate::{git_tools::{branch_fork_point, is_hex_oid, merge_base}, worktrees::canonical};
 use std::{collections::{HashMap, HashSet}, path::Path};
 
 /// From `base` to the working tree, or to the commit `end`.

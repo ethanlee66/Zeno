@@ -3,7 +3,7 @@
 use super::{trim_opt, valid_git_ref};
 use crate::{
     events::redact,
-    merge_watch::{git_env, git_out},
+    git_tools::{git_env, git_out},
     runtime,
     util::Result,
 };

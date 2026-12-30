@@ -7,13 +7,6 @@ use crate::{
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-/// Case-insensitive enum argument: empty means `default`, anything else must be listed.
-pub fn choice(raw: &str, key: &str, allowed: &[&'static str], default: &'static str) -> Result<&'static str> {
-    let raw = raw.trim();
-    if raw.is_empty() { return Ok(default); }
-    allowed.iter().find(|a| a.eq_ignore_ascii_case(raw)).copied()
-        .ok_or_else(|| format!("{key} 无效：{raw}（可选 {}）", allowed.join(" / ")))
-}
 fn ok_or_400(res: Result<Value>) -> Result<Http> { Ok(res.map_or_else(|e| error(400, e), |v| (200, v))) }
 fn ok_status(v: Value) -> Result<Http> { Ok((if v["ok"] == true { 200 } else { 400 }, v)) }
 

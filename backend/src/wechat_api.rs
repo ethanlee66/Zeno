@@ -1,5 +1,8 @@
 //! Console WeChat routing endpoints. Chats are listed by the collector plugin and judged by their names and ids.
-use crate::{http::{Http, error}, config::{Domains, Rules}, rules, sync::plugin::{self, KnownChats}, util::{self, Result, s}, wechat_policy::{ChatRules, Policy}};
+use crate::{
+    http::{Http, error}, config::{Domains, Rules}, rules, sync::plugin::{self, KnownChats}, util::{self, Result, s},
+    wechat_policy::{ChatRules, Policy, strictest},
+};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
@@ -39,11 +42,6 @@ pub(crate) fn active_chats(root: &Path, policy: &Policy) -> Option<Listing> {
     listing(root, wechat, policy)
 }
 
-/// `(denied, mention_only)` of several verdicts together: mention-only needs every denying one to say so.
-pub(crate) fn strictest(verdicts: &[(bool, bool)]) -> (bool, bool) {
-    let denied = verdicts.iter().any(|(d, _)| *d);
-    (denied, denied && verdicts.iter().all(|(d, m)| !d || *m))
-}
 /// Judges chats by one policy: by name and id, and by the other names the plugin reported. While the plugin is off, a
 /// verdict on the bare name counts as well.
 pub(crate) struct ChatJudge { policy: Value, rules: ChatRules, known: Arc<KnownChats>, plugin: bool }

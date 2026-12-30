@@ -1,6 +1,6 @@
 //! Slack message → shared chat row (`crate::chat_rows`).
 use super::state::Ts;
-use crate::{sync::arr, util::{self, s}};
+use crate::util::{self, arr, s};
 use serde_json::{Value, json};
 
 const MAX_CONTENT_CHARS: usize = 8000;

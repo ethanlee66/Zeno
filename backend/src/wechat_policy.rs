@@ -188,6 +188,12 @@ pub fn merge_policy(current: &Value, patch: &Value) -> std::result::Result<Value
     Ok(out)
 }
 
+/// `(denied, mention_only)` of several verdicts together: mention-only needs every denying one to say so.
+pub(crate) fn strictest(verdicts: &[(bool, bool)]) -> (bool, bool) {
+    let denied = verdicts.iter().any(|(d, _)| *d);
+    (denied, denied && verdicts.iter().all(|(d, m)| !d || *m))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

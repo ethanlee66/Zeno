@@ -1,6 +1,9 @@
 //! Runs in flight: who holds a session, steering a running turn, and cancelling it.
 use super::{SESSION_SEQ, SpawnItem, valid_session_id};
-use crate::{brain::providers, chat_permissions, chat_queue::QueueItem, chat_runlog::RunLog, http::Http, i18n::Locale, prompts, util::{self, Result, s}};
+use crate::{
+    brain::providers, chat_permissions, chat_queue::QueueItem, chat_runlog::RunLog, http::Http,
+    prompts::steer_engine_text, util::{self, Result, s},
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap, path::Path, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, Ordering}},
@@ -11,9 +14,6 @@ const CANCEL_HANDOFF_WAIT: Duration = Duration::from_secs(5);
 const MAX_STEERS_PER_TURN: usize = 5;
 /// Small on purpose: steers are written to a CLI's stdin under a lock, so a full pipe must stay impossible.
 pub(super) const STEER_MAX_CHARS: usize = 2000;
-
-/// Engine-side framing of a steer (the stored record keeps the owner's plain text).
-pub(crate) fn steer_engine_text(loc: Locale, text: &str) -> String { format!("{}\n{text}", prompts::text(loc, "chat.steer_prefix")) }
 
 #[derive(Default)]
 pub(super) struct RunFlags { pub(super) cancel: Arc<AtomicBool>, pub(super) deleted: AtomicBool, steer: Mutex<SteerSlot>, handoff: Mutex<HandoffSlot> }

@@ -1,7 +1,7 @@
 //! "Ask Zeno": the conversational assistant with SSE streaming and restricted tool calling.
 use crate::{
-    brain::providers, chat_permissions, chat_queue, chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
-    dispatch::turns, events::{self, redact}, http::Http, i18n::Locale, prompts, util::{Result, first_str, s},
+    chat_permissions, chat_queue, chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
+    dispatch::turns, events::{self, redact}, http::Http, i18n::Locale, prompts, util::{self, Result, first_str, s},
 };
 use serde_json::{Value, json};
 use std::{cell::RefCell, path::Path, sync::{Arc, LazyLock, OnceLock, atomic::{AtomicU64, Ordering}}};
@@ -41,7 +41,7 @@ pub use sessions::{
 };
 pub use text::strip_choice_block;
 pub use tools::record_chat_action;
-pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_engine_text, steer_queued};
+pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_queued};
 pub(crate) use sessions::{ResultRoute, read_session, result_route, session_exists, topic_domain};
 use cli::run_local_cli;
 use compaction::compact_main_outside_lock;
@@ -132,8 +132,8 @@ impl LogSlot {
     /// `/api/chat/attach`, console subscriber attached from seq 0, `run_started` first.
     fn open(&self, ctx: &TurnCtx, launch: &Launch) -> Arc<RunLog> {
         let user = match &ctx.followup {
-            Some(f) => json!({"text": providers::redact_secrets(&f.digest), "attachments": [], "role": ROLE_SUBAGENT_REPORT, "run_id": f.run_id, "spawns": f.spawns}),
-            None => json!({"text": providers::redact_secrets(&ctx.user_msg), "attachments": turn_metas(ctx)}),
+            Some(f) => json!({"text": util::redact_secrets(&f.digest), "attachments": [], "role": ROLE_SUBAGENT_REPORT, "run_id": f.run_id, "spawns": f.spawns}),
+            None => json!({"text": util::redact_secrets(&ctx.user_msg), "attachments": turn_metas(ctx)}),
         };
         let permission_url = launch.interactive.then(|| PERMISSION_URL.get().cloned()).flatten();
         let log = RunLog::start(RunLogInit {
@@ -155,7 +155,7 @@ fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch,
     let sink = launch.sink.take().or_else(|| chat_permissions::ChatEventSink::permission_url(log.as_ref()).is_some().then(|| log.clone() as Arc<dyn chat_permissions::ChatEventSink>));
     // The owner's message is citable evidence (`chat:<session>:<turn>`) while the turn runs, before it is persisted.
     // A follow-up turn's text is a server template, not the owner's words.
-    let _turn = ctx.followup.is_none().then(|| crate::evidence::begin_chat_turn(root, &ctx.session_id, &ctx.domain, &ctx.origin_channel, &providers::redact_secrets(&ctx.user_msg))
+    let _turn = ctx.followup.is_none().then(|| crate::evidence::begin_chat_turn(root, &ctx.session_id, &ctx.domain, &ctx.origin_channel, &util::redact_secrets(&ctx.user_msg))
         .map_err(|e| events::log_warn(root, &format!("Ask Zeno: in-flight turn marker failed: {e}"))).ok()).flatten();
     // Interactive owner turns may dispatch; the guard unregisters the turn however it ends.
     let spawn = (launch.interactive && !launch.no_spawn).then(|| turns::register(turns::TurnBinding {

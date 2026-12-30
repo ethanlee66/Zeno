@@ -8,13 +8,14 @@
 mod api;
 mod code;
 mod replies;
-use super::{BrainConfig, oneshot, providers::redact_secrets};
+use super::{BrainConfig, oneshot};
 use crate::{
     attachments, chat_rows, config::Domains, context::Context, draft_compose, events::{self, array}, evidence, feishu_ids,
     i18n::{self, Locale}, memory, next_input, outbox, perf_cache::{self, FileStamp},
     projects::{self, ProjectRepo}, prompts, proposals, runners::managed_cli, sessions::{self, Scope},
-    signals::Signals, sources::{self, Collector}, sources_api, task_session, timestamps, todo_card::{self, Action, Card, Entry, Lead, Replied},
-    todos::{self, Todo, Todos}, untrusted, usage::{self, UsageRow}, util::{self, Lock, Result, s},
+    signals::Signals, sources::{self, Collector}, task_session, timestamps,
+    todo_card::{self, Action, Card, Entry, Lead, Replied},
+    todos::{self, Todo, Todos}, untrusted, usage::{self, UsageRow}, util::{self, Lock, Result, redact_secrets, s},
 };
 pub use api::card_api;
 use chrono::Local;
@@ -160,7 +161,7 @@ fn tidy_text(raw: &str, cap: usize) -> String { util::clip(&util::clean(&redact_
 fn chat_url(row: &Value, cols: &[Collector], domain: &str) -> Option<String> {
     let chat = s(&row["chat_id"]);
     if !s(&row["id"]).starts_with("om_") || !util::is_match(r"^oc_[A-Za-z0-9]+$", &chat) { return None; }
-    let lark = cols.iter().find(|c| c.domain == domain && c.kind == "feishu" && c.enabled()).is_some_and(|c| sources_api::is_lark(&s(&c.config["profile"])));
+    let lark = cols.iter().find(|c| c.domain == domain && c.kind == "feishu" && c.enabled()).is_some_and(|c| feishu_ids::is_lark(&s(&c.config["profile"])));
     Some(format!("https://applink.{}/client/chat/open?openChatId={chat}", if lark { "larksuite.com" } else { "feishu.cn" }))
 }
 

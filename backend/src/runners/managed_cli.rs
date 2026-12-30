@@ -11,7 +11,6 @@ use super::{
     trim_opt, valid_session_id, worktree_mgr,
 };
 use crate::{
-    brain::providers,
     chat_attachments::reply_images,
     events::{self, redact},
     runtime,
@@ -271,7 +270,7 @@ pub fn read_messages(root: &Path, session_id: &str, limit: usize) -> Vec<Session
 
 /// A message as it is stored: secrets redacted, the `zeno-next` block of a reply taken out. `None` when nothing is left.
 pub(crate) fn new_message(role: &str, text: &str, turn: u32, inputs: &[crate::task_session::InputRef], via: Option<&str>) -> Option<SessionMessage> {
-    let cleaned = providers::redact_secrets(text.trim());
+    let cleaned = util::redact_secrets(text.trim());
     let (text, next) = if role == "assistant" { crate::next_input::extract(&cleaned) } else { (cleaned, None) };
     if text.is_empty() && inputs.is_empty() && next.is_none() { return None; }
     Some(SessionMessage { role: role.into(), text, turn: Some(turn), inputs: inputs.to_vec(), via: via.map(str::to_string), at: Some(iso_now()), next, images: vec![], editable: false, steer: false })
@@ -349,7 +348,7 @@ fn fail_unstarted_turn(root: &Path, session_id: &str, turn: u32, error: &str) {
 pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) -> Result<StartSessionResult> {
     let raw_prompt = req.prompt.trim();
     if raw_prompt.is_empty() { return Err("任务 Prompt 不能为空".into()); }
-    let clean_prompt = providers::redact_secrets(raw_prompt);
+    let clean_prompt = util::redact_secrets(raw_prompt);
     let (workspace_path, worktree_path, branch, base_ref, fresh_wt) = if req.use_worktree {
         let repo = PathBuf::from(trim_opt(req.repo_path.as_deref()).unwrap_or(&req.workspace_path));
         let (wt_dir, br) = worktree_mgr::create_worktree(
@@ -386,7 +385,7 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
     }
     let now = iso_now();
     let initial_user_text = trim_opt(req.display_prompt.as_deref())
-        .map(providers::redact_secrets)
+        .map(util::redact_secrets)
         .filter(|s| !s.is_empty());
     let first_user_msg = initial_user_text.clone().unwrap_or_else(|| clean_prompt.clone());
     let initial_attached = match (req.repo_path.as_deref().and_then(|s| trim_opt(Some(s))), worktree_path.as_deref()) {
@@ -836,7 +835,7 @@ pub fn send_followup_with_meta(root: &Path, session_id: &str, prompt_for_runner:
     if !valid_session_id(session_id) { return Err("session_id 格式无效".into()); }
     let raw = prompt_for_runner.trim();
     if raw.is_empty() { return Err("消息内容不能为空".into()); }
-    let shown = followup.display.map(|d| providers::redact_secrets(d.trim())).filter(|d| !d.is_empty()).unwrap_or_else(|| providers::redact_secrets(raw));
+    let shown = followup.display.map(|d| util::redact_secrets(d.trim())).filter(|d| !d.is_empty()).unwrap_or_else(|| util::redact_secrets(raw));
     let turn = store::update(root, session_id, None, |s| {
         let meta = &mut s.meta;
         // A Running session may only be re-kicked once its worker is provably gone: pid recorded and dead,

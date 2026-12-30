@@ -184,7 +184,7 @@ fn feishu_history_retries_and_resumes_direct_chat_pages_then_retires_evidence() 
     assert_eq!(evidence.len(), 1);
     assert_eq!(evidence[0].row["id"], "om_answer");
     assert_eq!(evidence[0].row["later_reply"]["content"], "好的");
-    assert_eq!(overview::feishu(r, &col.inbox, 2)["window_messages"], json!([]));
+    assert_eq!(inbox_rows::feishu(r, &col.inbox, 2)["window_messages"], json!([]));
     sync();
     assert_eq!(pending().len(), 1, "survives restart before triage");
     let other = s(&store.add("personal", "active", "P1", "无关任务", &json!({})).unwrap()["todo"]["id"]);

@@ -1,11 +1,11 @@
 use crate::dispatch::tools as dispatch_tools;
 use crate::{
-    actions, api::{Api, choice}, chat_rows, domain_map,
+    actions, api::Api, chat_rows, domain_map,
     events::{array, date, message_domain, object},
     external_refs::ExternalTracker,
-    overview, rules, sources,
+    inbox_rows, overview, rules, sources,
     todos::{normalize_external_ref, parse_tags, valid_tag},
-    util::{self, Result, s},
+    util::{self, Result, choice, s},
     wechat_policy::Policy,
 };
 use chrono::{Duration, Local};
@@ -816,7 +816,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
         let base = api.root.join(col.out_rel());
         match col.kind.as_str() {
             "feishu" => {
-                let latest = overview::feishu(&api.root, &d.inbox, 2);
+                let latest = inbox_rows::feishu(&api.root, &d.inbox, 2);
                 let mut rows = array(&latest["window_messages"]).to_vec();
                 rows.reverse();
                 let (msgs, rem) = filter(rows, "feishu");
@@ -880,7 +880,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
             _ => {}
         }
     }
-    let wechat = overview::wechat_rows(&api.root, hours as i64, 1000).into_iter()
+    let wechat = inbox_rows::wechat_rows(&api.root, hours as i64, 1000).into_iter()
         .filter(|r| message_domain(&reg, &r["domain"]).is_some_and(|dom| dom == domain))
         .map(|mut r| { r.as_object_mut().map(|o| o.remove("attachment")); r }).collect();
     let (wechat_messages, wechat_remaining) = filter(wechat, "wechat");

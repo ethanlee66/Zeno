@@ -9,9 +9,8 @@
 //! with an opaque origin and no network (`web/src/components/html-view/htmlViewDocument.ts`).
 use crate::{
     http::Http,
-    chat_attachments::sniff_mime,
     runners, tool_args,
-    util::{self, Result, s},
+    util::{self, Result, s, sniff_mime},
 };
 use base64::Engine as _;
 use chrono::{DateTime, Utc};

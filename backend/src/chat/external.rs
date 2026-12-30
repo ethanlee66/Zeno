@@ -7,8 +7,8 @@ use super::{
     turn::{TurnCtx, TurnError, TurnState, upsert_tool_event},
 };
 use crate::{
-    brain::{BrainConfig, ChatPermissionMode, providers}, events::redact, prompts,
-    runners::{self, ModelCatalog, SessionMessage, SessionState, TaskRunner},
+    brain::{BrainConfig, ChatPermissionMode}, events::redact, prompts,
+    runners::{self, ModelCatalog, SessionMessage, SessionState, TaskRunner}, util,
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::{Duration, Instant}};
@@ -125,7 +125,7 @@ pub(super) fn run_external_chat(
         context: Some(ctx.pref.native_context(cfg.chat_permission_mode)),
     });
     if st.error.is_none() && !st.cancelled {
-        st.final_text = providers::redact_secrets(&reply.text).trim().into();
+        st.final_text = util::redact_secrets(&reply.text).trim().into();
         if !st.final_text.is_empty() && !gate.emitted { emit("delta", json!({"text": st.final_text})); }
         st.handled = true;
     } else {

@@ -8,7 +8,6 @@ use super::{
     views,
 };
 use crate::{
-    brain::providers::redact_secrets,
     i18n::{self, Locale},
     next_input, prompts,
     proposals::{self, ActionProposal},
@@ -16,7 +15,7 @@ use crate::{
     sessions::queue::load_queue,
     todos::{Todo, Todos},
     untrusted,
-    util::{clip_middle, s},
+    util::{clip_middle, redact_secrets, s},
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path};

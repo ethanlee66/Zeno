@@ -20,10 +20,10 @@ pub fn chat_binary(root: &Path, cfg: &BrainConfig, provider: &str) -> Option<Pat
         return resolve_binary(root, cfg.binary.trim());
     }
     match provider {
-        "codex" => crate::runners::codex::find_binary(root).ok(),
-        "opencode" => crate::runners::opencode::find_binary(root).ok(),
-        "agy" => crate::runners::agy::find_binary(root).ok(),
-        _ => crate::runners::claude::find_binary(root).ok(),
+        "codex" => super::codex::find_binary(root).ok(),
+        "opencode" => super::opencode::find_binary(root).ok(),
+        "agy" => super::agy::find_binary(root).ok(),
+        _ => super::claude::find_binary(root).ok(),
     }
 }
 

@@ -7,7 +7,6 @@ use super::{
     trim_opt,
 };
 use crate::{
-    brain::providers,
     session_store::runner as store,
     tool_args,
     util::{self, Result, first_str, first_text, iso_now, s},
@@ -86,7 +85,7 @@ impl SessionEvent {
 }
 
 fn redact_multiline(raw: &str, max_chars: usize) -> String {
-    let redacted = providers::redact_secrets(&util::redact_secret_patterns(raw));
+    let redacted = util::redact_secrets(&util::redact_secret_patterns(raw));
     let trimmed = redacted.trim();
     if trimmed.chars().count() <= max_chars {
         trimmed.to_string()

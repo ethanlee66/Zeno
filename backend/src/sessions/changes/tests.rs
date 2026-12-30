@@ -1,5 +1,5 @@
 use super::*;
-use crate::{api::Api, proposals, testkit::root_work_personal, todos::Todos, util, verify::git_snap::tests::{g, repo_with_worktree}};
+use crate::{api::Api, git_tools::tests::{g, repo_with_worktree}, proposals, testkit::root_work_personal, todos::Todos, util};
 use std::{fs, path::PathBuf, process::Command};
 
 struct Env { tmp: tempfile::TempDir, todo: String, repo: PathBuf, wt: PathBuf, base: String }

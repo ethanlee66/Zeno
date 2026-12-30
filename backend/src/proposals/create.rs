@@ -5,7 +5,7 @@ use super::{
     records::{non_empty_str, non_empty_value, sanitize_model_options}, save_proposal,
 };
 use crate::{
-    artifacts, brain::providers, projects::{self, ProjectRepo}, runners, task_models,
+    artifacts, git_tools, projects::{self, ProjectRepo}, runners, task_models,
     task_session::{self, AttachmentNote, InputRef, SESSION_DIR}, todos::Todos, util::{self, Result, iso_now, s},
 };
 use serde_json::Value;
@@ -34,7 +34,7 @@ pub fn suggest_branch_name(title: &str, todo_id: Option<&str>, fallback_seed: &s
 }
 
 fn sanitize_optional_branch(raw: Option<&str>) -> Option<String> {
-    non_empty_str(raw).filter(|c| runners::valid_git_ref(c)).map(str::to_string)
+    non_empty_str(raw).filter(|c| git_tools::valid_git_ref(c)).map(str::to_string)
 }
 
 /// Where a card runs: a registered / custom directory, or the card's own session directory.
@@ -62,10 +62,10 @@ pub(crate) fn default_worktree_base_ref(root: &Path, repo: &ProjectRepo) -> Stri
         let remote_ref = format!("refs/remotes/{base}");
         let local_ref = format!("refs/heads/{local}");
         if let (Some(r_sha), Some(l_sha)) = (
-            crate::merge_watch::rev_parse(root, repo_path, &remote_ref),
-            crate::merge_watch::rev_parse(root, repo_path, &local_ref),
+            crate::git_tools::rev_parse(root, repo_path, &remote_ref),
+            crate::git_tools::rev_parse(root, repo_path, &local_ref),
         ) && r_sha != l_sha
-            && crate::merge_watch::git_out(root, repo_path, &["merge-base", "--is-ancestor", &r_sha, &l_sha], 5.0).code == 0
+            && crate::git_tools::git_out(root, repo_path, &["merge-base", "--is-ancestor", &r_sha, &l_sha], 5.0).code == 0
         {
             return local.to_string();
         }
@@ -84,7 +84,7 @@ pub(super) fn validate_session_params(root: &Path, domain: &str, id: &str, paylo
     if to_session && matches!(kind_req, Some(k) if k != SESSION_DIR) { return Err("worktree / repo 形态需要选择一个 Git 仓库".into()); }
     let repo = if to_session { projects::session_repo(root, domain, id, &session_label(root)) } else { projects::resolve_any_repo(root, domain, &hint)? };
     let title = non_empty_str(p.title.as_deref()).map(util::clean).unwrap_or_else(|| payload.title.clone());
-    let prompt = non_empty_str(p.prompt.as_deref()).map(providers::redact_secrets).unwrap_or_else(|| payload.prompt.clone());
+    let prompt = non_empty_str(p.prompt.as_deref()).map(util::redact_secrets).unwrap_or_else(|| payload.prompt.clone());
     if title.is_empty() || prompt.is_empty() { return Err("标题与任务 Prompt 不能为空".into()); }
 
     // Switching a session-directory card to a repository defaults to a worktree, like a fresh draft.
@@ -94,12 +94,12 @@ pub(super) fn validate_session_params(root: &Path, domain: &str, id: &str, paylo
         let c = non_empty_str(p.base_ref.as_deref()).map(str::to_string)
             .or_else(|| payload.base_ref.clone().filter(|_| repo.path == payload.repo_path))
             .unwrap_or_else(|| default_worktree_base_ref(root, &repo));
-        if runners::valid_git_ref(&c) { Ok(c) } else { Err(format!("基线分支格式无效：{c}")) }
+        if git_tools::valid_git_ref(&c) { Ok(c) } else { Err(format!("基线分支格式无效：{c}")) }
     }).transpose()?;
     let branch = if use_worktree {
         let c = non_empty_str(p.branch.as_deref()).map(str::to_string).or_else(|| payload.branch.clone())
             .or_else(|| v1.then(|| suggest_branch_name(&title, None, id)));
-        if let Some(b) = c.as_deref().filter(|b| !runners::valid_git_ref(b)) { return Err(format!("新分支名格式无效：{b}")); }
+        if let Some(b) = c.as_deref().filter(|b| !git_tools::valid_git_ref(b)) { return Err(format!("新分支名格式无效：{b}")); }
         c
     } else { None };
 
@@ -178,7 +178,7 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
     }
     let clean_title = util::clean(input.title.trim());
     if clean_title.is_empty() { return Err("会话标题不能为空".into()); }
-    let task = providers::redact_secrets(input.prompt.trim());
+    let task = util::redact_secrets(input.prompt.trim());
     if task.is_empty() { return Err("任务 Prompt 不能为空".into()); }
     let mut inputs = task_session::resolve_inputs(root, &domain, &input.inputs)?;
     // Drafted from a todo: its source messages' collected attachments become third-party inputs (design §11.4).
@@ -228,7 +228,7 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
     };
     let payload = SessionProposalPayload {
         repo_name: repo.name, repo_path: repo.path, title: clean_title, use_worktree, base_ref, branch,
-        prompt: providers::redact_secrets(&task_session::session_body(loc, &task, &input.background)),
+        prompt: util::redact_secrets(&task_session::session_body(loc, &task, &input.background)),
         provider, model, model_options, model_source: model_source.into(),
         open_app: input.open_app.unwrap_or(true), move_todo_to_active: input.move_todo_to_active.unwrap_or(true), reason,
         design_first,

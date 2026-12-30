@@ -1,9 +1,9 @@
 //! Where the sessions of a scope worked, read from their records.
 use super::super::Scope;
 use crate::{
-    merge_watch::is_hex_oid,
+    git_tools::{is_hex_oid, resolve_worktree_path},
     proposals::{self, ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt},
-    task_session, util, verify::git_snap::resolve_worktree_path, worktrees::canonical,
+    task_session, util, worktrees::canonical,
 };
 use std::{collections::HashSet, path::{Path, PathBuf}};
 

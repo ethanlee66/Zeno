@@ -98,6 +98,6 @@
 - 代码在 `backend/src/sessions/changes/`：`places`（会话在哪些目录干过活）、`compare`（和什么比）、`files`（改动文件和单个差异）、`mod`（接口）。打开应用在 `backend/src/open_in.rs`。
 - 窗口页面在 `web/src/changes/`，会话里的入口和两边共用的在 `web/src/components/changes/`（窗口引用它，反过来不行）。桌面端在 `desktop/src/main/changesWindow.ts`，和更新窗口共用 `pageWindow.ts`。
 - git 只读：`GIT_OPTIONAL_LOCKS=0`（已在 `git_env`），不和正在干活的 Agent 抢锁；加 `--no-ext-diff --no-textconv --literal-pathspecs`，并关掉 `core.fsmonitor`，不执行仓库里配置的这些外部程序。例外是内容过滤器（如 LFS），git 比较文件时仍会用到。
-- 未跟踪文件只读工作树内的普通文件，不跟随符号链接（`git_snap::safe_regular_file`）。
+- 未跟踪文件只读工作树内的普通文件，不跟随符号链接（`git_tools::safe_regular_file`）。
 - 差异正文不写日志。
 - 主窗口只在打开待办、一轮结束、窗口重新获得焦点时查。变更窗口看得见时，会话在跑（`running`）每 5 秒查一次，空闲时每 15 秒（只为发现下一轮开工）；被完全挡住或最小化时不查。一次查询要跑好几条 git（约 470 个改动文件时 0.1 秒 CPU），所以空闲时放慢。单个文件的差异选中才取，之后只有 `stamp` 或起止提交变了才重取。

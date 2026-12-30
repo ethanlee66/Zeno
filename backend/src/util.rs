@@ -672,6 +672,45 @@ pub fn test_root() -> tempfile::TempDir {
     root
 }
 
+pub fn redact_secrets(raw: &str) -> String {
+    let out = redact_secret_patterns(raw);
+    let trimmed = out.trim();
+    if trimmed.chars().count() > 64_000 {
+        format!("{}…", trimmed.chars().take(63_999).collect::<String>())
+    } else {
+        trimmed.into()
+    }
+}
+
+pub(crate) fn arr(v: &Value) -> Vec<Value> { v.as_array().cloned().unwrap_or_default() }
+
+/// Case-insensitive enum argument: empty means `default`, anything else must be listed.
+pub fn choice(raw: &str, key: &str, allowed: &[&'static str], default: &'static str) -> Result<&'static str> {
+    let raw = raw.trim();
+    if raw.is_empty() { return Ok(default); }
+    allowed.iter().find(|a| a.eq_ignore_ascii_case(raw)).copied()
+        .ok_or_else(|| format!("{key} 无效：{raw}（可选 {}）", allowed.join(" / ")))
+}
+
+pub fn sniff_mime(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") { Some("image/png") }
+    else if b.starts_with(&[0xFF, 0xD8, 0xFF]) { Some("image/jpeg") }
+    else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") { Some("image/gif") }
+    else if b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" { Some("image/webp") }
+    else { None }
+}
+
+pub(crate) fn check_token(raw: &str, min: usize, max: usize, ok: impl Fn(u8) -> bool) -> bool {
+    let t = raw.trim();
+    t.len() >= min && t.len() <= max && !t.starts_with('-') && t.bytes().all(ok)
+}
+
+pub(crate) fn trim_or(v: &Value, default: &str) -> String {
+    let t = s(v);
+    let t = t.trim();
+    if t.is_empty() { default.into() } else { t.into() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

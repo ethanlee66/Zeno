@@ -216,7 +216,7 @@ pub fn try_execute_chat_acp(
     (sink.on_event)(providers::ChatStreamEvent::BlockEnd);
     let mut out = run(res.session_id, res.resolved_model.unwrap_or_else(|| cfg.model.clone()), res.usage);
     out.num_turns = Some(1);
-    let text = providers::redact_secrets(&res.full_text);
+    let text = util::redact_secrets(&res.full_text);
     if res.timed_out {
         out.exit_code = 124;
         out.error = Some("单轮对话执行已达超时上限，已产生的上下文已保留，可直接继续发送消息接着处理。".into());

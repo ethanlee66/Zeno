@@ -1,7 +1,7 @@
 //! One upgrade pass per connection. Keep the work list and unreviewed evidence
 //! outside the live inbox so old replies never count as new conversations.
 use super::*;
-use crate::{proposals, signals::Signals, todos::Todo, triage_ledger};
+use crate::{proposals, signals::Signals, todos::Todo, triage_ledger, util::arr};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, path::PathBuf};
 
@@ -194,7 +194,7 @@ impl Scan<'_> {
                 .iter()
                 .map(s)
                 .collect();
-        let converted = crate::overview::converted_for_domain(self.root, &self.col.domain)?;
+        let converted = crate::todos::converted_for_domain(self.root, &self.col.domain)?;
         let before = pass.pending.len();
         let mut result = Ok(());
         // One chat/page batch per sync. Rotate failures so an inaccessible chat

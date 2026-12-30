@@ -1,7 +1,7 @@
 //! Pi owns the model loop. This host never accepts a tool outside the current turn's grant.
 use super::{
     HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, MAX_TOOL_TURNS, history::history_window_indexed, receipts, rewind,
-    runs::{SteerMode, steer_engine_text}, tools::{chat_tools, execute_chat_tool, record_chat_usage, tool_def},
+    runs::SteerMode, tools::{chat_tools, execute_chat_tool, record_chat_usage, tool_def},
     turn::{
         TurnCtx, TurnError, TurnState, close_steers, deliver_steer, engine_owner_text, fast_document_blocks,
         fast_image_parts, fast_system_text, take_waiting_steers, upsert_tool_event,
@@ -9,7 +9,8 @@ use super::{
     },
 };
 use crate::{
-    brain::{fast, providers}, dispatch::{tools as dispatch_tools, turns}, events::redact, i18n::Locale, prompts,
+    brain::fast, dispatch::{tools as dispatch_tools, turns}, events::redact, i18n::Locale,
+    prompts::{self, steer_engine_text},
     usage::TokenUsage, util::{self, first_str, s},
 };
 use serde_json::{Value, json};
@@ -191,7 +192,7 @@ fn failure_text(loc: Locale, raw: &str, key: &str) -> String {
     } else {
         raw.to_owned()
     };
-    let detail = redact(&providers::redact_secrets(&raw), 220);
+    let detail = redact(&util::redact_secrets(&raw), 220);
     let detail = detail.trim();
     if detail.is_empty() {
         return base.into();

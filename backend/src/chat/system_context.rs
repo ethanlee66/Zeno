@@ -2,7 +2,7 @@
 use super::{row_sections, text::{cap_lines, one_line}};
 use crate::{
     artifacts, brain, config::{Domain, Domains}, context::Context, events::{array, date, message_domain},
-    i18n::Locale, overview, projects, prompts, todos::Todos, util::{Result, s},
+    i18n::Locale, inbox_rows, projects, prompts, todos::Todos, util::{Result, s},
 };
 use serde_json::Value;
 use std::path::Path;
@@ -158,11 +158,11 @@ pub(super) fn build_system_context(root: &Path, domain: &str, todo_id: Option<&s
         Some(dom) => {
             let open_todos: Vec<String> = store.list(&dom.id, false)?.iter().map(|t| compact_todo_line(loc, t)).collect();
             let bound = match todo_id.map(str::trim).filter(|s| !s.is_empty()) { Some(tid) => bound_todo_block(root, &store, dom, tid)?, None => String::new() };
-            let wechat: Vec<String> = overview::wechat_rows(root, 48, 200).into_iter()
+            let wechat: Vec<String> = inbox_rows::wechat_rows(root, 48, 200).into_iter()
                 .filter(|r| message_domain(&reg, &r["domain"]).is_some_and(|id| id == dom.id)).rev()
                 .map(|r| format!("- {} {} / {}{} `{}`{colon}{}", s(&r["timestamp"]), s(&r["chat_name"]), s(&r["sender"]), if r["direction"] == "out" { t("chat.owner_sent") } else { "" }, s(&r["id"]), one_line(&s(&r["content"]), 160)))
                 .collect();
-            let feishu_doc = overview::feishu(root, &dom.inbox, 1);
+            let feishu_doc = inbox_rows::feishu(root, &dom.inbox, 1);
             let feishu: Vec<String> = array(&feishu_doc["window_messages"]).iter()
                 .map(|r| format!("- {} {} / {} `{}`{colon}{}", s(&r["create_time"]), s(&r["chat_name"]), s(&r["sender"]), s(&r["id"]), one_line(&s(&r["content"]), 160)))
                 .collect();

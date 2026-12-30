@@ -582,7 +582,7 @@ fn a_finished_piece_is_reported_before_the_next_one_starts() {
 
 #[test]
 fn verification_evidence_and_unverified_warnings_flow_from_harvest_to_followup_and_digest() {
-    use crate::verify::git_snap::tests::repo_with_worktree;
+    use crate::git_tools::tests::repo_with_worktree;
     let e = env();
     let r = e.r();
 

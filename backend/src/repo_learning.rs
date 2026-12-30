@@ -7,15 +7,13 @@
 //! The workspace a repository is listed under is never a guess: it is where its remote or its neighbours already belong, and only without either the one workspace it was used in
 //! (more than once when it has no remote: one task in a local folder may have been an experiment or a copy).
 use crate::{
-    brain::providers::redact_secrets,
     config::Domains,
     events::log,
-    merge_watch::git_out,
-    projects::{self, RepoEntry},
+    git_tools::git_out, projects::{self, RepoEntry},
     prompts, proposals, runners, task_session,
     todos::Todos,
     untrusted,
-    util::{self, Lock, Result, s},
+    util::{self, Lock, Result, redact_secrets, s},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

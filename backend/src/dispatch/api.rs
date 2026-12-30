@@ -117,7 +117,7 @@ pub fn hide_api(root: &Path, body: &Value) -> Result<Http> { change_child(root, 
 
 /// `POST /api/chat/children/rename {id, title}`: 1 to 60 characters; a to-do's topic is named by the to-do.
 pub fn rename_api(root: &Path, body: &Value) -> Result<Http> {
-    let title = crate::brain::providers::redact_secrets(&util::clean(&s(&body["title"])));
+    let title = crate::util::redact_secrets(&util::clean(&s(&body["title"])));
     if title.is_empty() || title.chars().count() > validate::TITLE_MAX_CHARS { return Ok(error_tr(root, 400, "child_title", &[])); }
     let Some(c) = store::child(root, &id_of(body)) else { return Ok(child_missing(root)) };
     if c.target.todo_id.is_some() { return Ok(error(400, i18n::t(root, "err.child_title_todo", &[]))); }

@@ -10,8 +10,8 @@ pub mod imap;
 pub mod normalize;
 pub mod ntlm;
 
-use super::{arr, cfg_bool, cfg_i64, git, merge_obj, obj, retained_set};
-use crate::{sources::Collector, util::{self, Result, s}};
+use super::{cfg_bool, cfg_i64, git, merge_obj, obj, retained_set};
+use crate::{sources::Collector, util::{self, Result, arr, s}};
 use chrono::{DateTime, Duration, Local};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};

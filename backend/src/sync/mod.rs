@@ -22,7 +22,6 @@ pub const DEFAULT_LOCK_WAIT: f64 = 30.0;
 pub struct Options { pub only: String, pub lock_wait: Option<f64> }
 
 pub(crate) fn obj(v: &Value) -> Value { if v.is_object() { v.clone() } else { json!({}) } }
-pub(crate) fn arr(v: &Value) -> Vec<Value> { v.as_array().cloned().unwrap_or_default() }
 pub(crate) fn cfg_i64(cfg: &Value, k: &str, def: i64) -> i64 { cfg.get(k).and_then(|v| s(v).parse().ok()).unwrap_or(def) }
 pub(crate) fn cfg_bool(cfg: &Value, k: &str, def: bool) -> bool { cfg.get(k).and_then(Value::as_bool).unwrap_or(def) }
 pub(crate) fn first_present(vs: &[&Value]) -> Value { vs.iter().find(|v| util::present(v)).copied().cloned().unwrap_or(Value::Null) }

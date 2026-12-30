@@ -2,7 +2,6 @@
 //! whatever is not refused here runs.
 use super::{store::{self, Dispatch, NewTopic, State, Target}, turns::TurnBinding};
 use crate::{
-    brain::providers::redact_secrets,
     config::Domains,
     domain_pick, events, i18n, projects,
     proposals::ActionProposal,
@@ -10,7 +9,7 @@ use crate::{
     sessions::Scope,
     task_session,
     todos::{Todo, Todos},
-    util::{self, Result, clip, first_str, s},
+    util::{self, Result, clip, first_str, redact_secrets, s},
 };
 use serde_json::{Value, json};
 use std::path::Path;

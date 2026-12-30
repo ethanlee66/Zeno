@@ -1,6 +1,6 @@
 //! The files an action of a card is about. The model names a repository of the workspace and words to look for; git
 //! finds the files that hold them, and the model may only pick among those. Only names leave the repository.
-use crate::merge_watch::git_out;
+use crate::git_tools::git_out;
 use std::{collections::HashMap, path::Path};
 
 const GIT_SECS: f64 = 10.0;

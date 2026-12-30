@@ -144,7 +144,7 @@ pub(crate) fn start_record(root: &Path, body: &Value, by: &str) -> Result<Http> 
             }
             let now = iso_now();
             // Non-worktree git sessions pin the repo HEAD at start, so verification never diffs HEAD against itself.
-            let base_sha = res.base_ref.as_deref().or(repo.is_git.then_some("HEAD")).and_then(|b| crate::merge_watch::rev_parse(root, Path::new(&repo.path), b));
+            let base_sha = res.base_ref.as_deref().or(repo.is_git.then_some("HEAD")).and_then(|b| crate::git_tools::rev_parse(root, Path::new(&repo.path), b));
             doc.status = "executed".into();
             doc.updated_at = now.clone();
             doc.last_error = None;

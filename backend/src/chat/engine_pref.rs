@@ -1,8 +1,8 @@
 //! Which engine and model answer a chat, and whether that choice is allowed.
 use super::EnginePref;
 use crate::{
-    brain::{self, fast, providers}, events::redact, http::Http,
-    runners::{self, ModelCatalog, agy, external::external_entries, registry}, task_models, task_session::SESSION_DIR,
+    brain::{self, fast, providers::{self, agy}}, events::redact, http::Http,
+    runners::{self, ModelCatalog, external::external_entries, registry}, task_models, task_session::SESSION_DIR,
     util::{self, Result, s}, verify::config::{ModelSel, model_sel_from_value},
 };
 use serde_json::{Value, json};

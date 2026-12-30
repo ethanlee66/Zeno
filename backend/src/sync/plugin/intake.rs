@@ -1,7 +1,7 @@
 //! What Zeno keeps of a plugin's page: validation, privacy policy, mentions, redaction and routing of each message, and
 //! the recent-chat list.
-use super::{super::arr, enabled};
-use crate::{config::{Domains, Rules}, rules, signals::Signals, util::{self, Result, s}, wechat_api::strictest, wechat_policy::{self, ChatRules, Policy}};
+use super::enabled;
+use crate::{config::{Domains, Rules}, rules, signals::Signals, util::{self, Result, arr, s}, wechat_policy::{self, ChatRules, Policy, strictest}};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
 use std::{collections::{HashMap, HashSet}, path::Path};

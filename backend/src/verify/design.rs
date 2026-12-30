@@ -3,10 +3,11 @@
 //! The owner then approves (→ `implementing`, normal flow incl. verification) or sends revision notes (→ `design`).
 //! Each follow-up carries a nonce; the next harvest needs a reply after it. Only the proposal lock is used here
 //! (never the verify record lock), and `dispatching` is persisted before sending to stop double sends.
-use super::{err, git_snap, runner_opt};
+use super::{err, runner_opt};
 use crate::{
-    http::Http, brain::providers::redact_secrets, events, i18n::Locale, merge_watch::{branch_fork_point, rev_parse}, next_input, prompts, proposals, runners,
-    util::{self, Result, iso_now, s},
+    git_tools::{self, branch_fork_point, rev_parse}, http::Http, events, i18n::Locale, next_input, prompts, proposals,
+    runners,
+    util::{self, Result, iso_now, redact_secrets, s},
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -42,25 +43,25 @@ pub fn api_get(root: &Path, domain: &str, pid: &str) -> Result<Http> {
 }
 
 /// The session's workspace first, then every other worktree it has checked out; only those with changes.
-fn changed(root: &Path, p: &proposals::ActionProposal) -> Vec<git_snap::Snapshot> {
+fn changed(root: &Path, p: &proposals::ActionProposal) -> Vec<git_tools::Snapshot> {
     let Some(r) = p.receipt.as_ref() else { return vec![] };
-    let main = git_snap::SnapInput {
+    let main = git_tools::SnapInput {
         repo_path: Path::new(&r.repo_path), branch: r.branch.as_deref(), use_worktree: p.payload.use_worktree,
         base_ref: r.worktree.as_deref(), base_sha: r.base_sha.as_deref(),
     };
-    let mut out = vec![git_snap::snapshot(root, &main)];
+    let mut out = vec![git_tools::snapshot(root, &main)];
     for w in r.attached_worktrees.iter().filter(|w| Some(&w.worktree_path) != r.worktree_path.as_ref()) {
         let Some(branch) = w.branch.as_deref() else { continue };
         let repo_path = Path::new(&w.repo_path);
         let fork = branch_fork_point(root, repo_path, branch, w.base_ref.as_deref());
-        out.push(git_snap::snapshot(root, &git_snap::SnapInput {
+        out.push(git_tools::snapshot(root, &git_tools::SnapInput {
             repo_path, branch: Some(branch), use_worktree: true, base_ref: w.base_ref.as_deref(), base_sha: fork.as_deref(),
         }));
     }
     out.into_iter().flatten().filter(|s| s.is_git && !s.is_empty()).collect()
 }
 
-fn mark(changed: &[git_snap::Snapshot]) -> Option<String> {
+fn mark(changed: &[git_tools::Snapshot]) -> Option<String> {
     let mut marks: Vec<String> = changed.iter().map(|s| util::sha256(json!([s.head_sha, s.diff_hash, s.changed_paths()]).to_string(), 24)).collect();
     if marks.len() < 2 { return marks.pop(); }
     marks.sort();
@@ -217,7 +218,7 @@ mod tests {
     #[test]
     fn a_change_made_while_planning_is_flagged_until_approval_in_every_worktree() {
         use crate::runners::managed_cli::AttachedWorktree;
-        use git_snap::tests::{g, repo_with_worktree};
+        use git_tools::tests::{g, repo_with_worktree};
         let tmp = util::test_root();
         let r = tmp.path();
         let (repo, wt, base) = repo_with_worktree(&r.join("a"), "zeno/plan-a");

@@ -1,7 +1,7 @@
 //! The text a session starts with, and the plan and summary files it leaves behind.
 use super::{ActionProposal, CREATED_BY_TODO_ADE, SessionProposalPayload, records::domain_dir, valid_proposal_id};
 use crate::{
-    brain::providers, i18n::Locale, projects::{self, ProjectRepo}, prompts, task_session::{self, SESSION_DIR}, util,
+    i18n::Locale, projects::{self, ProjectRepo}, prompts, task_session::{self, SESSION_DIR}, util,
 };
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ pub(super) const DESIGN_PLAN_MAX: usize = 8000;
 /// every harvest (not `*.json`, so listings never load it).
 fn session_summary_path(root: &Path, domain: &str, id: &str) -> PathBuf { domain_dir(root, domain).join(format!("{id}.summary.md")) }
 pub(super) fn write_session_summary(root: &Path, domain: &str, id: &str, text: Option<&str>) {
-    let body = text.map(|t| providers::redact_secrets(t).trim().to_string()).unwrap_or_default();
+    let body = text.map(|t| util::redact_secrets(t).trim().to_string()).unwrap_or_default();
     let _ = util::atomic_write(&session_summary_path(root, domain, id), body.as_bytes());
 }
 /// Full final message of the card's session (falls back to the short `result_summary` for cards harvested before

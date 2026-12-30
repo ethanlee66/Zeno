@@ -1,19 +1,9 @@
 //! GitLab/CNB/GitHub read-only APIs and local git activity, including stale-data retention.
-use super::{CollectorState, arr, cfg_bool, cfg_i64, first_present, merge_obj};
-use crate::{runtime, util::{self, Result, s}};
+use super::{CollectorState, cfg_bool, cfg_i64, first_present, merge_obj};
+use crate::{runtime, sources::roots, util::{self, Result, arr, s}};
 use chrono::{Duration, Local};
 use serde_json::{Value, json};
 use std::{collections::{HashMap, HashSet}, env, fs, path::Path, time::Duration as StdDuration};
-
-pub fn roots(cfg: &Value) -> Vec<String> {
-    let mut raw = if cfg["local_repo_roots"].is_string() { vec![cfg["local_repo_roots"].clone()] } else { arr(&cfg["local_repo_roots"]) };
-    raw.push(cfg["local_repo_root"].clone());
-    let mut out = vec![];
-    for p in raw.iter().filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty())) {
-        if !out.iter().any(|x| x == p) { out.push(p.into()); }
-    }
-    out
-}
 
 pub fn scan(root: &Path, roots: &[String], hours: i64) -> Vec<Value> {
     let (mut seen, mut out) = (HashSet::new(), vec![]);

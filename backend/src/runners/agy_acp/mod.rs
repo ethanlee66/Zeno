@@ -9,7 +9,7 @@ use super::{
     trim_opt,
 };
 use crate::{
-    events, prompts, runtime,
+    brain::providers, events, prompts, runtime,
     usage::TokenUsage,
     util::{self, first_str, first_text, s},
 };
@@ -226,7 +226,7 @@ fn close_session(client: &Client, sid: &str) {
 pub(super) fn warm(root: &Path) {
     let root = root.to_path_buf();
     let _ = thread::Builder::new().name("agy-acp-warm".into()).spawn(move || {
-        let Ok(bin) = super::agy::find_binary(&root) else { return };
+        let Ok(bin) = providers::agy::find_binary(&root) else { return };
         let cfg = runtime::config(&root);
         let tasks = s(&cfg["task_runner"]["active"]) == "agy";
         let chat = crate::brain::load(&root, &cfg).is_ok_and(|(_, b)| {
@@ -442,13 +442,13 @@ pub fn execute_turn(
 
 /// Applies the requested model and thinking level; returns the model when the server took it.
 fn select_model(root: &Path, binary: &Path, client: &Client, sid: &str, req: &AcpTurnRequest<'_>) -> Option<String> {
-    let (model, effort) = super::agy::normalize_selection(req.model.as_deref().unwrap_or(""), req.effort.as_deref().unwrap_or(""));
+    let (model, effort) = providers::agy::normalize_selection(req.model.as_deref().unwrap_or(""), req.effort.as_deref().unwrap_or(""));
     let set = |id: &str, value: &str| {
         client.call("session/set_config_option", json!({ "sessionId": sid, "configId": id, "value": value }), CONFIG_TIMEOUT).is_ok()
     };
     let taken = !model.is_empty() && set("model", &model);
     // The server refuses a level the model does not have and stays at the one before.
-    let level = super::agy::launch_effort(root, binary, &model, &effort);
+    let level = providers::agy::launch_effort(root, binary, &model, &effort);
     if !level.is_empty() { set("thought_level", &level); }
     taken.then_some(model)
 }

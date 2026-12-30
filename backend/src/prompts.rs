@@ -554,6 +554,9 @@ pub(crate) fn snapshot_root() -> tempfile::TempDir {
     tmp
 }
 
+/// Engine-side framing of a steer (the stored record keeps the owner's plain text).
+pub(crate) fn steer_engine_text(loc: Locale, text: &str) -> String { format!("{}\n{text}", self::text(loc, "chat.steer_prefix")) }
+
 #[cfg(test)]
 mod tests {
     use super::*;

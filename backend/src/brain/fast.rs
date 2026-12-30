@@ -1,7 +1,7 @@
 //! Fast Brain HTTP/SSE LLM client (OpenAI-compatible, Anthropic, Gemini, Ollama) with Keychain secrets.
 use super::{BrainConfig, FastBrainConfig};
 use crate::{
-    domain_map, events::{array, message_domain, redact}, overview, runtime,
+    domain_map, events::{array, message_domain, redact}, inbox_rows, runtime,
     todos::Todos, usage::{self, TokenUsage, UsageRow}, util::{self, Result, s},
 };
 use serde_json::{Value, json};
@@ -499,7 +499,7 @@ pub(super) fn fallback_digest(root: &Path, cfg: &BrainConfig, domain: &str, sour
     let todos_store = Todos::new(root);
     let reg = todos_store.registry()?;
     let single = reg.resolve(domain);
-    let recent_wechat = overview::wechat_rows(root, 24, 150);
+    let recent_wechat = inbox_rows::wechat_rows(root, 24, 150);
     let mut context_blocks = vec![];
     for d in reg.domains.iter().filter(|d| single.as_deref().is_none_or(|id| d.id == id)) {
         let open_todos: Vec<Value> = todos_store.list(&d.id, false)?.into_iter().take(15)

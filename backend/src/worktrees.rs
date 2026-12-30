@@ -6,15 +6,14 @@
 //! Reclaim flags (`reclaimable` / `reclaim_blockers`), session directories, strays and prunable records come
 //! from [`crate::reclaim`], which owns every destructive step (design §10).
 use crate::{
-    http::Http,
-    merge_watch::{self, git_env, git_out, is_hex_oid},
+    git_tools::{self, git_env, git_out, is_hex_oid, parse_status_z}, http::Http,
+    merge_watch,
     proposals::{self, KIND_TASK_SESSION},
     reclaim,
     runtime,
     todos::Todos,
     util::{self, Result, iso_now},
-    verify::git_snap::parse_status_z,
-};
+    };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -264,7 +263,7 @@ pub(crate) fn receipts(root: &Path, domains: &[String]) -> Result<Vec<Receipt>> 
 /// Merge target for the inventory: `merge_watch`'s remote target, else a local `main` / `master` (no remote).
 pub(crate) fn target(root: &Path, repo: &Path) -> Option<String> {
     merge_watch::target_branch(root, repo).or_else(|| {
-        ["main", "master"].into_iter().find(|b| merge_watch::rev_parse(root, repo, &format!("refs/heads/{b}")).is_some()).map(str::to_string)
+        ["main", "master"].into_iter().find(|b| git_tools::rev_parse(root, repo, &format!("refs/heads/{b}")).is_some()).map(str::to_string)
     })
 }
 
@@ -434,7 +433,7 @@ fn read_repos<'a>(root: &Path, repos: &'a BTreeSet<PathBuf>) -> Vec<(&'a PathBuf
         if !repo.is_dir() { return None; }
         let listed = list_entries(root, repo);
         let target = if listed.is_ok() { target(root, repo) } else { None };
-        let target_commit = target.as_deref().and_then(|t| merge_watch::rev_parse(root, repo, t));
+        let target_commit = target.as_deref().and_then(|t| git_tools::rev_parse(root, repo, t));
         Some(RepoState { listed, target, target_commit })
     };
     std::thread::scope(|s| {

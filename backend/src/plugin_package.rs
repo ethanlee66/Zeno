@@ -1,7 +1,7 @@
 //! Plugin packages (docs/design/collector-plugins.md §6), for collectors (`sync::plugin`) and task runners
 //! (`runners::package`): the uploaded zip, verified completely before anything of it is written or run, the version
 //! folders it is unpacked to, and the masking of what a plugin says.
-use crate::{events, i18n, platform, runtime, sync::arr, util::{self, Result}, wechat_policy};
+use crate::{i18n, platform, runtime, util::{self, Result, arr}, wechat_policy};
 use chrono::Local;
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashSet}, env::consts::{ARCH, OS}, fs, io::{self, Cursor, Read, Write}, path::{Path, PathBuf}};
@@ -37,7 +37,7 @@ impl Kind {
 }
 
 /// Diagnostics written by the plugin (stderr, messages): secrets masked, one line, clipped.
-pub(crate) fn diagnostic(raw: &str, limit: usize) -> String { events::redact(&wechat_policy::redact(raw, "standard"), limit) }
+pub(crate) fn diagnostic(raw: &str, limit: usize) -> String { util::redact(&wechat_policy::redact(raw, "standard"), limit) }
 /// Text meant for the owner to read or copy: secret-looking values masked, links kept, control characters dropped.
 pub(crate) fn owner_text(v: &Value, limit: usize) -> String {
     let raw: String = v.as_str().unwrap_or("").chars().map(|c| if c.is_control() { ' ' } else { c }).collect();

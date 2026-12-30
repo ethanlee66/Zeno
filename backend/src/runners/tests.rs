@@ -1,5 +1,5 @@
 use super::*;
-use crate::{session_store::{runner as store, seed_runner}, testkit::write_exec_script, util};
+use crate::{git_tools::valid_git_ref, session_store::{runner as store, seed_runner}, testkit::write_exec_script, util};
 use serde_json::json;
 use std::fs;
 

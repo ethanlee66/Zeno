@@ -2,13 +2,12 @@
 //! whichever process that is, and only ever moves a record forward.
 use super::store::{self, Checks, Dispatch, State};
 use crate::{
-    brain::providers::redact_secrets,
     proposals::{self, ActionProposal},
     runners::managed_cli,
     session_store::dispatch::Records,
     sessions::queue::SessionQueueView,
     task_session,
-    util::clip_middle,
+    util::{clip_middle, redact_secrets},
     verify::{evidence, git_snap},
 };
 use std::path::Path;

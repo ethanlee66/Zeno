@@ -1,6 +1,9 @@
 //! Every reader handles a source that writes the shared rows, with Slack as the example.
 use super::*;
-use crate::{api::Api, attachments, events, outbox, search, task_session, testkit::{root_with_domains, write_exec_script}, todos::{self, Todos}, triage_ledger};
+use crate::{
+    api::Api, attachments, events, outbox, search, task_session, testkit::{root_with_domains, write_exec_script},
+    todos::{self, Todos}, triage_ledger,
+};
 use serde_json::json;
 
 const AT_ME: &str = "slack:T01ABC-C02XYZ-1766712345-123456";
@@ -64,7 +67,7 @@ fn messages_travel_from_disk_to_the_todo_and_back_inside_their_workspace() {
     let todo = Todos::new(r).list("work", false).unwrap().remove(0);
     assert!(todo.details.iter().any(|d| d.contains("Slack · `#release` · Bob Lee")), "{:?}", todo.details);
     assert_eq!(todo.source_ids, [AT_ME], "the id keeps its case");
-    assert!(crate::overview::converted_for_domain(r, "work").unwrap().contains(AT_ME));
+    assert!(crate::todos::converted_for_domain(r, "work").unwrap().contains(AT_ME));
     let mut ctx = crate::context::Context::new(r);
     let (st, doc) = ctx.query(events::date(), "work", &todo.source_ids[0]).unwrap();
     assert_eq!((st, &doc["message"]["content"], &doc["before"][0]["content"]), (200, &json!("please approve the rollout"), &json!("background chatter nobody asked about")));
@@ -90,7 +93,7 @@ fn todo_text_recognises_every_kind() {
         let tmp = root();
         let store = Todos::new(tmp.path());
         store.add("work", "triage", "P1", "**Task**", &json!({"children": [format!("Source: `{id}`")]})).unwrap();
-        assert!(crate::overview::converted_for_domain(tmp.path(), "work").unwrap().contains(&id));
+        assert!(crate::todos::converted_for_domain(tmp.path(), "work").unwrap().contains(&id));
         assert_eq!(store.add("work", "triage", "P1", "**Same**", &json!({"dedupe_id": id})).unwrap()["already_exists"], true);
         assert!(outbox::channels().contains(&k.kind) && search::channels().contains(&k.kind));
     }

@@ -1,5 +1,5 @@
 //! Per-domain collector configuration; credentials never appear in public collector summaries.
-use crate::{config::{Domain, Domains}, i18n::Locale, util::{self, Result, s}};
+use crate::{config::{Domain, Domains}, i18n::Locale, util::{self, Result, arr, s}};
 use serde_json::{Map, Value, json};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::LazyLock};
 
@@ -622,6 +622,16 @@ pub fn choices(reg: &Domains) -> String {
     if parts.len() < 2 { return parts.join(""); }
     let last = parts.pop().unwrap();
     format!("{} 或 {last}", parts.join("、"))
+}
+
+pub fn roots(cfg: &Value) -> Vec<String> {
+    let mut raw = if cfg["local_repo_roots"].is_string() { vec![cfg["local_repo_roots"].clone()] } else { arr(&cfg["local_repo_roots"]) };
+    raw.push(cfg["local_repo_root"].clone());
+    let mut out = vec![];
+    for p in raw.iter().filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty())) {
+        if !out.iter().any(|x| x == p) { out.push(p.into()); }
+    }
+    out
 }
 
 #[cfg(test)]

@@ -6,13 +6,13 @@ use super::{
     codex_app::{CodexAppError, CodexEventSink, CodexMcpConfig, CodexToolEvent, CodexTurnRequest},
     events::SessionEventRecorder,
     managed_cli::{self, ManagedSessionMeta, TurnOutput},
-    model_cache::{CliModel, ModelList, locked, saved_default_models},
+    model_cache::saved_default_models,
     questions::{Question, choice_text},
     resident::{self, Profile},
     RUNNER_STRIP_ENV, trim_opt, valid_model_token, valid_option_token, worktree_mgr,
 };
 use crate::{
-    brain::providers,
+    brain::providers::{self, codex::{find_binary, runner_cfg}, model_list::{CliModel, ModelList, locked}},
     events::redact,
     i18n::Locale,
     runtime,
@@ -135,28 +135,6 @@ fn cached_codex_models() -> Vec<(String, Option<String>)> {
         *guard = Some((cache_path, mtime, items.clone()));
     }
     items
-}
-
-fn runner_cfg(root: &Path) -> Value {
-    runtime::config(root)["task_runner"]["runners"]["codex"].clone()
-}
-
-pub fn find_binary(root: &Path) -> Result<PathBuf> {
-    let cfg = runner_cfg(root);
-    let configured = s(&cfg["binary"]);
-    if let Some(raw) = trim_opt(Some(&configured)) {
-        return providers::resolve_binary(root, raw)
-            .ok_or_else(|| format!("config/runtime.json 配置的 codex binary 不存在：{}", expand(raw).display()));
-    }
-    if let Some(doc) = util::read_json_opt(&root.join("config/brain.json")).ok().flatten()
-        && s(&doc["provider"]).trim().eq_ignore_ascii_case("codex")
-        && let Some(raw) = trim_opt(doc["binary"].as_str())
-    {
-        return providers::resolve_binary(root, raw)
-            .ok_or_else(|| format!("config/brain.json 配置的 codex binary 不存在：{}", expand(raw).display()));
-    }
-    providers::resolve_binary(root, "codex")
-        .ok_or_else(|| "未找到 codex CLI（已检查 PATH 与常用目录），请先安装 Codex CLI，或在「设置 → 常规 → 网络与快捷键」补充额外 PATH，或在 config/runtime.json 配置 task_runner.runners.codex.binary".into())
 }
 
 /// Efforts offered while a model's own list is unknown.

@@ -6,7 +6,7 @@
 //!   `git push` is locked ([`push_lock_env`]).
 //! * [`stats`] compares the predictions with what the owner really sent, per domain.
 use crate::i18n::Locale;
-use crate::{brain::providers, prompts, util::{self, Result}};
+use crate::{prompts, util::{self, Result}};
 use fancy_regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ pub struct NextInput {
 }
 
 fn one_line(raw: &str) -> String {
-    providers::redact_secrets(&raw.split_whitespace().collect::<Vec<_>>().join(" "))
+    util::redact_secrets(&raw.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 fn parse(raw: &str) -> Option<NextInput> {
@@ -140,7 +140,7 @@ pub fn card_authorizes_release(title: &str, prompt: &str) -> bool {
 pub fn push_lock_env(root: &Path, repos: &[PathBuf]) -> BTreeMap<String, String> {
     let mut pairs = vec![("url.zeno-push-locked://.pushInsteadOf".to_string(), String::new())];
     for repo in repos {
-        let out = crate::merge_watch::git_out(root, repo, &["config", "--name-only", "--get-regexp", r"^remote\..*\.pushurl$"], 5.0);
+        let out = crate::git_tools::git_out(root, repo, &["config", "--name-only", "--get-regexp", r"^remote\..*\.pushurl$"], 5.0);
         for key in out.stdout.lines().map(str::trim).filter(|k| !k.is_empty()) {
             if !pairs.iter().any(|(k, _)| k == key) { pairs.push((key.to_string(), String::new())); }
         }

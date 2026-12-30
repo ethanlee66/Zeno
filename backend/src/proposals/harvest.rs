@@ -6,7 +6,7 @@ use super::{
     save_proposal,
 };
 use crate::{
-    artifacts, brain::providers, events, i18n::Locale, projects, runners::{self, SessionSnapshot, SessionState},
+    artifacts, events, i18n::Locale, projects, runners::{self, SessionSnapshot, SessionState},
     task_session, todos::Todos, util::{self, Result, clip, iso_now},
 };
 use serde_json::{Value, json};
@@ -201,7 +201,7 @@ fn parse_finished_snapshot(snap: &SessionSnapshot, executed_at: &str) -> Option<
     external_refs.truncate(10);
     let latest_text = assistant_text.or_else(|| {
         (snap.state == SessionState::Failed)
-            .then(|| snap.error.as_deref().map(|e| providers::redact_secrets(e).trim().to_string()).filter(|e| !e.is_empty()))
+            .then(|| snap.error.as_deref().map(|e| util::redact_secrets(e).trim().to_string()).filter(|e| !e.is_empty()))
             .flatten()
     });
     Some(ParsedSessionResult {
@@ -218,15 +218,15 @@ fn parse_finished_snapshot(snap: &SessionSnapshot, executed_at: &str) -> Option<
 }
 
 /// Best-effort: pins the session branch tip (and its fork point when unknown: the commit the branch was created at,
-/// see [`crate::merge_watch::branch_fork_point`]); git failures are ignored. A base pinned at approval is corrected
+/// see [`crate::git_tools::branch_fork_point`]); git failures are ignored. A base pinned at approval is corrected
 /// by the first verification round (`verify::process`), never here.
 fn pin_session_shas(root: &Path, r: &mut SessionExecutionReceipt) {
     let repo = PathBuf::from(&r.repo_path);
     if r.head_sha.is_none() && let Some(b) = non_empty_str(r.branch.as_deref()) {
-        r.head_sha = crate::merge_watch::rev_parse(root, &repo, &format!("refs/heads/{b}"));
+        r.head_sha = crate::git_tools::rev_parse(root, &repo, &format!("refs/heads/{b}"));
     }
     if r.base_sha.is_none() && r.head_sha.is_some() && let Some(b) = non_empty_str(r.branch.as_deref()) {
-        r.base_sha = crate::merge_watch::branch_fork_point(root, &repo, b, non_empty_str(r.worktree.as_deref()));
+        r.base_sha = crate::git_tools::branch_fork_point(root, &repo, b, non_empty_str(r.worktree.as_deref()));
     }
 }
 
@@ -269,7 +269,7 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, turn: u32, parsed: &Pars
         && parsed.latest_text.as_deref().is_some_and(|t| !t.trim().is_empty());
     if design_ready {
         r.design_phase = Some("design_ready".into());
-        let plan = parsed.latest_text.as_deref().map(|t| clip(&providers::redact_secrets(t), DESIGN_PLAN_MAX)).unwrap_or_default();
+        let plan = parsed.latest_text.as_deref().map(|t| clip(&util::redact_secrets(t), DESIGN_PLAN_MAX)).unwrap_or_default();
         let _ = util::atomic_write(&design_plan_path(root, domain, id), plan.as_bytes());
     } else {
         write_session_summary(root, domain, id, parsed.latest_text.as_deref());

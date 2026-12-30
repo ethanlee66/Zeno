@@ -124,7 +124,7 @@ fn hand_off_scope(root: &Path, turn: &TurnBinding) -> Option<Scope> {
 /// Dispatches the hand-off to the turn's to-do, else to a new child topic. The owner's click is the authorisation, so
 /// there is no checklist to ask for.
 pub fn hand_off(root: &Path, h: HandOff) -> Result<Dispatch> {
-    let request = crate::brain::providers::redact_secrets(h.message.trim());
+    let request = crate::util::redact_secrets(h.message.trim());
     let scope = hand_off_scope(root, h.turn);
     let (target, title) = match &scope {
         Some(sc) => (store::Target::of(sc), String::new()),

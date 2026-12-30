@@ -1,23 +1,24 @@
 //! Check commands of a repository, named in the closing self-check of code task sessions: the owner's list
 //! (`config/repos.json` → `verify.gates`) first, else fixed safe presets found in the checkout. Zeno only names them;
 //! the session runs them.
+use crate::git_tools;
 use serde_json::Value;
 use std::{fs, path::Path};
 
 const MAX_AUTO_GATES: usize = 4;
 
 fn read_package_scripts(dir: &Path) -> Option<serde_json::Map<String, Value>> {
-    let raw = super::git_snap::read_small(dir, "package.json", 1_000_000)?;
+    let raw = git_tools::read_small(dir, "package.json", 1_000_000)?;
     serde_json::from_slice::<Value>(&raw).ok()?["scripts"].as_object().cloned()
 }
 fn candidate_dirs(wt: &Path, marker: &str) -> Vec<String> {
     let mut out = vec![];
-    if super::git_snap::safe_regular_file(wt, marker).is_some() { out.push(".".to_string()); }
+    if git_tools::safe_regular_file(wt, marker).is_some() { out.push(".".to_string()); }
     let mut subs: Vec<String> = fs::read_dir(wt).into_iter().flatten().flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| e.file_name().to_str().map(str::to_string))
         .filter(|n| !n.starts_with('.') && !matches!(n.as_str(), "node_modules" | "target" | "dist" | "build" | "vendor"))
-        .filter(|n| super::git_snap::safe_regular_file(&wt.join(n), marker).is_some())
+        .filter(|n| git_tools::safe_regular_file(&wt.join(n), marker).is_some())
         .collect();
     subs.sort();
     out.extend(subs);
@@ -28,7 +29,7 @@ fn candidate_dirs(wt: &Path, marker: &str) -> Vec<String> {
 /// `windows`: no `scripts/check.sh` preset — Windows cannot execute a shell script directly (os error 193).
 fn auto_detect_commands(wt: &Path, windows: bool) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    if !windows && super::git_snap::safe_regular_file(wt, "scripts/check.sh").is_some() { out.push("./scripts/check.sh".into()); }
+    if !windows && git_tools::safe_regular_file(wt, "scripts/check.sh").is_some() { out.push("./scripts/check.sh".into()); }
     for dir in candidate_dirs(wt, "Cargo.toml").into_iter().take(2) {
         out.push(if dir == "." { "cargo test --no-fail-fast".into() } else { format!("cargo test --no-fail-fast --manifest-path {dir}/Cargo.toml") });
     }

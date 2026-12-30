@@ -207,7 +207,7 @@ pub trait TaskRunner: Send + Sync {
 - **存放根路径**：`<Zeno state dir>/worktrees/`（测试中在 `<root>/worktrees/`），目录结构 `<worktree_root>/<repo-slug>/<branch-slug>-<short-id>/`。
 - **创建流程**：
   1. 校验 `base_ref` 与 `branch`（均过 `valid_git_ref`）；未指定 `branch` 时按标题生成安全分支名 `zeno/<slug>-<short-id>`；
-  2. 执行 `git -C <repo_path> worktree add -b <branch> <target_dir> <base_ref>`（复用 `merge_watch::git_env` 安全环境，防止触发恶意 git hook/pager）；
+  2. 执行 `git -C <repo_path> worktree add -b <branch> <target_dir> <base_ref>`（复用 `git_tools::git_env` 安全环境，防止触发恶意 git hook/pager）；
   3. 创建成功即把 `worktree_path`、`branch`、`base_ref` 写入 `StartSessionResult` 与回执。
 - **盘点与回收**：
   - `backend/src/worktrees.rs` 与 `backend/src/reclaim.rs` 不再硬编码单一路径，而是从 `RunnerRegistry::all_worktree_roots(root)` 收集所有托管根目录（始终包含 Zeno 自管目录，以及任何声明了 `worktree_root` 的外部插件目录）。

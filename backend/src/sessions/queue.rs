@@ -14,7 +14,6 @@
 use super::{Scope, steer};
 use crate::{
     http::Http,
-    brain::providers,
     dispatch,
     i18n::Locale,
     todo_card,
@@ -229,7 +228,7 @@ fn extract_attachment_names(root: &Path, domain: &str, body: &Value) -> Vec<Stri
 fn build_item(root: &Path, scope: &Scope, body: &Value) -> std::result::Result<QueuedTurnItem, Http> {
     let has_inputs = body.get("inputs").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
         || body.get("extra_inputs").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
-    let mut text = providers::redact_secrets(s(&body["message"]).trim());
+    let mut text = util::redact_secrets(s(&body["message"]).trim());
     if text.is_empty() {
         if !has_inputs {
             return Err(crate::http::error(400, "消息内容不能为空"));

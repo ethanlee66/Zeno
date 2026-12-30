@@ -6,11 +6,10 @@
 //! verified, while non-code tasks and `plan_only` turns are never flagged.
 use super::{git_snap, policy};
 use crate::{
-    brain::providers::redact_secrets,
     proposals::ActionProposal,
     session_store::runner as runner_store,
     task_session,
-    util::{self, clip},
+    util::{self, clip, redact_secrets},
 };
 use fancy_regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -527,12 +526,11 @@ fn find_following_pass_result<'a>(lines: &[&'a str], start: usize) -> Option<&'a
 mod tests {
     use super::*;
     use crate::{
-        i18n::Locale,
+        git_tools::tests::{g, repo_with_worktree}, i18n::Locale,
         next_input,
         proposals::{ActionProposal, SessionExecutionReceipt, SessionProposalPayload},
         session_store, task_session,
-        verify::git_snap::tests::{g, repo_with_worktree},
-    };
+        };
     use serde_json::json;
     use std::fs;
 

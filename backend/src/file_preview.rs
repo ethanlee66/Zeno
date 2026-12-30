@@ -220,7 +220,7 @@ fn load_target(root: &Path, params: &[(String, String)]) -> std::result::Result<
 pub fn serve_raw(root: &Path, params: &[(String, String)]) -> std::result::Result<RawServed, (u16, &'static str)> {
     let loaded = load_target(root, params)?;
     let want_inline = flag(params, "inline");
-    if let Some(img_mime) = chat_attachments::sniff_mime(&loaded.bytes) {
+    if let Some(img_mime) = util::sniff_mime(&loaded.bytes) {
         return Ok(RawServed {
             mime: img_mime,
             bytes: loaded.bytes,
@@ -395,7 +395,7 @@ pub fn preview_api(root: &Path, params: &[(String, String)]) -> util::Result<Htt
     let ext = meta.ext.clone();
 
     // 1. Magic-byte raster image: O(1) 32-byte header inspection (avoids reading & hashing 20 MB twice!).
-    if let Some(img_mime) = chat_attachments::sniff_mime(&head) {
+    if let Some(img_mime) = util::sniff_mime(&head) {
         return Ok((
             200,
             json!({

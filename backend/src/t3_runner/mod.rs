@@ -6,10 +6,10 @@ pub use stop::stop;
 
 use crate::{
     events::redact,
-    runners::{
+    git_tools::valid_git_ref, runners::{
         DefaultModelSelection, MAX_STATUS_MESSAGES, ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
         RUNNER_STRIP_ENV, RunnerCapabilities, SessionMessage, SessionSnapshot, SessionState, StartSessionRequest,
-        parse_json_output, trim_opt, valid_git_ref, valid_model_token, valid_option_token,
+        parse_json_output, trim_opt, valid_model_token, valid_option_token,
         valid_session_id,
     },
     runtime,

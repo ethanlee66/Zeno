@@ -4,7 +4,7 @@ use super::{
     strip_choice_block, text::{clip, compact_ts_short, one_line},
 };
 use crate::{
-    brain::{self, fast, providers}, events::{self, redact}, i18n::Locale, prompts,
+    brain::{self, fast}, events::{self, redact}, i18n::Locale, prompts,
     session_store::{self, chat as store_chat}, util::{self, iso_now},
 };
 use std::path::Path;
@@ -72,7 +72,7 @@ fn try_llm_compact_summary(root: &Path, existing: Option<&str>, dropped: &[ChatR
     if digest.is_empty() { return None; }
     let (sys, prompt) = compact_messages(loc, existing, &digest);
     let resp = fast::complete_chat(root, &cfg.fast_brain, &sys, &[fast::ChatTurnMessage::user(prompt)], &[]).ok()?;
-    let cleaned = providers::redact_secrets(resp.text.trim());
+    let cleaned = util::redact_secrets(resp.text.trim());
     (!cleaned.is_empty()).then(|| trim_summary_to_budget(&cleaned, ROLLING_SUMMARY_MAX_CHARS))
 }
 

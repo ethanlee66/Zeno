@@ -5,11 +5,10 @@
 //! nothing gets lost: when the turn ends, is stopped or dies first, the message is simply the next one.
 use super::{Scope, meta_scope, queue, speaker_of};
 use crate::{
-    chat::steer_engine_text,
     chat_attachments::reply_images,
     events,
     next_input::{self, VIA_CARD, VIA_OWNER},
-    prompts,
+    prompts::{self, steer_engine_text},
     proposals::{self, Speaker},
     runners::{SessionState, events::SessionEventRecorder, managed_cli::{self, ManagedSessionMeta}, resident::Steers},
     runtime,

@@ -7,8 +7,7 @@
 //! Session directories are removed only when their canonical path is exactly
 //! `<workspace root>/<domain>/<proposal_id>`; archived deliverables in the data root are untouched.
 use crate::{
-    http::Http,
-    merge_watch::{self, git_out, is_hex_oid, parse_ts},
+    git_tools::{self, git_out, is_hex_oid, parse_ts}, http::Http,
     projects,
     proposals::{self, KIND_TASK_SESSION, SessionExecutionReceipt},
     runners,
@@ -411,7 +410,7 @@ fn plan_worktree(root: &Path, ctx: &Ctx, sc: &Scope, repo_path: &str, path: &str
     if !under_managed_root { return Err(skip("outside_worktree_root")); }
     if e.prunable { return Err(skip("prunable")); }
     if !real_dir(&want) { return Err(skip("missing")); }
-    if e.head.as_deref() != Some(head) || merge_watch::rev_parse(root, &want, "HEAD").as_deref() != Some(head) { return Err(skip("head_changed")); }
+    if e.head.as_deref() != Some(head) || git_tools::rev_parse(root, &want, "HEAD").as_deref() != Some(head) { return Err(skip("head_changed")); }
     let mut matched = BTreeSet::new();
     let link = worktrees::link_entries(&all, &repo, &entries, &paths, &mut matched)[k];
     let receipt = link.map(|(i, _)| &all[i]);
@@ -518,7 +517,7 @@ struct Ignored { count: usize, total_bytes: u64, entries: Vec<IgnoredEntry>, tru
 fn ignored_files(root: &Path, wt: &Path) -> Option<Ignored> {
     let out = git_out(root, wt, &["--no-optional-locks", "status", "--ignored", "--porcelain=v1", "-z"], STATUS_SECS);
     if out.code != 0 { return None; }
-    let mut entries: Vec<IgnoredEntry> = crate::verify::git_snap::parse_status_z(&out.stdout).into_iter().filter(|f| f.code == "!!").map(|f| {
+    let mut entries: Vec<IgnoredEntry> = crate::git_tools::parse_status_z(&out.stdout).into_iter().filter(|f| f.code == "!!").map(|f| {
         let dir = f.path.ends_with('/');
         let rel = f.path.trim_end_matches('/');
         let bytes = if rel.split('/').any(|s| s == "..") { 0 } else { tree_bytes(&wt.join(rel)) };
@@ -651,7 +650,7 @@ fn exec_worktree(root: &Path, ctx: &Ctx, sc: &Scope, out: &mut Outcome, (repo_pa
     let freed = estimate_bytes(root, &p.path).unwrap_or(0);
     // 1) Archive ref (kept forever; the commit stays reachable after the branch is deleted).
     let mut name = p.archive_ref.clone();
-    let existing = |n: &str| merge_watch::rev_parse(root, &p.repo, n);
+    let existing = |n: &str| git_tools::rev_parse(root, &p.repo, n);
     match existing(&name) {
         Some(v) if v == p.head => {}
         Some(_) => {

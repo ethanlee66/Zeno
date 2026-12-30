@@ -1,5 +1,8 @@
 use super::*;
-use crate::{chat_rows, external_refs::{collector_doc, snapshot_items}, overview, signals::{OpenChats, Signals}, sources, todos::Todos, triage_ledger};
+use crate::{
+    chat_rows, external_refs::{collector_doc, snapshot_items}, inbox_rows, signals::{OpenChats, Signals}, sources,
+    todos::{self, Todos}, triage_ledger,
+};
 use indexmap::IndexSet;
 use std::collections::{BTreeMap, HashSet};
 
@@ -49,7 +52,7 @@ pub(super) fn scan(root: &Path, reg: &Domains, collectors: &[sources::Collector]
     }).collect();
     let reviewed = triage_ledger::reviewed_by_domain(root);
     let converted: BTreeMap<_, _> = reg.domains.iter().map(|d| {
-        (&d.id, overview::converted_for_domain(root, &d.id).unwrap_or_default())
+        (&d.id, todos::converted_for_domain(root, &d.id).unwrap_or_default())
     }).collect();
     let mut out = Scan::default();
     let mut add = |row: &Value, ch: &'static str, ts_key: &str, domain: Option<String>| {
@@ -77,11 +80,11 @@ pub(super) fn scan(root: &Path, reg: &Domains, collectors: &[sources::Collector]
     for col in collectors.iter().filter(|c| c.enabled()) {
         match col.kind.as_str() {
             "feishu" => {
-                for row in array(&overview::feishu(root, &col.inbox, 2)["window_messages"]).iter().rev() {
+                for row in array(&inbox_rows::feishu(root, &col.inbox, 2)["window_messages"]).iter().rev() {
                     add(row, "feishu", "create_time", Some(col.domain.clone()));
                 }
             }
-            "wecom" => for row in overview::wecom_rows(root, &col.out_rel(), 24) { add(&row, "wecom", "received_at", Some(col.domain.clone())); },
+            "wecom" => for row in inbox_rows::wecom_rows(root, &col.out_rel(), 24) { add(&row, "wecom", "received_at", Some(col.domain.clone())); },
             "mail" => {
                 let doc = util::read_json(&root.join(col.out_rel()).join("latest.json"));
                 for row in array(&doc["messages"]).iter().filter(|r| crate::sync::mail::is_recent(r, crate::sync::mail::TRIAGE_HOURS)) {
@@ -97,7 +100,7 @@ pub(super) fn scan(root: &Path, reg: &Domains, collectors: &[sources::Collector]
             }
         }
     }
-    for row in overview::wechat_rows(root, 24, 1000) { add(&row, "wechat", "timestamp", message_domain(reg, &row["domain"])); }
+    for row in inbox_rows::wechat_rows(root, 24, 1000) { add(&row, "wechat", "timestamp", message_domain(reg, &row["domain"])); }
     // Old timestamps must not shorten the quiet period of a live conversation.
     // Defer the whole history batch, including its prescreen acknowledgement.
     for col in collectors.iter().filter(|c| c.enabled() && c.kind == "feishu") {
@@ -139,7 +142,7 @@ pub(super) fn send_batch(root: &Path, domain: &str, items: &[Held], manual: bool
     );
     let mut left: HashSet<String> = items.iter().map(|h| h.id.clone()).collect();
     if sent && let Some(reviewed) = triage_ledger::reviewed_after_commit(root, &id, domain) {
-        let converted = overview::converted_for_domain(root, domain).unwrap_or_default();
+        let converted = todos::converted_for_domain(root, domain).unwrap_or_default();
         for h in items {
             if reviewed.contains(&h.id) || converted.contains(&h.message_id) { left.remove(&h.id); }
         }

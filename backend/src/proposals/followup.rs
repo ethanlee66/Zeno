@@ -446,7 +446,7 @@ pub fn attach_proposal_worktree(
             r.base_sha = clean_base
                 .as_deref()
                 .or(repo.is_git.then_some("HEAD"))
-                .and_then(|b| crate::merge_watch::rev_parse(root, Path::new(&repo.path), b));
+                .and_then(|b| crate::git_tools::rev_parse(root, Path::new(&repo.path), b));
             if r.inputs_dir.is_none()
                 && let Some(sdir) = r.session_dir.as_deref()
             {
@@ -471,7 +471,7 @@ pub fn attach_proposal_worktree(
             r.worktree_path = None;
             r.branch = None;
             r.worktree = None;
-            r.base_sha = started.or_else(|| crate::merge_watch::rev_parse(root, Path::new(repo.is_git.then_some(&repo.path)?), "HEAD"));
+            r.base_sha = started.or_else(|| crate::git_tools::rev_parse(root, Path::new(repo.is_git.then_some(&repo.path)?), "HEAD"));
         }
     }
     doc.content_hash = compute_content_hash(domain, &doc.payload);

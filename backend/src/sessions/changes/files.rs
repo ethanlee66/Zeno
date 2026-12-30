@@ -1,6 +1,6 @@
 //! The changed files of a [`Range`] and the diff of one of them.
 use super::{compare::Range, git};
-use crate::verify::git_snap::{parse_status_z, read_small, safe_regular_file};
+use crate::git_tools::{parse_status_z, read_small, safe_regular_file};
 use serde::Serialize;
 use std::{collections::{BTreeMap, HashSet}, fs, io::Read, path::Path, time::UNIX_EPOCH};
 

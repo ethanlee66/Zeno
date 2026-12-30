@@ -1,8 +1,8 @@
 //! Local pictures a reply refers to (`![…](/path/a.png)` or `[a.png](file:///…)`). They are copied into the session's
 //! attachments when the reply is stored: the console and the phone then load them by id, no route takes a path, and a
 //! screenshot that is deleted or overwritten later stays what the reply showed.
-use super::{lookup, meta_path, session_dir, sniff_mime, store_image, touch};
-use crate::{events, local_path, platform, session_store::images as stored, util};
+use super::{lookup, meta_path, session_dir, store_image, touch};
+use crate::{events, local_path, platform, session_store::images as stored, util::{self, sniff_mime}};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, io::Read as _, path::Path};
 

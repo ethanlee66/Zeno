@@ -654,7 +654,7 @@ JSON
         let tid = s(&Todos::new(r).add("work", "triage", "P1", "取单接口去重", &json!({})).unwrap()["todo"]["id"]);
         let code = r.join("code/svc");
         fs::create_dir_all(&code).unwrap();
-        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] { crate::verify::git_snap::tests::g(&code, args); }
+        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] { crate::git_tools::tests::g(&code, args); }
         write_repos(r, json!([{"workspace": "work", "name": "svc", "path": code}]));
         let fake = write_exec_script(r, "fake-agy.sh", "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then echo 'gemini-4-neon'; exit 0; fi\ncat > /dev/null\ncat <<'JSON'\n{\"event\":\"init\",\"init\":{\"conversation_id\":\"conv-1\"}}\n{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"好了。\"}}\nJSON\n");
         util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "agy", "runners": {"agy": {"binary": fake}}}})).unwrap();
@@ -689,7 +689,7 @@ JSON
         let r = tmp.path();
         let code = r.join("code/svc");
         fs::create_dir_all(&code).unwrap();
-        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] { crate::verify::git_snap::tests::g(&code, args); }
+        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] { crate::git_tools::tests::g(&code, args); }
         write_repos(r, json!([{"workspace": "work", "name": "svc", "path": code}]));
         let log = r.join("turns.log");
         let fake = write_exec_script(r, "fake-agy.sh", &format!("#!/bin/sh\nif [ \"$1\" = \"models\" ]; then echo 'gemini-4-neon'; exit 0; fi\ncat > '{}'\ncat <<'JSON'\n{{\"event\":\"init\",\"init\":{{\"conversation_id\":\"conv-1\"}}}}\n{{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",\"response\":\"好了。\"}}}}\nJSON\n", log.display()));

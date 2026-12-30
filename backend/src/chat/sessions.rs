@@ -5,7 +5,7 @@ use super::{
     records::NativeHandle, rewind, runs::{active_run, active_run_logs, with_coord}, session_running, text::one_line, valid_session_id,
 };
 use crate::{
-    brain::providers, chat_attachments::{self, reply_images}, chat_permissions, chat_queue, chat_runlog::RunLog, events::{self, redact},
+    chat_attachments::{self, reply_images}, chat_permissions, chat_queue, chat_runlog::RunLog, events::{self, redact},
     http::Http, i18n::Locale, session_store::{self, chat as store_chat}, todos::Todos,
     util::{self, Lock, Result, iso_now, s},
 };
@@ -154,7 +154,7 @@ fn main_event_record(root: &Path, session_id: &str, input: MainEventInput, now_i
         (false, true) => title.into(),
         _ => body.into(),
     };
-    let content = providers::redact_secrets(&content);
+    let content = util::redact_secrets(&content);
     Some(ChatRecord {
         role: "system_event".into(), images: reply_images::capture(root, session_id, &content), content, at: now_iso.into(),
         proposal_ids: input.proposal_ids, channel: Some("system".into()),
@@ -205,7 +205,7 @@ pub(super) fn sweep_main_attachments(root: &Path) {
 fn live_session_title(log: &RunLog) -> String {
     if log.session_id == MAIN_SESSION_ID { return "Zeno 主会话".into(); }
     let raw = s(&log.user["text"]);
-    if !raw.trim().is_empty() { return one_line(&providers::redact_secrets(&raw), 40); }
+    if !raw.trim().is_empty() { return one_line(&util::redact_secrets(&raw), 40); }
     if let Some(name) = log.user["attachments"].as_array().and_then(|a| a.first()).map(|v| s(&v["name"])).filter(|n| !n.trim().is_empty()) {
         return one_line(&name, 40);
     }

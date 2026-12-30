@@ -9,7 +9,7 @@ use super::{
     trim_opt,
 };
 use crate::{
-    events, runtime,
+    brain::providers, events, runtime,
     usage::TokenUsage,
     util::{first_str, first_text, s},
 };
@@ -121,7 +121,7 @@ pub(super) fn warm(root: &Path) {
     let root = root.to_path_buf();
     let _ = thread::Builder::new().name("codex-app-warm".into()).spawn(move || {
         if s(&runtime::config(&root)["task_runner"]["active"]) != "codex" { return; }
-        let Ok(bin) = super::codex::find_binary(&root) else { return };
+        let Ok(bin) = providers::codex::find_binary(&root) else { return };
         if let Err(e) = lease(&root, &bin, Profile::PushLocked) {
             events::eprint("warn", &format!("codex app-server warm-up skipped: {e}"));
         }

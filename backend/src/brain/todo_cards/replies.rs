@@ -1,6 +1,6 @@
 //! Whether the owner has answered in the original chat. Rules decide, no model (docs/design/todo-card.md §5).
 use super::{Workspace, micros, row_time, tidy_text};
-use crate::{chat_rows, events::{self, array}, evidence, overview, todo_card::{Entry, Replied}, todos::Todo, util::{self, s}};
+use crate::{chat_rows, events::{self, array}, evidence, inbox_rows, todo_card::{Entry, Replied}, todos::Todo, util::{self, s}};
 use chrono::Local;
 use serde_json::Value;
 
@@ -28,8 +28,8 @@ impl Workspace<'_> {
 
     /// The owner's messages of the last [`REPLY_HOURS`] in this workspace.
     pub(super) fn own_messages(&self) -> Vec<Value> {
-        let mut rows = array(&overview::feishu(self.root, self.inbox, (REPLY_HOURS / 24) as usize)["window_messages"]).to_vec();
-        rows.extend(overview::wechat_rows(self.root, REPLY_HOURS, 1000).into_iter().filter(|r| events::message_domain(self.reg, &r["domain"]).as_deref() == Some(self.id)));
+        let mut rows = array(&inbox_rows::feishu(self.root, self.inbox, (REPLY_HOURS / 24) as usize)["window_messages"]).to_vec();
+        rows.extend(inbox_rows::wechat_rows(self.root, REPLY_HOURS, 1000).into_iter().filter(|r| events::message_domain(self.reg, &r["domain"]).as_deref() == Some(self.id)));
         rows.extend(chat_rows::recent(self.root, self.inbox, REPLY_HOURS).into_iter().map(|(_, r)| r));
         rows.retain(|r| self.mine(r));
         rows

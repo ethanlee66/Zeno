@@ -2,9 +2,11 @@
 mod history;
 use super::{BrainConfig, fast, oneshot::{self, Session}, providers};
 use crate::{
-    events::{self, array, date, message_domain, object}, external_refs::{ExternalTracker, SnapshotItem, collector_doc, snapshot_items}, i18n::{self, Locale},
-    memory::TriageMemory, overview, prompts, proposals, signals::{OpenChats, Signals}, sources::{self, Collector},
-    todos::{self, Todo, Todos}, triage_ledger, usage::{TokenUsage, TriageAttempt, TriageStats}, util::{self, Lock, Result, s},
+    events::{self, array, date, message_domain, object},
+    external_refs::{ExternalTracker, SnapshotItem, collector_doc, snapshot_items}, i18n::{self, Locale},
+    inbox_rows, memory::TriageMemory, prompts, proposals, signals::{OpenChats, Signals}, sources::{self, Collector},
+    todos::{self, Todo, Todos}, triage_ledger, usage::{TokenUsage, TriageAttempt, TriageStats},
+    util::{self, Lock, Result, s},
 };
 use chrono::{Duration, Local};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -558,7 +560,7 @@ fn triage_with(
     let mut all_todos = todos_store.list(&dom_id, true)?;
     let mut open_todos: Vec<Todo> = all_todos.iter().filter(|t| !t.done).cloned().collect();
     let open_chats = OpenChats::new(&open_todos);
-    let converted = overview::converted_for_domain(root, &dom_id)?;
+    let converted = todos::converted_for_domain(root, &dom_id)?;
     let reviewed = triage_ledger::reviewed_ids(root, &dom_id);
     let (mut auto_filtered, mut eligible, mut seen) = (vec![], vec![], HashSet::new());
 
@@ -582,20 +584,20 @@ fn triage_with(
             at_me: signals.is_at_me(row, src), content: s(&row["content"]), ..Default::default()
         });
     };
-    for row in overview::wechat_rows(root, 24, 1000) {
+    for row in inbox_rows::wechat_rows(root, 24, 1000) {
         if message_domain(&reg, &row["domain"]).as_deref() == Some(dom_id.as_str()) {
             let dir = s(&row["direction"]);
             ingest(&row, "wechat", "微信", "timestamp", dir);
         }
     }
     for _col in cols.iter().filter(|c| c.domain == dom_id && c.enabled() && c.kind == "feishu") {
-        let latest = overview::feishu(root, &dom_spec.inbox, 2);
+        let latest = inbox_rows::feishu(root, &dom_spec.inbox, 2);
         for row in array(&latest["window_messages"]).iter().rev() {
             ingest(row, "feishu", "飞书", "create_time", if signals.is_self(row) { "out" } else { "in" }.into());
         }
     }
     for col in cols.iter().filter(|c| c.domain == dom_id && c.enabled() && c.kind == "wecom") {
-        for row in overview::wecom_rows(root, &col.out_rel(), 24) {
+        for row in inbox_rows::wecom_rows(root, &col.out_rel(), 24) {
             let dir = s(&row["direction"]);
             ingest(&row, "wecom", "企微", "received_at", dir);
         }

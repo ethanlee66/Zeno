@@ -1,6 +1,6 @@
 use super::*;
 use super::{access::{agy_binding_warning_at, claude_scope_rules, home_dir}, chat::{CLAUDE_CHAT_TOOLS, chat_timeout}, invoke::{batch_argv_rejects, push_opencode_prompt}, parse::StreamLineDecoder};
-use crate::brain::{ChatPermissionMode, scope_paths};
+use crate::{brain::{ChatPermissionMode, scope_paths}, util::{self, redact_secrets}};
 use std::time::Duration;
 
 #[test]
@@ -545,7 +545,7 @@ fn real_cli_reads_staged_chat_image() {
     std::fs::create_dir_all(r.join("backend/target/release")).unwrap();
     std::os::unix::fs::symlink(Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/zeno-mcp"), r.join("backend/target/release/zeno-mcp")).unwrap();
     let bytes = std::fs::read(&src).unwrap();
-    let img = ca::IncomingImage { name: "synthetic.png".into(), mime: ca::sniff_mime(&bytes).unwrap(), bytes };
+    let img = ca::IncomingImage { name: "synthetic.png".into(), mime: util::sniff_mime(&bytes).unwrap(), bytes };
     let stored = ca::store(r, "s_realimg1", vec![img]).unwrap();
     let staged = ca::stage(&stored, "s_realimg1").unwrap().unwrap();
     let line = ca::prompt_line("synthetic.png", &staged.files[0].path);

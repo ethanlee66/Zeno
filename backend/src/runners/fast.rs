@@ -14,10 +14,9 @@ use crate::{
     api::Api,
     brain::{self, BrainConfig, FastBrainConfig, fast::{self, ChatToolDef, ChatTurnMessage, ImagePart}},
     doc_extract::{self, Ooxml, PdfText, ZIP_MAGIC},
-    chat::steer_engine_text,
     events::redact,
     mcp::{self, binding::McpBinding},
-    sessions::steer::TurnSteers,
+    prompts::steer_engine_text, sessions::steer::TurnSteers,
     usage::TokenUsage,
     util::{self, Result, s},
 };

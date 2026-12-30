@@ -840,7 +840,7 @@ fn default_worktree_base_ref_prefers_local_branch_when_ahead_of_origin() {
     fs::write(repo_path.join("a.txt"), "v1\n").unwrap();
     run(&["add", "a.txt"]);
     run(&["commit", "-m", "init"]);
-    let c1 = crate::merge_watch::rev_parse(r, repo_path, "HEAD").unwrap();
+    let c1 = crate::git_tools::rev_parse(r, repo_path, "HEAD").unwrap();
     run(&["update-ref", "refs/remotes/origin/main", &c1]);
 
     let repo = ProjectRepo {
@@ -857,7 +857,7 @@ fn default_worktree_base_ref_prefers_local_branch_when_ahead_of_origin() {
     assert_eq!(default_worktree_base_ref(r, &repo), "main");
 
     // Local main behind origin/main: stays on origin/main.
-    let c2 = crate::merge_watch::rev_parse(r, repo_path, "HEAD").unwrap();
+    let c2 = crate::git_tools::rev_parse(r, repo_path, "HEAD").unwrap();
     run(&["update-ref", "refs/remotes/origin/main", &c2]);
     run(&["reset", "--hard", &c1]);
     assert_eq!(default_worktree_base_ref(r, &repo), "origin/main");

@@ -3,7 +3,7 @@ use super::{
     ChatRecord, ChatSession, ROLE_SUBAGENT_REPORT, ROLLING_SUMMARY_MAX_CHARS, old_cards, receipts,
     text::{clip, compact_ts_short, one_line},
 };
-use crate::{brain::providers, chat_attachments, i18n::Locale, prompts};
+use crate::{chat_attachments, i18n::Locale, prompts, util};
 use serde_json::{Value, json};
 
 /// Keeps ~60% head + ~40% tail so a long reply's closing next-steps / questions survive the clip.
@@ -43,7 +43,7 @@ pub(super) fn history_content(loc: Locale, m: &ChatRecord) -> String {
             other => other,
         };
         let preview = tc.arguments.as_object().and_then(|o| o.values().find_map(Value::as_str).map(str::to_string)).unwrap_or_else(|| tc.arguments.to_string());
-        prompts::tr(loc, "chat.tool.line", &[("name", &tc.name), ("status", label), ("preview", &one_line(&providers::redact_secrets(&preview), 160))])
+        prompts::tr(loc, "chat.tool.line", &[("name", &tc.name), ("status", label), ("preview", &one_line(&util::redact_secrets(&preview), 160))])
     }).collect();
     prompts::tr(loc, "chat.tool.interrupted_trail", &[("content", &content), ("lines", &lines.join("\n"))])
 }

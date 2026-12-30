@@ -9,7 +9,7 @@ use super::{
     records::{by_time, non_empty_value, resolve_single_domain, runner_opt}, save_proposal, start_record, update_proposal,
 };
 use crate::{
-    artifacts, brain::providers, http::Http, i18n::Locale, projects, prompts, runners, task_models,
+    artifacts, http::Http, i18n::Locale, projects, prompts, runners, task_models,
     task_session::{self, InputRef, SESSION_DIR}, todos::Todos, util::{self, Result, clip, s},
 };
 use serde_json::{Value, json};
@@ -347,7 +347,7 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         Err((code, err)) => return Ok(crate::http::error(code, err)),
     };
 
-    let redacted_msg = providers::redact_secrets(&msg);
+    let redacted_msg = util::redact_secrets(&msg);
     let ade_lead = prompts::tr(
         loc,
         if speaker.relay().is_some() { "session.ade.lead_dispatch" } else { "session.ade.lead" },

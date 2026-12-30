@@ -24,7 +24,7 @@ const BACKEND_FOUNDATION = new Set([
 ]);
 
 // Size of the largest group of top-level backend modules that all depend on each other. May only decrease.
-const BACKEND_CYCLE_RATCHET = 61;
+const BACKEND_CYCLE_RATCHET = 60;
 
 // The project's former name may appear only at explicit compatibility sites (docs/MIGRATING.md): in whole files that
 // exist to accept or migrate it …
