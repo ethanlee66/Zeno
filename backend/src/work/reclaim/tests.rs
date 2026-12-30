@@ -1,6 +1,7 @@
 use super::*;
+use crate::data::{card_store::read_proposal, records::card::ActionProposal};
 #[cfg(unix)]
-use crate::{data::{card_store::read_proposal, records::card::ActionProposal}, engines::task_session};
+use crate::engines::task_session;
 use std::process::Command;
 
 fn git_cmd(dir: &Path, args: &[&str]) -> std::process::Output {

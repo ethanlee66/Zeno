@@ -1,9 +1,11 @@
 use super::*;
 use crate::{
     base::{testkit::write_exec_script, util},
-    data::{chat_runs::STEER_IDLE_CLOSE, records::chat::ChatPermissionMode},
-    engines::brain::providers::tests::{chat_cfg, real_result_line, scoped_root, stream_fixture},
+    data::chat_runs::STEER_IDLE_CLOSE,
+    engines::brain::providers::tests::{chat_cfg, real_result_line, stream_fixture},
 };
+#[cfg(unix)]
+use crate::{data::records::chat::ChatPermissionMode, engines::brain::providers::tests::scoped_root};
 use serde_json::json;
 use std::time::{Duration, Instant};
 
