@@ -23,8 +23,11 @@ const BACKEND_FOUNDATION = new Set([
   "timestamps", "tls", "tz", "untrusted", "util", "websocket", "wechat_policy",
 ]);
 
-// Size of the largest group of top-level backend modules that all depend on each other. May only decrease.
-const BACKEND_CYCLE_RATCHET = 36;
+// Size of the largest group of top-level backend modules that all depend on each other. May only decrease. The order the
+// modules are meant to have, each using only what is before it: foundation, records (stored types), stores and
+// collectors, brain (engines), runners, the session core, then triage, router and api. The group that is left is the
+// session core: chats and task sessions with their runners, queue and dispatch, and the tools an agent calls on them.
+const BACKEND_CYCLE_RATCHET = 15;
 
 // The project's former name may appear only at explicit compatibility sites (docs/MIGRATING.md): in whole files that
 // exist to accept or migrate it …
@@ -507,9 +510,11 @@ function checkBackend() {
 
     const parsed = analyzeRustFile(raw, isWholeTestFile);
 
-    // Rules 6 & 7 input: which top-level module uses which (binaries and lib.rs are above all of them)
+    // Rules 6 & 7 input: which top-level module uses which (binaries and lib.rs are above all of them; tests, also the
+    // files of a tests/ directory, may use any)
     const modPath = rel.slice("backend/src/".length).replace(/(?:\/mod)?\.rs$/, "").split("/");
-    if (!isWholeTestFile && !rel.endsWith("_tests.rs") && modPath[0] !== "bin" && modPath[0] !== "lib") {
+    const isTestOnly = isWholeTestFile || rel.endsWith("_tests.rs") || modPath.includes("tests");
+    if (!isTestOnly && modPath[0] !== "bin" && modPath[0] !== "lib") {
       crateRefs.push({ rel, from: modPath[0], rawLines: parsed.rawLines, refs: crateRootRefs(parsed, modPath.length) });
     }
 
