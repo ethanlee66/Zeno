@@ -16,14 +16,12 @@ use std::{
 };
 
 pub const IO_TIMEOUT: Duration = Duration::from_secs(20);
-/// Largest literal accepted from the server (guards memory against a hostile or broken server).
-const MAX_LITERAL: usize = 40 * 1024 * 1024;
+/// Defensible transport-memory ceiling for a single IMAP literal (~192 MiB decoded base64), guarding against OOM.
+const MAX_LITERAL: usize = 256 * 1024 * 1024;
 /// Messages above this size are fetched partially (`BODY.PEEK[]<0.N>`): enough for headers, text and invites.
 const FULL_FETCH_MAX: u64 = 2 * 1024 * 1024;
 const PARTIAL_BYTES: u64 = 512 * 1024;
 const FETCH_CHUNK: usize = 20;
-/// Attachment bytes fetched part by part per sync session (oversized messages only); the rest is listed by name.
-const ATTACHMENT_BUDGET: u64 = 300 * 1024 * 1024;
 /// Fallback Sent folder names when the server does not advertise SPECIAL-USE `\Sent`.
 const SENT_FALLBACKS: &[&str] = &["Sent", "Sent Messages", "Sent Items", "[Gmail]/Sent Mail", "已发送", "已发送邮件"];
 
@@ -329,7 +327,25 @@ pub fn parse_bodystructure(r: &Resp) -> Option<(u32, Sx)> {
 /// Content-Transfer-Encoding decoding of one fetched section (`base64`, `quoted-printable`, else as is).
 pub fn decode_section(bytes: &[u8], encoding: &str) -> Option<Vec<u8>> {
     match encoding {
-        "base64" => B64.decode(bytes.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect::<Vec<u8>>()).ok(),
+        "base64" => {
+            // Decode in 64 KiB stripped chunks to avoid allocating a second full-size copy of `bytes`.
+            let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+            let mut chunk = [0u8; 64 * 1024];
+            let mut n = 0usize;
+            for &b in bytes {
+                if b.is_ascii_whitespace() { continue; }
+                chunk[n] = b;
+                n += 1;
+                if n == chunk.len() {
+                    B64.decode_vec(&chunk[..n], &mut out).ok()?;
+                    n = 0;
+                }
+            }
+            if n > 0 {
+                B64.decode_vec(&chunk[..n], &mut out).ok()?;
+            }
+            Some(out)
+        }
         "quoted-printable" => {
             let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
             while i < bytes.len() {
@@ -363,11 +379,10 @@ pub struct Session {
     pub caps: Vec<String>,
     /// Fetch attachments of oversized messages part by part (attachment collection on).
     pub attachments: bool,
-    attachment_budget: u64,
 }
 
 impl Session {
-    pub fn new(io: Box<dyn Io>) -> Self { Self { io, buf: Vec::with_capacity(8192), pos: 0, tag: 0, caps: vec![], attachments: false, attachment_budget: ATTACHMENT_BUDGET } }
+    pub fn new(io: Box<dyn Io>) -> Self { Self { io, buf: Vec::with_capacity(8192), pos: 0, tag: 0, caps: vec![], attachments: false } }
 
     fn fill(&mut self) -> Result<()> {
         if self.pos > 0 && self.pos == self.buf.len() { self.buf.clear(); self.pos = 0; }
@@ -545,7 +560,7 @@ impl Session {
             for (uid, size, idate, _) in meta {
                 if let Some((raw, partial)) = bodies.remove(&uid) {
                     let attachments = if partial && self.attachments && !super::normalize::is_bulk_raw(&raw) { self.fetch_attachments(uid)? } else { vec![] };
-                    out.push(RawMessage { uid, internal_date: idate, size: size.unwrap_or(raw.len() as u64), raw, partial, key: String::new(), extra: Value::Null, attachments });
+                    out.push(RawMessage { uid, internal_date: idate, size: size.unwrap_or(raw.len() as u64), raw, partial, key: String::new(), extra: Value::Null, attachments, item_id: None });
                 }
             }
         }
@@ -553,22 +568,19 @@ impl Session {
     }
 
     /// Attachments of one oversized message: `BODYSTRUCTURE`, then each attachment section with `BODY.PEEK[<n>]`
-    /// (never sets `\Seen`), decoded. ≤ 10 per message, ≤ 20 MB each, within the session budget; the rest is
+    /// (never sets `\Seen`), decoded. ≤ 10 per message, without an arbitrary per-file byte cap; the rest is
     /// listed by name and size.
     pub fn fetch_attachments(&mut self, uid: u32) -> Result<Vec<crate::data::attachment_store::Part>> {
-        use crate::data::attachment_store::{MAX_FILE_BYTES, MAX_PER_MESSAGE, Part, REASON_NOT_FOUND, REASON_OVER_LIMIT, REASON_TOO_LARGE};
+        use crate::data::attachment_store::{MAX_PER_MESSAGE, Part, REASON_NOT_FOUND, REASON_OVER_LIMIT};
         let Some((_, bs)) = self.command(&format!("UID FETCH {uid} (UID BODYSTRUCTURE)"))?.iter().filter_map(parse_bodystructure).find(|(u, _)| *u == uid) else { return Ok(vec![]) };
         let mut out = vec![];
         for (i, p) in attachment_sections(&bs).into_iter().take(super::normalize::MAX_ATTACHMENTS).enumerate() {
             let decoded_est = if p.encoding == "base64" { p.size / 4 * 3 } else { p.size };
             if i >= MAX_PER_MESSAGE { out.push(Part::missing(&p.name, decoded_est, REASON_OVER_LIMIT)); continue; }
-            if decoded_est > MAX_FILE_BYTES || p.size > self.attachment_budget { out.push(Part::missing(&p.name, decoded_est, REASON_TOO_LARGE)); continue; }
             if !p.section.bytes().all(|b| b.is_ascii_digit() || b == b'.') { continue; }
             let body = self.command(&format!("UID FETCH {uid} (UID BODY.PEEK[{}])", p.section))?.iter().filter_map(parse_fetch).find(|f| f.0 == uid).and_then(|f| f.3);
-            self.attachment_budget = self.attachment_budget.saturating_sub(p.size);
             match body.and_then(|b| decode_section(&b, &p.encoding)) {
-                Some(bytes) if bytes.len() as u64 <= MAX_FILE_BYTES => out.push(Part::fetched(&p.name, bytes)),
-                Some(bytes) => out.push(Part::missing(&p.name, bytes.len() as u64, REASON_TOO_LARGE)),
+                Some(bytes) => out.push(Part::fetched(&p.name, bytes)),
                 None => out.push(Part::missing(&p.name, decoded_est, REASON_NOT_FOUND)),
             }
         }
@@ -659,6 +671,67 @@ impl MailProvider for ImapProvider {
     fn close(&mut self) { self.sess.logout(); }
 
     fn set_attachment_fetch(&mut self, on: bool) { self.sess.attachments = on; }
+
+    fn fetch_message_attachments(&mut self, rec: &Value) -> Result<Vec<crate::data::attachment_store::Part>> {
+        use crate::base::util::s;
+        let sid = s(&rec["id"]).trim().to_string();
+        let account = s(&rec["account"]).trim().to_string();
+        let folder_name = s(&rec["folder"]).trim().to_string();
+        if sid.is_empty() || folder_name.is_empty() {
+            return Err("邮件记录缺少 id 或 folder，无法定位服务器邮件".into());
+        }
+        let pref = &rec["provider_ref"];
+        let mut folder_raw = s(&pref["folder_raw"]).trim().to_string();
+        if folder_raw.is_empty() {
+            if let Ok(all) = self.sess.list()
+                && let Some(found) = all.iter().find(|f| {
+                    f.name == folder_name
+                        || f.raw == folder_name
+                        || (folder_name.eq_ignore_ascii_case("INBOX") && f.raw.eq_ignore_ascii_case("INBOX"))
+                })
+            {
+                folder_raw = found.raw.clone();
+            } else {
+                folder_raw = encode_mutf7(&folder_name);
+            }
+        }
+        let (uv, exists) = self.sess.examine(&folder_raw)?;
+        let uidvalidity = uv.ok_or_else(|| format!("{folder_name}: server sent no UIDVALIDITY"))?;
+        if exists == 0 {
+            return Err("邮箱文件夹为空，未找到该邮件".into());
+        }
+        let mut uid: Option<u32> = s(&pref["key"]).trim().split_once(':').and_then(|(uv_s, u_s)| {
+            (uv_s.parse::<u64>().ok() == Some(uidvalidity)).then(|| u_s.parse::<u32>().ok()).flatten()
+        });
+        if uid.is_none() {
+            let parsed_day = chrono::DateTime::parse_from_rfc3339(s(&rec["date"]).trim())
+                .ok()
+                .map(|d| d.date_naive());
+            let mut windows: Vec<String> = vec![];
+            if let Some(day) = parsed_day {
+                windows.push(format!(
+                    "SINCE {} BEFORE {}",
+                    imap_date(day - chrono::Duration::days(2)),
+                    imap_date(day + chrono::Duration::days(2)),
+                ));
+                windows.push(format!("SINCE {}", imap_date(day - chrono::Duration::days(14))));
+            } else {
+                let since = chrono::Local::now().date_naive() - chrono::Duration::days(31);
+                windows.push(format!("SINCE {}", imap_date(since)));
+            }
+            for criteria in windows {
+                let uids = self.sess.uid_search(&criteria)?;
+                if let Some(found) = uids.into_iter().find(|u| {
+                    super::normalize::record_id(&account, &folder_name, &format!("{uidvalidity}:{u}")) == sid
+                }) {
+                    uid = Some(found);
+                    break;
+                }
+            }
+        }
+        let uid = uid.ok_or_else(|| "IMAP 服务器上未找到该邮件（可能已被移动或删除）".to_string())?;
+        self.sess.fetch_attachments(uid)
+    }
 }
 
 #[cfg(test)]
@@ -760,21 +833,22 @@ pub mod tests {
         assert_eq!(decode_section(b"a=3Db=\r\nc", "quoted-printable").unwrap(), b"a=bc");
         assert_eq!(decode_param("=?UTF-8?B?5oql5Lu3LnBkZg==?=", false), "报价.pdf");
 
-        // Oversized message: partial body, then BODYSTRUCTURE + BODY.PEEK[<section>] per attachment.
+        // Oversized message: partial body, then BODYSTRUCTURE + BODY.PEEK[<section>] per attachment (including >20 MB).
         let server = b"* 1 FETCH (UID 9 RFC822.SIZE 3000000 INTERNALDATE \"07-Dec-2026 10:00:00 +0800\")\r\nA1 OK fetch\r\n\
             * 1 FETCH (UID 9 BODY[]<0> {20}\r\nSubject: big\r\n\r\nbody)\r\nA2 OK fetch\r\n\
             * 1 FETCH (UID 9 BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 4 1 NIL NIL NIL) (\"APPLICATION\" \"PDF\" (\"NAME\" \"deck.pdf\") NIL NIL \"BASE64\" 12 NIL (\"attachment\" NIL) NIL) (\"VIDEO\" \"MP4\" (\"NAME\" \"huge.mp4\") NIL NIL \"BASE64\" 40000000 NIL NIL NIL) \"MIXED\" NIL NIL NIL))\r\nA3 OK fetch\r\n\
-            * 1 FETCH (UID 9 BODY[2] {12}\r\nJVBERi0xLjQK)\r\nA4 OK fetch\r\n";
+            * 1 FETCH (UID 9 BODY[2] {12}\r\nJVBERi0xLjQK)\r\nA4 OK fetch\r\n\
+            * 1 FETCH (UID 9 BODY[3] {8}\r\nbXA0ZGF0)\r\nA5 OK fetch\r\n";
         let (mut sess, written) = scripted(server);
         sess.attachments = true;
         let msgs = sess.fetch(&[9]).unwrap();
         assert!(msgs[0].partial);
         assert_eq!(msgs[0].attachments, vec![
             crate::data::attachment_store::Part::fetched("deck.pdf", b"%PDF-1.4\n".to_vec()),
-            crate::data::attachment_store::Part::missing("huge.mp4", 30_000_000, "too_large"),
+            crate::data::attachment_store::Part::fetched("huge.mp4", b"mp4dat".to_vec()),
         ]);
         let sent = String::from_utf8(written.lock().unwrap().clone()).unwrap();
-        assert!(sent.contains("A3 UID FETCH 9 (UID BODYSTRUCTURE)") && sent.contains("A4 UID FETCH 9 (UID BODY.PEEK[2])"), "{sent}");
+        assert!(sent.contains("A3 UID FETCH 9 (UID BODYSTRUCTURE)") && sent.contains("A4 UID FETCH 9 (UID BODY.PEEK[2])") && sent.contains("A5 UID FETCH 9 (UID BODY.PEEK[3])"), "{sent}");
         assert!(!sent.contains("BODY[2]") || sent.contains("BODY.PEEK[2]"));
         for line in sent.lines() { assert!(check_read_only(line.split_once(' ').map_or("", |(_, c)| c)).is_ok(), "{line}"); }
     }
@@ -793,6 +867,36 @@ pub mod tests {
         assert!(b.reset && b.cursor == json!({"uidvalidity": 8, "last_uid": 0}));
         let sent = String::from_utf8(written.lock().unwrap().clone()).unwrap();
         assert!(sent.contains("A2 UID SEARCH UID 12:*") && sent.contains("A4 UID SEARCH SINCE 1-Dec-2026"), "{sent}");
+    }
+
+    #[test]
+    fn on_demand_attachment_refetch_supports_provider_ref_and_legacy_records() {
+        let id = super::super::normalize::record_id("main", "INBOX", "7:9");
+        // 1. Fast path with `provider_ref`.
+        let fast_srv = b"* 5 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\nA1 OK examined\r\n\
+            * 1 FETCH (UID 9 BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 4 1 NIL NIL NIL) (\"APPLICATION\" \"ZIP\" (\"NAME\" \"V1.3.zip\") NIL NIL \"BASE64\" 12 NIL (\"attachment\" NIL) NIL) \"MIXED\" NIL NIL NIL))\r\nA2 OK bs\r\n\
+            * 1 FETCH (UID 9 BODY[2] {8}\r\nUEsDBAoA)\r\nA3 OK part\r\n";
+        let (sess, written) = scripted(fast_srv);
+        let mut p = ImapProvider { sess };
+        let rec = json!({"id": id, "account": "main", "folder": "INBOX", "date": "2026-12-10T10:00:00+08:00", "provider_ref": {"folder_raw": "INBOX", "key": "7:9"}});
+        let parts = p.fetch_message_attachments(&rec).unwrap();
+        assert_eq!(parts, vec![crate::data::attachment_store::Part::fetched("V1.3.zip", b"PK\x03\x04\n\x00".to_vec())]);
+        let sent = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(!sent.contains("UID SEARCH"), "fast path skips search: {sent}");
+
+        // 2. Legacy record without `provider_ref`: LIST -> EXAMINE -> UID SEARCH window -> exact record_id hash match.
+        let legacy_srv = b"* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\nA1 OK list\r\n\
+            * 5 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\nA2 OK examined\r\n\
+            * SEARCH 8 9 10\r\nA3 OK search\r\n\
+            * 1 FETCH (UID 9 BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 4 1 NIL NIL NIL) (\"APPLICATION\" \"PDF\" (\"NAME\" \"deck.pdf\") NIL NIL \"BASE64\" 12 NIL (\"attachment\" NIL) NIL) \"MIXED\" NIL NIL NIL))\r\nA4 OK bs\r\n\
+            * 1 FETCH (UID 9 BODY[2] {12}\r\nJVBERi0xLjQK)\r\nA5 OK part\r\n";
+        let (sess2, written2) = scripted(legacy_srv);
+        let mut p2 = ImapProvider { sess: sess2 };
+        let legacy_rec = json!({"id": id, "account": "main", "folder": "INBOX", "date": "2026-12-10T10:00:00+08:00"});
+        let parts2 = p2.fetch_message_attachments(&legacy_rec).unwrap();
+        assert_eq!(parts2, vec![crate::data::attachment_store::Part::fetched("deck.pdf", b"%PDF-1.4\n".to_vec())]);
+        let sent2 = String::from_utf8(written2.lock().unwrap().clone()).unwrap();
+        assert!(sent2.contains("UID SEARCH SINCE 8-Dec-2026 BEFORE 12-Dec-2026") && sent2.contains("BODY.PEEK[2]"), "{sent2}");
     }
 
     #[test]

@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- **Mail attachments of any size and thread-wide refetch for to-do sessions**: removed the 20 MB per-file cap for mail and source attachments, added same-thread mail attachment discovery, read-only on-demand IMAP/EWS refetch (including previously synced messages), a `zeno_fetch_message_attachments` MCP tool to stage message attachments into session `inputs/`, and unavailable-attachment notices with one-click refetch in the to-do workbench.
 - **Pictures and files for to-dos from the phone**: the input of a to-do and of its task session on the phone has the same add button as Ask Zeno, for the album, the camera and files, with or without a text. While a task runs, a message with files waits for the end of the turn. What was sent shows as pictures in the conversation. The names of files in waiting messages and in the first message of a task need the new Zeno on the computer.
 
 ### Changed

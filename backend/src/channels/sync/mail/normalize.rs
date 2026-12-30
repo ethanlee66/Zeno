@@ -160,15 +160,14 @@ pub fn is_bulk_raw(raw: &[u8]) -> bool {
 }
 
 /// Decoded attachments of a complete message, in the order [`normalize`] lists them: the first
-/// [`crate::data::attachment_store::MAX_PER_MESSAGE`] with bytes (≤ 20 MB each), the rest by name and size only.
+/// [`crate::data::attachment_store::MAX_PER_MESSAGE`] with bytes (no per-file size cap), the rest by name and size only.
 pub fn attachment_parts(raw: &[u8]) -> Vec<crate::data::attachment_store::Part> {
-    use crate::data::attachment_store::{MAX_FILE_BYTES, MAX_PER_MESSAGE, Part, REASON_OVER_LIMIT, REASON_TOO_LARGE};
+    use crate::data::attachment_store::{MAX_PER_MESSAGE, Part, REASON_OVER_LIMIT};
     let Some(msg) = MessageParser::default().parse(raw) else { return vec![] };
     msg.attachments().filter(|p| is_listed_attachment(p)).take(MAX_ATTACHMENTS).enumerate().map(|(i, part)| {
         let name = attachment_label(part);
         let size = part.len() as u64;
         if i >= MAX_PER_MESSAGE { return Part::missing(&name, size, REASON_OVER_LIMIT); }
-        if size > MAX_FILE_BYTES { return Part::missing(&name, size, REASON_TOO_LARGE); }
         let bytes = match &part.body {
             PartType::Message(m) => m.raw_message().to_vec(),
             PartType::Text(t) | PartType::Html(t) => t.as_bytes().to_vec(),

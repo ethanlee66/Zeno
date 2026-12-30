@@ -114,7 +114,7 @@ fn chat_runs_get_the_chat_tool_subset() {
     api.mcp_binding = mcp_binding::McpBinding::default();
 
     let mut chat: Vec<String> = full.iter().filter(|n| !schema::CHAT_HIDDEN_TOOLS.contains(&n.as_str())).cloned().collect();
-    chat.extend(["zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source", "zeno_show_html", "zeno_work_overview", "zeno_read_session"].map(String::from));
+    chat.extend(["zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source", "zeno_fetch_message_attachments", "zeno_show_html", "zeno_work_overview", "zeno_read_session"].map(String::from));
     let refused = |v: &Value| v["ok"] == false && s(&v["error"]).contains("Ask Zeno 对话不可调用");
     let instructions = |api: &mut Api| s(&handle(api, &json!({"id": 1, "method": "initialize", "params": {}})).unwrap()["result"]["instructions"]);
     // agy chat (env marker + env session) and claude chat (--actor chat + --chat-session).
@@ -1191,4 +1191,79 @@ fn todo_ade_prepare_worktree_attaches_live_branch_and_keeps_cwd() {
         .filter(|row| row["linked"]["proposal_id"] == pid)
         .collect();
     assert_eq!(linked_for_prop.len(), 2, "both gateway and billing worktrees must stay linked: {wdoc}");
+}
+
+#[test]
+fn fetch_message_attachments_stages_mail_thread_into_session_inputs_and_enforces_guards() {
+    let root = root_work_personal();
+    let r = root.path();
+    let (parent_id, reply_id, other_dom_id) = ("mail:aaaaaaaaaaaa", "mail:bbbbbbbbbbbb", "mail:cccccccccccc");
+    util::write_private_json(&r.join("inbox/work/mail/main/latest.json"), &json!({"messages": [
+        {
+            "id": parent_id, "account": "main", "folder": "INBOX", "thread_key": "thr1",
+            "date": "2026-12-10T09:00:00+08:00", "subject": "需求文档", "snippet": "见附件",
+            "from": {"name": "Alice", "addr": "a@example.org"},
+            "attachments": [{"name": "V1.3.zip", "size": 6}]
+        },
+        {
+            "id": reply_id, "account": "main", "folder": "INBOX", "thread_key": "thr1",
+            "date": "2026-12-10T10:00:00+08:00", "subject": "Re: 需求文档", "snippet": "请跟进",
+            "from": {"name": "Bob", "addr": "b@example.org"},
+            "attachments": []
+        }
+    ]})).unwrap();
+    util::write_private_json(&r.join("inbox/personal/mail/main/latest.json"), &json!({"messages": [
+        {
+            "id": other_dom_id, "account": "main", "folder": "INBOX", "thread_key": "thr1",
+            "date": "2026-12-10T09:30:00+08:00", "subject": "私事", "snippet": "x",
+            "from": {"name": "P", "addr": "p@example.org"},
+            "attachments": [{"name": "private.pdf", "size": 4}]
+        }
+    ]})).unwrap();
+    crate::channels::attachments::cache_mail(r, "work_mail_main", "work", parent_id, vec![
+        crate::channels::attachments::Part::fetched("V1.3.zip", b"PK\x03\x04ok".to_vec()),
+    ]).unwrap();
+    crate::channels::attachments::cache_mail(r, "personal_mail_main", "personal", other_dom_id, vec![
+        crate::channels::attachments::Part::fetched("private.pdf", b"%PDF".to_vec()),
+    ]).unwrap();
+
+    // Create a session_dir task session proposal bound to `work`.
+    let card = crate::work::proposals::create_session_proposal(r, crate::work::proposals::CreateSessionProposalInput {
+        domain: "work".into(), title: "处理需求".into(), prompt: "查看邮件附件".into(),
+        workspace_kind: Some(crate::data::records::task::SESSION_DIR.into()), ..Default::default()
+    }).unwrap();
+
+    // 1. Background triage cannot call `zeno_fetch_message_attachments`.
+    let mut api = Api::new(r);
+    api.mcp_binding = mcp_binding::McpBinding::explicit("work", mcp_binding::PERM_TRIAGE);
+    assert_eq!(call(&mut api, "zeno_fetch_message_attachments", json!({"domain": "work", "id": reply_id}))["ok"], false);
+
+    // 2. Todo ADE session lists `zeno_fetch_message_attachments`, sees `attachments` in `zeno_get_message_context`,
+    //    and stages the thread sibling's attachment into `inputs/V1.3.zip`.
+    api.mcp_binding = mcp_binding::McpBinding::explicit("work", mcp_binding::PERM_TODO_ADE)
+        .with_session(Some("ms_att1"), Some(&card.id));
+    let listed: Vec<String> = handle(&mut api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"]
+        .as_array().unwrap().iter().map(|t| s(&t["name"])).collect();
+    assert!(listed.contains(&"zeno_fetch_message_attachments".to_string()));
+
+    let ctx = call(&mut api, "zeno_get_message_context", json!({"domain": "work", "id": reply_id}));
+    assert_eq!(ctx["ok"], true, "{ctx}");
+    assert_eq!(ctx["before"][0]["attachments"][0]["name"], "V1.3.zip", "{ctx}");
+
+    let res = call(&mut api, "zeno_fetch_message_attachments", json!({"domain": "work", "id": reply_id}));
+    assert_eq!(res["ok"], true, "{res}");
+    let files = res["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{res}");
+    assert_eq!((files[0]["name"].as_str(), files[0]["relative_path"].as_str()), (Some("V1.3.zip"), Some("inputs/V1.3.zip")));
+    let staged_path = Path::new(files[0]["path"].as_str().unwrap());
+    assert_eq!(std::fs::read(staged_path).unwrap(), b"PK\x03\x04ok");
+
+    // 3. Cross-domain message id is refused for `work`.
+    let cross = call(&mut api, "zeno_fetch_message_attachments", json!({"domain": "work", "id": other_dom_id}));
+    assert_eq!(cross["ok"], false, "{cross}");
+
+    // 4. Strict redaction mode refuses fetching.
+    wjson(r, "config/wechat_policy.json", json!({"redaction_mode": "strict"}));
+    let blocked = call(&mut api, "zeno_fetch_message_attachments", json!({"domain": "work", "id": reply_id}));
+    assert_eq!(blocked["ok"], false, "{blocked}");
 }

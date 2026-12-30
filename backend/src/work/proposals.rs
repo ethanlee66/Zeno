@@ -26,7 +26,8 @@ use crate::data::{
 
 pub use create::{create_session_proposal, suggest_branch_name};
 pub use followup::{
-    attach_proposal_worktree, open_session, todo_attachments_api, todo_remove_upload_api,
+    attach_proposal_inputs, attach_proposal_worktree, open_session, todo_attachments_api,
+    todo_remove_upload_api,
 };
 pub use harvest::notify_session_finished;
 pub use model::CreateSessionProposalInput;

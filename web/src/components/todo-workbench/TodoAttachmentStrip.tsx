@@ -107,13 +107,36 @@ export function TodoAttachmentStrip({
       && n.source_kind === "wechat"
       && !items.some((i) => sameWechatFileName(i.name, n.name)),
   );
+  const otherUnavailable = notes.filter(
+    (n) =>
+      n.status === "unavailable"
+      && !(n.reason === "not_found" && n.source_kind === "wechat")
+      && !items.some(
+        (i) =>
+          i.name.trim().toLowerCase() === n.name.trim().toLowerCase()
+          && (!i.inputRef?.source_id || i.inputRef.source_id === n.source_id),
+      ),
+  );
   const pendingPicks = notes.filter((n) => n.status === "pending_pick" && (n.candidates?.length ?? 0) > 0);
 
-  if (items.length === 0 && wechatMisses.length === 0 && pendingPicks.length === 0) {
+  if (items.length === 0 && wechatMisses.length === 0 && otherUnavailable.length === 0 && pendingPicks.length === 0) {
     return null;
   }
 
   const missingNames = Array.from(new Set(wechatMisses.map((n) => n.name)));
+  const canRefetchOther = otherUnavailable.some(
+    (n) =>
+      (n.source_kind === "mail" && (n.reason === "expired" || n.reason === "not_found" || n.reason === "too_large"))
+      || (n.source_kind === "feishu" && n.reason === "not_found"),
+  );
+  const formatUnavailableItem = (n: AttachmentNote) => {
+    const reasons = tw.attachmentReason as Record<string, string>;
+    const reasonText = (n.reason ? reasons[n.reason] : undefined) ?? tw.attachmentReason.fallback;
+    const sizeText = formatBytes(n.size);
+    const label = sizeText ? `${n.name} (${sizeText})` : n.name;
+    return `${label} · ${reasonText}`;
+  };
+  const unavailableSummary = Array.from(new Set(otherUnavailable.map(formatUnavailableItem)));
 
   return (
     <div className="space-y-1.5 border-b border-stone-200/60 px-3.5 pt-2.5 pb-2">
@@ -206,6 +229,28 @@ export function TodoAttachmentStrip({
             <RefreshCw className={`h-3 w-3 ${rechecking ? "animate-spin" : ""}`} aria-hidden="true" />
             <span>{rechecking ? tw.recheckingWechat : tw.recheckWechat}</span>
           </button>
+        </div>
+      )}
+
+      {otherUnavailable.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50/80 px-2.5 py-1.5 text-xs text-amber-900">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+            <span className="truncate" title={tw.sourceUnavailableHint(unavailableSummary)}>
+              {tw.sourceUnavailableHint(unavailableSummary)}
+            </span>
+          </span>
+          {canRefetchOther && (
+            <button
+              type="button"
+              disabled={rechecking || disabled}
+              onClick={onRecheckWechat}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-100/90 px-2 py-0.5 text-xs font-medium text-amber-900 transition hover:bg-amber-200/80 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3 w-3 ${rechecking ? "animate-spin" : ""}`} aria-hidden="true" />
+              <span>{rechecking ? tw.refetchingAttachments : tw.refetchAttachments}</span>
+            </button>
+          )}
         </div>
       )}
     </div>
