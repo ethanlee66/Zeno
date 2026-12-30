@@ -513,6 +513,16 @@ function checkBackend() {
       crateRefs.push({ rel, from: modPath[0], rawLines: parsed.rawLines, refs: crateRootRefs(parsed, modPath.length) });
     }
 
+    // Rule 7 input: names every module can reach under the crate root although they come from one of the modules.
+    if (!isTestOnly) {
+      const shared = modPath[0] === "lib" ? /\buse\s+(?!std\b)|(?<![A-Za-z0-9_:])[a-z][a-z0-9_]*::/ : /#\[macro_export\b/;
+      parsed.cleanLines.forEach((text, idx) => {
+        if (!parsed.isTestLines[idx] && shared.test(text) && !/^\s*use std\b/.test(text)) {
+          hiddenHits.push({ file: rel, line: idx + 1, snippet: parsed.rawLines[idx].trim() });
+        }
+      });
+    }
+
     // Rule 2: Legacy prefix isolation (outside legacy.rs & test code)
     if (!isLegacyFile && !isWholeTestFile) {
       for (let idx = 0; idx < parsed.rawLines.length; idx++) {
@@ -1046,7 +1056,7 @@ const STRICT_RULES = [
     title: "Uses of the crate that hide which modules they mean",
     hits: backend.hiddenHits,
     max: 0,
-    fix: "Write `crate::<module>`: with `use crate as x`, `crate::{self}`, `crate::*` or `zeno::`, backend-module-cycle cannot see the use.",
+    fix: "Write `crate::<module>`: with `use crate as x`, `crate::{self}`, `crate::*`, `zeno::`, a module's name used in lib.rs or `#[macro_export]`, backend-module-cycle cannot see the use.",
   },
   {
     id: "backend-test-programs",

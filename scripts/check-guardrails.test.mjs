@@ -75,6 +75,21 @@ for (const text of [
   });
 }
 
+for (const [name, lib] of Object.entries({
+  "re-exports": "pub mod lower;\npub mod upper;\npub use upper::other;\n",
+  "calls": "pub mod lower;\npub mod upper;\npub fn other() { upper::other(); }\n",
+})) {
+  test(`lib.rs that ${name} what is in a module fails`, () => {
+    assert.ok(failed(check({ "src/lib.rs": lib, "src/lower.rs": "pub fn down() { crate::other(); }\n" }), "backend-hidden-uses"));
+  });
+}
+
+test("a macro exported to the crate root fails, plain items of lib.rs do not", () => {
+  assert.ok(failed(check({ "src/upper.rs": `${UPPER}#[macro_export]\nmacro_rules! m { () => {} }\n` }), "backend-hidden-uses"));
+  const out = check({ "src/lib.rs": "pub mod lower;\npub mod upper;\nuse std::collections::HashMap;\npub struct Row(HashMap<String, u8>);\n#[cfg(test)]\nmod tests { use super::*; }\n" });
+  assert.ok(!failed(out, "backend-hidden-uses"), out);
+});
+
 test("fake programs made by hand and endless waits fail in tests only", () => {
   const inTests = (line) => check({ "tests/http.rs": `fn t() {\n    ${line}\n}\n` });
   for (const line of [
