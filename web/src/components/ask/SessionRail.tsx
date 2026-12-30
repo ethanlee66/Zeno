@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useState, type RefObject } from "react";
 import {
   ChevronDown, Mail, MailOpen, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Trash2,
 } from "lucide-react";
@@ -8,7 +8,8 @@ import type { ChatSessionSummary } from "../../types";
 import { cn } from "../../utils/cn";
 import { readJsonStorage, writeJsonStorage } from "../../utils/common";
 import { ZenoLogo } from "../ZenoLogo";
-import { Button, ContextMenu, Popover, PopoverContent, PopoverTrigger, RunningSpinner, Tooltip } from "../ui";
+import { Button, ContextMenu, Popover, PopoverContent, PopoverTrigger, ResizeHandle, RunningSpinner, Tooltip, useResizableWidth } from "../ui";
+import { TOPICS_WIDTH } from "./askLocalState";
 import { ChildrenToggle, ChildTopicRows, FOCUS } from "./ChildTopicRows";
 import { allChildren, isSettled, isWorking } from "./childTopics";
 import { RenameInput } from "./RenameInput";
@@ -217,31 +218,35 @@ function backgroundCounts(sessions: ChatSessionSummary[], activeId: string, isNe
   return { running, pendingPermission, unread };
 }
 
-/** Left collapsible session rail for the full Ask Zeno page. */
+/** Left collapsible session rail for the full Ask Zeno page; `containerRef` is the row it shares with the chat. */
 export function SessionSidebar({
-  open, onToggle, ...props
-}: SessionListProps & { open: boolean; onToggle: () => void }) {
+  open, onToggle, containerRef, ...props
+}: SessionListProps & { open: boolean; onToggle: () => void; containerRef: RefObject<HTMLElement | null> }) {
   const t = useT().ask.sessions;
+  const { width, handleProps } = useResizableWidth({ ...TOPICS_WIDTH, containerRef });
 
   if (!open) return null;
   return (
-    <aside className="hidden w-64 shrink-0 flex-col border-r border-border-subtle bg-subtle md:flex">
-      <div className="flex items-center justify-between gap-1.5 px-2 pt-2.5 pb-2">
-        <Tooltip content={t.newChatTip} side="bottom">
-          <Button variant="secondary" size="md" onClick={props.onNew} className="flex-1 justify-center hover:border-brand-border hover:bg-brand-tint/60">
-            <Plus className="h-4 w-4" />{t.newChat}
-          </Button>
-        </Tooltip>
-        <Tooltip content={t.toggleSidebar} side="bottom">
-          <Button variant="ghost" size="icon-sm" onClick={onToggle} aria-label={t.toggleSidebar} className="h-8 w-8 text-stone-500 hover:text-stone-900">
-            <PanelLeftClose className="h-4 w-4" />
-          </Button>
-        </Tooltip>
-      </div>
-      <div className="relative min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        <SessionRows {...props} />
-      </div>
-    </aside>
+    <>
+      <aside style={{ width }} className="hidden shrink-0 flex-col bg-subtle md:flex">
+        <div className="flex items-center justify-between gap-1.5 px-2 pt-2.5 pb-2">
+          <Tooltip content={t.newChatTip} side="bottom">
+            <Button variant="secondary" size="md" onClick={props.onNew} className="flex-1 justify-center hover:border-brand-border hover:bg-brand-tint/60">
+              <Plus className="h-4 w-4" />{t.newChat}
+            </Button>
+          </Tooltip>
+          <Tooltip content={t.toggleSidebar} side="bottom">
+            <Button variant="ghost" size="icon-sm" onClick={onToggle} aria-label={t.toggleSidebar} className="h-8 w-8 text-stone-500 hover:text-stone-900">
+              <PanelLeftClose className="h-4 w-4" />
+            </Button>
+          </Tooltip>
+        </div>
+        <div className="relative min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+          <SessionRows {...props} />
+        </div>
+      </aside>
+      <ResizeHandle {...handleProps} label={t.resizeSidebar} className="hidden md:block" />
+    </>
   );
 }
 

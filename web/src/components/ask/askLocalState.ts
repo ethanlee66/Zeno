@@ -56,6 +56,9 @@ export function writeDraftText(id: string, text: string): void {
 
 export const pruneDraftTexts = (keep: (id: string) => boolean): void => pruneMap(DRAFTS_KEY, keep);
 
+/** Width of the topic list, in px. */
+export const TOPICS_WIDTH = { storageKey: "zeno.layout.askTopicsWidth", defaultWidth: 256, min: 208, max: 480 };
+
 /** Session id → `updated_at` last shown to the owner; null before the first list was ever recorded. */
 export const readSeen = (): StringMap | null => readMap(SEEN_KEY);
 export const writeSeen = (seen: StringMap): void => writeMap(SEEN_KEY, seen);

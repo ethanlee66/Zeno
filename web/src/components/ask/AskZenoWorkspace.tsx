@@ -55,6 +55,8 @@ export interface AskZenoWorkspaceProps {
   onToast: ToastFn;
   onTodoChanged?: () => void;
   onOpenTodo?: (domain: DomainId, todoId: string) => void;
+  /** Changes when the layout was reset: the topic list then reads its width again. */
+  layoutResetNonce?: number;
 }
 
 const SETUP_ICONS = [Layers, Compass, Sparkles, Wrench];
@@ -73,7 +75,7 @@ function buildSuggestions(t: Messages["ask"]["suggestions"], domain: string, has
 }
 
 export function AskZenoWorkspace({
-  controller, mode, onClose, onExpandToPage, domainScope = "all", onOpenMessage, onToast, onTodoChanged, onOpenTodo,
+  controller, mode, onClose, onExpandToPage, domainScope = "all", onOpenMessage, onToast, onTodoChanged, onOpenTodo, layoutResetNonce,
 }: AskZenoWorkspaceProps) {
   const domains = useDomains();
   const tt = useT(), t = tt.ask;
@@ -131,6 +133,7 @@ export function AskZenoWorkspace({
   }, [enterView]);
 
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
@@ -431,8 +434,8 @@ export function AskZenoWorkspace({
 
   return (
     <TopicActionsProvider value={topicActions}>
-    <div className="beautiful-ui flex h-full min-h-0 flex-1 overflow-hidden bg-surface text-ink">
-      {!isCompact && <SessionSidebar open={railOpen} onToggle={toggleRail} {...sessionListProps} />}
+    <div ref={workspaceRef} className="beautiful-ui flex h-full min-h-0 flex-1 overflow-hidden bg-surface text-ink">
+      {!isCompact && <SessionSidebar key={layoutResetNonce} containerRef={workspaceRef} open={railOpen} onToggle={toggleRail} {...sessionListProps} />}
       <div className="@container relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface" {...dropHandlers}>
         <AnimatePresence>
           {dragging && (

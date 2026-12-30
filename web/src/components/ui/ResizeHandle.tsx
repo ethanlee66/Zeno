@@ -107,7 +107,7 @@ export function ResizeHandle({ label, dragging, valueNow, valueMin, valueMax, on
   const t = useT();
 
   return (
-    <Tooltip content={t.common.resizeHint} side="right" disabled={dragging}>
+    <Tooltip content={t.common.resizeHint} side="right" muted={dragging}>
     <div
       role="separator" aria-orientation="vertical" aria-label={label}
       aria-valuenow={valueNow} aria-valuemin={valueMin} aria-valuemax={valueMax}

@@ -155,6 +155,7 @@ const ask = {
       : "This will permanently remove its history and attachments.",
     deleteChildrenDesc: (n: number) => `${n === 1 ? "1 child thread is" : `${n} child threads are`} not finished. ${n === 1 ? "It moves" : "They move"} to "Ask Zeno", ${n === 1 ? "keeps" : "keep"} running and ${n === 1 ? "reports" : "report"} there.`,
     toggleSidebar: "Toggle thread list",
+    resizeSidebar: "Resize thread list",
     switchChat: "Switch thread",
     emptyParallel: "Start a new thread anytime to have Zeno work on something else at the same time",
   },
