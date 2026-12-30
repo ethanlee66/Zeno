@@ -10,7 +10,7 @@ import { readJsonStorage, writeJsonStorage } from "../../utils/common";
 import { ZenoLogo } from "../ZenoLogo";
 import { Button, ContextMenu, Popover, PopoverContent, PopoverTrigger, RunningSpinner, Tooltip } from "../ui";
 import { ChildrenToggle, ChildTopicRows, FOCUS } from "./ChildTopicRows";
-import { allChildren, foldChildren, isWorking } from "./childTopics";
+import { allChildren, isSettled, isWorking } from "./childTopics";
 import { RenameInput } from "./RenameInput";
 import { groupTopics, rowTime, type TopicGroup } from "./topicGroups";
 import { MAIN_SESSION_ID } from "./useAskZeno";
@@ -63,7 +63,7 @@ function SessionRows({
   const t = useT().ask.sessions;
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<string[]>(() => { const saved = readJsonStorage<unknown>(COLLAPSED_KEY, []); return Array.isArray(saved) ? saved.map(String) : []; });
-  /** Topics whose finished children are listed; these start folded away. */
+  /** Topics with only finished children start folded; these were opened. */
   const [doneOpen, setDoneOpen] = useState<string[]>([]);
   const toggleChildren = (id: string) => {
     const next = toggled(collapsed.filter((x) => x === id || sessions.some((s) => s.id === x)), id);
@@ -73,16 +73,16 @@ function SessionRows({
   const childrenOf = (s: ChatSessionSummary, title: string) => {
     const rows = s.children ?? [];
     if (!rows.length) return { toggle: null, list: null };
-    // With nothing but finished children the topic's own arrow opens them, and only the open one stays in view.
-    const allDone = foldChildren(rows).shown.length === 0, showDone = doneOpen.includes(s.id);
-    const folded = allDone ? !showDone : collapsed.includes(s.id);
-    const items = allDone && !showDone ? rows.filter((c) => c.id === openTopic?.id) : rows;
+    // The list folds by itself once all of it is done; the open child stays in view then.
+    const allDone = rows.every(isSettled);
+    const folded = allDone ? !doneOpen.includes(s.id) : collapsed.includes(s.id);
+    const items = allDone && folded ? rows.filter((c) => c.id === openTopic?.id) : rows;
     return {
       toggle: <ChildrenToggle items={rows} collapsed={folded} onToggle={() => (allDone ? toggleDone : toggleChildren)(s.id)} />,
       list: items.length > 0 && (allDone || !folded) && (
         <ChildTopicRows
-          items={items} sourceTitle={title} openId={openTopic?.id} compact={compact} plain={allDone} doneOpen={showDone}
-          onToggleDone={() => toggleDone(s.id)} onOpen={onOpenChild} onRemove={onRemoveChild} onRename={onRenameChild}
+          items={items} sourceTitle={title} openId={openTopic?.id} compact={compact}
+          onOpen={onOpenChild} onRemove={onRemoveChild} onRename={onRenameChild}
         />
       ),
     };
