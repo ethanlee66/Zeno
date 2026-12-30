@@ -17,6 +17,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- **Choice options no longer appear twice in Ask Zeno**: while an open question is shown in the panel above the message box, the reply no longer repeats it as an inline card. Once answered, the reply shows the chosen result on one line as before.
 - **Double-click resets a width again**: a double-click on the edge of the sidebar, the to-do list or the file list did nothing.
 - **Finished tasks show their result on the phone**: the lists on the phone home tab and in **Task history** have a line for what came out of a task, but the computer never sent it. It now sends the first line of the result. It needs the new app and the new Zeno on the computer.
 - **The open to-do follows the workspace filter**: on an unfolded phone, choosing another workspace left a to-do of the previous one open beside the list, so **Done** could finish a to-do that the list no longer showed.
