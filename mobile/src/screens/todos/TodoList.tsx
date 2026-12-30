@@ -87,7 +87,7 @@ export function TodoList({
       initialNumToRender={12}
       maxToRenderPerBatch={6}
       windowSize={5}
-      ListHeaderComponent={<View style={local.top}>{top}</View>}
+      ListHeaderComponent={<View style={[local.top, lines[0] && !("label" in lines[0]) && local.apart]}>{top}</View>}
       ListFooterComponent={<View>{end}</View>}
       renderItem={({ item: line }) =>
         "label" in line ? (
@@ -132,5 +132,7 @@ const local = StyleSheet.create({
   fill: { flex: 1 },
   close: { gap: 0 },
   top: { gap: 10 },
+  // A label brings its own room.
+  apart: { paddingBottom: 10 },
   label: { paddingTop: 12, paddingBottom: 6 },
 });

@@ -178,6 +178,19 @@ pub fn annotate_session_live(root: &Path, listing: &mut Value) {
     for (i, active) in results { items[i]["session_active"] = json!(active); }
 }
 
+/// What a phone does not show of a card stays here: the background text, and all of the result but its first line.
+pub fn slim_for_phone(item: &mut Value) {
+    let Some(receipt) = item["receipt"].as_object_mut() else { return };
+    receipt.remove("reference_block");
+    if let Some(summary) = receipt.get_mut("result_summary").filter(|v| v.is_string()) { *summary = json!(opening_line(&s(summary))); }
+}
+/// The first line that says something; a heading only when there is nothing else.
+fn opening_line(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("```"));
+    let line = lines.clone().find(|l| !l.starts_with('#')).or_else(|| lines.next()).unwrap_or_default();
+    util::clip(line.trim_start_matches('#').trim(), 200)
+}
+
 fn proposal_dir_stamp(dir: &Path) -> Option<ProposalDirStamp> {
     let rd = fs::read_dir(dir).ok()?;
     let mut entries: ProposalDirStamp = rd

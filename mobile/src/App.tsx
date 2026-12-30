@@ -9,7 +9,8 @@ import native, { type Attention, type LinkState } from "../modules/zeno-link/src
 import { useForeground, useInbox, useLock, type Inbox, type Lock } from "./hooks";
 import { MAIN } from "./logic/chat.ts";
 import { forgetDrafts } from "./logic/drafts.ts";
-import { defaultWaitingTarget, listPaneWidth } from "./logic/model.ts";
+import { defaultHomeTarget, failureKey, failureStamp, isLoneFailure } from "./logic/home.ts";
+import { findCard, listPaneWidth } from "./logic/model.ts";
 import { defaultTodoTarget, type TodoSegment } from "./logic/todos.ts";
 import type { TodoStore } from "./logic/todoStore.ts";
 import { getLocale, setLocale, t } from "./i18n";
@@ -113,8 +114,9 @@ function Paired({
   const online = link.connection === "online";
   const listShown = width >= WIDE || !top;
   const inbox = useInbox(online, lock.open && listShown);
-  const showsTodos = (listShown && tab === "todos") || top?.kind === "todo" || top?.kind === "todoList";
-  useTodoLoads(todos, online, !lock.open || showsTodos);
+  // Both tabs count them.
+  const needsTodos = listShown || top?.kind === "todo" || top?.kind === "todoList";
+  useTodoLoads(todos, online, !lock.open || needsTodos);
   const logo = inbox.data?.logo ?? null;
   const locale = inbox.data?.locale ?? null;
   useEffect(() => {
@@ -198,12 +200,14 @@ function Main({
   const defaultRoute = useMemo<Route | null>(() => {
     if (!wide) return null;
     if (tab === "waiting") {
-      return inbox.data ? defaultWaitingTarget(inbox.data, Date.now()) : null;
+      // Without the to-dos, something less urgent would open and stay.
+      if (!inbox.data || (!todoState.data && !todoState.failed)) return null;
+      return defaultHomeTarget({ inbox: inbox.data, todos: todoState.data, dismissed: todoState.dismissed }, Date.now());
     }
     return todoState.data
       ? defaultTodoTarget(todoState.data, todoSegment, todoOnly, Date.now(), todoState.dismissed)
       : null;
-  }, [wide, tab, inbox.data, todoState.data, todoSegment, todoOnly, todoState.dismissed]);
+  }, [wide, tab, inbox.data, todoState.data, todoState.failed, todoSegment, todoOnly, todoState.dismissed]);
 
   useEffect(() => {
     if (wasWide.current && !wide && isAutoOpen()) {
@@ -216,11 +220,36 @@ function Main({
     wasWide.current = wide;
   }, [wide, setStack]);
 
+  // A to-do of another workspace must not stay beside the list: its buttons would change something the list does not show.
+  const lastOnly = useRef(todoOnly);
+  useEffect(() => {
+    if (lastOnly.current === todoOnly) return;
+    lastOnly.current = todoOnly;
+    if (!wide || tab !== "todos") return;
+    userDismissed.current = false;
+    const root = stackRef.current[0];
+    if (root?.kind === "todo" && todoOnly !== null && root.domain !== todoOnly) {
+      autoKey.current = null;
+      setStack(() => []);
+    }
+  }, [todoOnly, wide, tab, setStack]);
+
   useEffect(() => {
     if (!wide || stack.length > 0 || userDismissed.current || !defaultRoute) return;
     autoKey.current = routeKey(defaultRoute);
     setStack(() => [defaultRoute]);
   }, [wide, stack.length, defaultRoute, setStack]);
+
+  // A failed task without a to-do waits until the owner has opened it. What opened by itself was not chosen.
+  useEffect(() => {
+    const data = inbox.data;
+    if (!data) return;
+    for (const r of stack) {
+      if (r.kind !== "card" || routeKey(r) === autoKey.current) continue;
+      const card = findCard(data, r.id);
+      if (card && isLoneFailure(card, Date.now())) todos.putAside(failureKey(card), failureStamp(card));
+    }
+  }, [stack, inbox.data, todos]);
 
   const nav = useMemo<Nav>(() => {
     const has = (s: Route[], r: Route) => s.some((x) => routeKey(x) === routeKey(r));

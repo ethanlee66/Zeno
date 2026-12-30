@@ -23,8 +23,6 @@ const JSON_BODY_LIMIT: usize = 2_000_000;
 const JSON_BODY_TIMEOUT_SECS: u64 = 30;
 /// An upload over a slow mobile connection takes longer than one from the console.
 const UPLOAD_BODY_TIMEOUT_SECS: u64 = 120;
-/// Large proposal receipt fields only shown in the desktop console; mobile reads `session_id`, `design_phase`, `delivery`, and `workspace_reclaimed_at`.
-const RECEIPT_CONSOLE_KEYS: [&str; 2] = ["reference_block", "result_summary"];
 const SEND_ID_HEADER: &str = "x-zeno-send-id";
 /// Messages that are refused as a repeat when the device sends the same `SEND_ID_HEADER` again.
 const SEND_PATHS: [&str; 5] = ["/api/chat/ask", "/api/chat/steer", "/api/chat/queue", "/api/sessions/send", "/api/todos/add"];
@@ -141,12 +139,6 @@ async fn answer(remote: &RemoteApp, mut request: Request, caller: &mut Caller) -
     supervised_stream(root, device.id, permit, remote.stop.clone(), response)
 }
 
-fn strip_proposal_receipt(item: &mut Value) {
-    if let Some(receipt) = item.get_mut("receipt").and_then(Value::as_object_mut) {
-        for key in RECEIPT_CONSOLE_KEYS { receipt.remove(key); }
-    }
-}
-
 /// Drops desktop-console-only payload bloat on the remote listener while keeping every field mobile uses.
 async fn slim_response(path: &str, response: Response) -> Response {
     if response.status() != StatusCode::OK
@@ -159,7 +151,7 @@ async fn slim_response(path: &str, response: Response) -> Response {
     // The document was built in memory, so reading it back needs no limit.
     let Ok(bytes) = to_bytes(body, usize::MAX).await else { return error(500, "remote response failed") };
     let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else { return Response::from_parts(parts, Body::from(bytes)) };
-    for item in doc.get_mut("proposals").and_then(Value::as_array_mut).into_iter().flatten() { strip_proposal_receipt(item); }
+    for item in doc.get_mut("proposals").and_then(Value::as_array_mut).into_iter().flatten() { zeno::proposals::slim_for_phone(item); }
     let out = serde_json::to_vec(&doc).unwrap_or_else(|_| bytes.to_vec());
     parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(out.len()));
     Response::from_parts(parts, Body::from(out))
@@ -1155,7 +1147,7 @@ mod tests {
             "workspace_reclaimed_at": "",
             "delivery": {"files": [{"index": 1, "name": "report.md", "size": 42, "stored": true}]},
             "reference_block": "R".repeat(4000),
-            "result_summary": "S".repeat(2000),
+            "result_summary": format!("## Result\n\nThe login test **passes** now.\n{}", "S".repeat(2000)),
         });
         util::write_json(&p_path, &raw_card).unwrap();
 
@@ -1172,7 +1164,7 @@ mod tests {
         let doc: Value = serde_json::from_str(&decoded).unwrap();
         let item = &doc["proposals"][0];
         assert!(item["content_hash"] == card.content_hash && item["receipt"]["session_id"] == "s_keep" && item["receipt"]["design_phase"] == "design_ready");
-        assert!(item["receipt"].get("reference_block").is_none() && item["receipt"].get("result_summary").is_none());
+        assert!(item["receipt"].get("reference_block").is_none() && item["receipt"]["result_summary"] == "The login test **passes** now.");
 
         // 2. `gzip;q=0` or omitted Accept-Encoding stays plain JSON.
         let no_gzip = raw(Method::GET, "/api/proposals?session_live=1", &[("host", HOST), ("authorization", &format!("Bearer {token}")), ("accept-encoding", "gzip;q=0")], "");

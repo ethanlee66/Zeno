@@ -29,6 +29,7 @@ pub use model::{
 };
 pub use prompt::{read_design_plan, read_session_summary, reference_block};
 pub use records::{
+    slim_for_phone,
     annotate_session_live, compute_content_hash, list, read_proposal, todo_session_summaries, valid_proposal_id,
 };
 pub use rewind::mark_editable;

@@ -5,6 +5,8 @@ import native from "../../../modules/zeno-link/src/ZenoLink";
 import { Bones } from "../../Bones";
 import { useNow } from "../../hooks";
 import { t } from "../../i18n";
+import { Icon } from "../../Icons";
+import { historyOf, type HistoryFilter } from "../../logic/home.ts";
 import { cardOutcome, finishedCards, type CardOutcome } from "../../logic/model.ts";
 import type { Desk } from "../../nav";
 import { Screen } from "../../Screen";
@@ -13,7 +15,9 @@ import { Dot, Link, Note, RADIUS, Txt, styles } from "../../ui";
 import { Chip } from "../todos/WhenPicker";
 import { FinishedRow } from "./WaitingTab";
 
-type StatusFilter = "all" | CardOutcome;
+type StatusFilter = HistoryFilter["status"];
+
+const OUTCOMES: readonly CardOutcome[] = ["completed", "failed", "cancelled"];
 
 /** Full list of finished, failed and stopped dispatched tasks with status, workspace and standalone filters. */
 export function TaskHistoryScreen({ desk }: { desk: Desk }): ReactNode {
@@ -32,28 +36,18 @@ export function TaskHistoryScreen({ desk }: { desk: Desk }): ReactNode {
   };
 
   const allFinished = useMemo(() => (data ? finishedCards(data) : []), [data]);
-  const counts = useMemo(() => {
-    const out = { all: allFinished.length, completed: 0, failed: 0, cancelled: 0, standalone: 0 };
-    for (const card of allFinished) {
-      out[cardOutcome(card)]++;
-      if (!card.todoId) out.standalone++;
-    }
-    return out;
-  }, [allFinished]);
-
   const activeDomain =
     domain && data?.workspaces.some((w) => w.id === domain) ? domain : null;
-
-  const shown = useMemo(
-    () =>
-      allFinished.filter((card) => {
-        if (status !== "all" && cardOutcome(card) !== status) return false;
-        if (activeDomain && card.domain !== activeDomain) return false;
-        if (standaloneOnly && card.todoId !== null) return false;
-        return true;
-      }),
+  const { shown, counts, standalone } = useMemo(
+    () => historyOf(allFinished, { status, domain: activeDomain, standalone: standaloneOnly }),
     [allFinished, status, activeDomain, standaloneOnly],
   );
+  // From everything, so no filter comes or goes while another one is chosen.
+  const outcomes = useMemo(() => {
+    const seen = new Set(allFinished.map(cardOutcome));
+    return OUTCOMES.filter((o) => seen.has(o));
+  }, [allFinished]);
+  const hasMixedSources = allFinished.some((c) => !c.todoId) && allFinished.some((c) => c.todoId);
 
   const pickStatus = (next: StatusFilter) => {
     if (next === status) return;
@@ -71,7 +65,7 @@ export function TaskHistoryScreen({ desk }: { desk: Desk }): ReactNode {
   };
 
   const workspaces = data?.workspaces ?? [];
-  const hasMixedSources = counts.standalone > 0 && counts.standalone < counts.all;
+  const outcomeLabel = { completed: t.home.filterCompleted, failed: t.home.filterFailed, cancelled: t.home.filterCancelled };
 
   const header = (
     <View style={local.header}>
@@ -89,38 +83,9 @@ export function TaskHistoryScreen({ desk }: { desk: Desk }): ReactNode {
               selected={status === "all"}
               onPress={() => pickStatus("all")}
             />
-            {counts.completed > 0 && (
-              <Chip
-                label={t.home.filterCompleted}
-                count={counts.completed}
-                selected={status === "completed"}
-                onPress={() => pickStatus("completed")}
-              />
-            )}
-            {counts.failed > 0 && (
-              <Chip
-                label={t.home.filterFailed}
-                count={counts.failed}
-                selected={status === "failed"}
-                onPress={() => pickStatus("failed")}
-              />
-            )}
-            {counts.cancelled > 0 && (
-              <Chip
-                label={t.home.filterCancelled}
-                count={counts.cancelled}
-                selected={status === "cancelled"}
-                onPress={() => pickStatus("cancelled")}
-              />
-            )}
-            {hasMixedSources && (
-              <Chip
-                label={t.home.standaloneOnly}
-                count={counts.standalone}
-                selected={standaloneOnly}
-                onPress={toggleStandalone}
-              />
-            )}
+            {outcomes.map((o) => (
+              <Chip key={o} label={outcomeLabel[o]} count={counts[o]} selected={status === o} onPress={() => pickStatus(o)} />
+            ))}
           </ScrollView>
           {workspaces.length >= 2 && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={local.chips}>
@@ -157,6 +122,17 @@ export function TaskHistoryScreen({ desk }: { desk: Desk }): ReactNode {
       onBack={nav.back}
       onRefresh={refresh}
       refreshing={refreshing}
+      right={
+        hasMixedSources && (
+          <Chip
+            label={t.home.standaloneOnly}
+            count={standalone}
+            selected={standaloneOnly}
+            onPress={toggleStandalone}
+            left={standaloneOnly && <Icon name="check" size={14} color={c.brandInk} />}
+          />
+        )
+      }
       body={(bits) => (
         <Animated.FlatList
           {...bits}

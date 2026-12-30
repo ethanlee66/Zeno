@@ -82,7 +82,7 @@ export function TodoTab({
         <View style={local.segmentsWrap}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={local.segments}>
             <Chip
-              label={t.todos.activeSegment}
+              label={t.todos.notDone}
               count={total}
               selected={segment === "open"}
               onPress={() => pickSegment("open")}
