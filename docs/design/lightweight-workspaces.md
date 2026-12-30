@@ -5,7 +5,7 @@
 > **2026-12-29：严格隔离已移除，工作区只表示归属。** 下文关于严格隔离工作区、域守卫（`domain_guard`）和话题绑定工作区的内容是历史记录。
 
 > 状态：**设计方案稿（2026-12-20）**。
-> 关联模块：`backend/src/config.rs`、`backend/src/config_api.rs`、`backend/src/sources.rs`、`backend/src/setup_tools.rs`、`backend/src/domain_guard.rs`、`backend/src/brain/scope_paths.rs`、`backend/src/mcp/binding.rs`、`backend/src/memory/`、`backend/src/notes/config.rs`、`web/src/domains.tsx`、`web/src/components/settings/`（`SourcesConfigPanel.tsx`、`WorkspacesConfigPanel.tsx`、`ConfigDraftProvider.tsx`）、`web/src/components/Onboarding.tsx`。
+> 关联模块：`backend/src/config.rs`、`backend/src/config_api.rs`、`backend/src/sources.rs`、`backend/src/setup_tools.rs`、`backend/src/domain_guard.rs`、`backend/src/brain/scope_paths.rs`、`backend/src/mcp/binding.rs`、`backend/src/memory/`、`backend/src/note_vaults.rs`、`web/src/domains.tsx`、`web/src/components/settings/`（`SourcesConfigPanel.tsx`、`WorkspacesConfigPanel.tsx`、`ConfigDraftProvider.tsx`）、`web/src/components/Onboarding.tsx`。
 > 关联设计：[unified-agent-sessions.md](unified-agent-sessions.md)、[memory-system.md](memory-system.md)。
 > 本文件不含任何凭据或个人数据；示例中的公司、项目与标签名均为虚构占位。
 
@@ -172,7 +172,7 @@ flowchart TB
    - 支持扁平登记或默认归属主池；只有绑定到 `strict` 隔离工作区的仓库才纳入该工作区的排他围栏。
    - 在默认主池的待办或问 Zeno 中，可自由访问默认主池仓库及用户手选的任意非 `strict` 本地文件夹；一旦手选或命中了绑定在某个 `strict` 隔离工作区（如 `work`）下的仓库，会话自动升级为 `work` 隔离作用域（见 §3.1），防止把公司仓库代码带入非隔离上下文。
 
-2. **Obsidian 笔记库（`backend/src/notes/config.rs`）**：
+2. **Obsidian 笔记库（`backend/src/note_vaults.rs`）**：
    - 解除“所有空间的 `root_dir` 绝对禁止重叠”的一刀切限制，改为**按 `isolation` 级别校验**：
      - `isolation: normal` 的空间之间允许共用同一个 Obsidian Vault（通过 `inbox_subdir` 区分写入子目录）；
      - `isolation: strict` 的隔离工作区，其生效根目录（可以是独立 Vault，也可以是主 Vault 下的专属隔离目录，如 `~/Obsidian/MainVault/Work` vs `~/Obsidian/MainVault/Personal`）必须与其它任何空间的生效根目录互不相等且互不父子嵌套。这样单个 Obsidian 库的用户无需被迫新建多个 Vault 也能实现目录级物理隔离。
@@ -290,7 +290,7 @@ flowchart TB
   - `scope_paths.rs`：收紧默认主池对 `strict` 隔离工作区私有目录的 `deny_read`，同时确保 `strict` 工作区会话始终只读挂载通用个人记忆层；
   - `sessions/` & `mcp/tools.rs`（`zeno_prepare_worktree`）：支持从待办关联仓库或话题首个 `strict` 仓库自动收敛绑定会话工作区，拒绝同一会话跨两个 `strict` 工作区混挂仓库；
   - `memory/` & `events/dream.rs`：默认主池统一读写通用个人记忆层（不再新建重复的 `memory/domains/<default>.md`），允许 `strict` 工作区交互会话在通过 `domain_guard` 全局校验后提议通用个人偏好；（**记忆部分已实现**，2026-12-20：见 [memory-system.md](memory-system.md) §0.1 拍板 #23；存量 `memory/domains/<default>.md` 在 `zeno-server` 启动时自动合并并删除（手动：`zeno-runtime memory-merge-pool [--apply]`；2026-12-21 起读取路径不再兼容旧文件）；待办工作台 `todo_ade` 会话可提议全局）
-  - `notes/config.rs`：放宽 `normal` 空间共享 Obsidian Vault，支持 `strict` 工作区使用同一大库下的不重叠独立子目录。
+  - `note_vaults.rs`：放宽 `normal` 空间共享 Obsidian Vault，支持 `strict` 工作区使用同一大库下的不重叠独立子目录。
 
 ### Phase 3：数据源连接一级化（`sources.json` v2）与去微信 Bucket 化
 - **后端**：

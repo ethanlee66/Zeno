@@ -59,6 +59,7 @@ pub mod mcp_binding;
 pub mod memory;
 pub mod merge_watch;
 pub mod next_input;
+pub mod note_vaults;
 pub mod notes;
 pub mod open_in;
 pub mod outbox;

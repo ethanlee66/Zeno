@@ -780,10 +780,10 @@ fn notes_tools_create_in_inbox_and_propose_edits() {
     let pers_v = vaults.path().join("Personal");
     std::fs::create_dir_all(&work_v).unwrap();
     std::fs::create_dir_all(&pers_v).unwrap();
-    let mut cfg = crate::notes::NotesConfig::default();
-    cfg.domains.insert("work".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: work_v.to_string_lossy().into(), vault_name: "Work".into(), ..Default::default() });
-    cfg.domains.insert("personal".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: pers_v.to_string_lossy().into(), vault_name: "Personal".into(), ..Default::default() });
-    crate::notes::config::save(root.path(), &cfg).unwrap();
+    let mut cfg = crate::note_vaults::NotesConfig::default();
+    cfg.domains.insert("work".into(), crate::note_vaults::DomainNotesConfig { enabled: true, root_dir: work_v.to_string_lossy().into(), vault_name: "Work".into(), ..Default::default() });
+    cfg.domains.insert("personal".into(), crate::note_vaults::DomainNotesConfig { enabled: true, root_dir: pers_v.to_string_lossy().into(), vault_name: "Personal".into(), ..Default::default() });
+    crate::note_vaults::save(root.path(), &cfg).unwrap();
     util::atomic_write(&work_v.join("Specs/Auth.md"), b"# Auth Spec\n\nJWT rotation plan.\n").unwrap();
 
     let mut api = Api::new(root.path());
@@ -956,13 +956,13 @@ fn chats_and_to_do_sessions_reach_every_workspace_and_runs_from_outside_only_the
     ]));
     let r = root.path();
     let vaults = tempfile::tempdir().unwrap();
-    let mut cfg = crate::notes::NotesConfig::default();
+    let mut cfg = crate::note_vaults::NotesConfig::default();
     for (d, title) in [("lab", "Lab"), ("studio", "Studio")] {
         let v = vaults.path().join(title);
         util::atomic_write(&v.join("Specs/Plan.md"), format!("# {title} plan\n\nrotation schedule for {d}\n").as_bytes()).unwrap();
-        cfg.domains.insert(d.into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: v.to_string_lossy().into(), vault_name: title.into(), ..Default::default() });
+        cfg.domains.insert(d.into(), crate::note_vaults::DomainNotesConfig { enabled: true, root_dir: v.to_string_lossy().into(), vault_name: title.into(), ..Default::default() });
     }
-    crate::notes::config::save(r, &cfg).unwrap();
+    crate::note_vaults::save(r, &cfg).unwrap();
     util::atomic_write(&r.join("memory/domains/lab.md"), "# Lab 记忆\n\n## 项目\n\n- 网关实验月底完成 `mem:1a0b0c0d` `kind:project`\n".as_bytes()).unwrap();
     util::atomic_write(&r.join("memory/domains/studio.md"), "# Studio 记忆\n\n## 项目\n\n- 网关报价下周发出 `mem:1b0b0c0d` `kind:project`\n".as_bytes()).unwrap();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();

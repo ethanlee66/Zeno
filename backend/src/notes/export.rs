@@ -1,8 +1,7 @@
 //! One-way read-only Obsidian projection of Zeno's domain memory (`<vault>/_ZenoMemory/`).
 //! Reads strictly through `crate::memory`'s public facade (never touches memory files directly).
-use super::config::{self, DomainNotesConfig, MEMORY_VIEW_DIR};
 use crate::{
-    memory::{self, Entity, FactView, Scope},
+    memory::{self, Entity, FactView, Scope}, note_vaults::{self, DomainNotesConfig, MEMORY_VIEW_DIR},
     todos::Todos,
     util::{self, Lock, Result},
 };
@@ -80,7 +79,7 @@ fn export_one_domain(root: &Path, domain: &str, label: &str, cfg: &DomainNotesCo
     let _lock = Lock::acquire(root, &format!("notes-{domain}.lock"))?;
     // Normal spaces may share one vault root: give each its own `_ZenoMemory/<domain>/` so their mirrors (and the
     // stale-page prune below) never overwrite or delete each other's files. A vault of its own keeps the flat layout.
-    let shared = config::enabled_domains(root).iter().any(|(d, c)| {
+    let shared = note_vaults::enabled_domains(root).iter().any(|(d, c)| {
         d != domain && c.expanded_root().and_then(|p| crate::util::canonicalize(&p).ok()).as_ref() == Some(&canon_root)
     });
     let mirror = ensure_mirror_dir(&canon_root, shared.then_some(domain))?;
@@ -185,7 +184,7 @@ pub fn last_export_map(root: &Path) -> Value {
 
 /// Best-effort export for a single domain (no-op if disabled or `export_memory_view == false`).
 pub fn sync_domain_memory_view(root: &Path, domain: &str) -> Result<Option<ExportSummary>> {
-    let Some((dom, cfg)) = config::for_domain(root, domain)? else { return Ok(None); };
+    let Some((dom, cfg)) = note_vaults::for_domain(root, domain)? else { return Ok(None); };
     if !cfg.export_memory_view { return Ok(None); }
     let label = Todos::new(root).registry().ok()
         .and_then(|r| r.domains.iter().find(|d| d.id == dom).map(|d| d.label.clone()))
@@ -196,7 +195,7 @@ pub fn sync_domain_memory_view(root: &Path, domain: &str) -> Result<Option<Expor
 /// Exports memory view for every enabled domain that has `export_memory_view: true`.
 pub fn sync_all_memory_views(root: &Path) -> Vec<Result<ExportSummary>> {
     let reg = match Todos::new(root).registry() { Ok(r) => r, Err(e) => return vec![Err(e)] };
-    config::enabled_domains(root).into_iter()
+    note_vaults::enabled_domains(root).into_iter()
         .filter(|(_, cfg)| cfg.export_memory_view)
         .map(|(dom, cfg)| {
             let label = reg.domains.iter().find(|d| d.id == dom).map_or_else(|| dom.clone(), |d| d.label.clone());

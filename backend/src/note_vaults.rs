@@ -1,9 +1,12 @@
-//! Per-domain Obsidian vault configuration (`config/notes.json`) and safe path checks.
+//! Obsidian vaults per domain: their configuration (`config/notes.json`), safe path checks, and listing and parsing the
+//! note files for search. [`crate::notes`] reads and writes notes on top of it.
 use crate::{todos::Todos, util::{self, Result}};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    fs,
     path::{Component, Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
 pub const CONFIG_FILE: &str = "config/notes.json";
@@ -310,6 +313,177 @@ pub fn discover_obsidian_vaults(zeno_root: &Path) -> Vec<DiscoveredVault> {
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.name.cmp(&b.2.name)));
     rows.into_iter().map(|(_, _, v)| v).collect()
+}
+
+pub const MAX_NOTE_BYTES: u64 = 512 * 1024;
+
+pub const MAX_VAULT_FILES: usize = 5000;
+
+const MAX_WALK_DEPTH: usize = 8;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrontmatterMeta {
+    pub title: Option<String>,
+    pub tags: Vec<String>,
+    pub aliases: Vec<String>,
+    pub date: Option<String>,
+}
+
+fn unquote_yaml(raw: &str) -> String {
+    let t = raw.trim();
+    if t.len() >= 2 && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\''))) {
+        t[1..t.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
+    } else {
+        t.to_string()
+    }
+}
+
+fn parse_yaml_list_inline(raw: &str) -> Vec<String> {
+    let t = raw.trim();
+    let inner = t.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(t);
+    inner.split(',')
+        .map(unquote_yaml)
+        .map(|s| s.trim_start_matches('#').trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Parses optional YAML frontmatter (`---\n...\n---\n`) and returns `(meta, body_without_frontmatter)`.
+pub fn parse_frontmatter(raw: &str) -> (FrontmatterMeta, &str) {
+    let normalized_start = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let rest = if let Some(r) = normalized_start.strip_prefix("---\n") { r }
+        else if let Some(r) = normalized_start.strip_prefix("---\r\n") { r }
+        else { return (FrontmatterMeta::default(), raw); };
+
+    let mut end_offset = None;
+    let mut offset = 0usize;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            end_offset = Some((offset, offset + line.len()));
+            break;
+        }
+        offset += line.len();
+    }
+    let Some((fm_end, body_start)) = end_offset else {
+        return (FrontmatterMeta::default(), raw);
+    };
+    let fm = &rest[..fm_end];
+    let body = &rest[body_start..];
+    let mut meta = FrontmatterMeta::default();
+    let mut list_key: Option<&str> = None;
+
+    for line in fm.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') { continue; }
+        if let Some(item) = trimmed.strip_prefix("- ") {
+            if let Some(k) = list_key {
+                let val = unquote_yaml(item).trim_start_matches('#').trim().to_string();
+                if !val.is_empty() {
+                    match k {
+                        "tags" | "tag" => if !meta.tags.contains(&val) { meta.tags.push(val); },
+                        "aliases" | "alias" => if !meta.aliases.contains(&val) { meta.aliases.push(val); },
+                        _ => {}
+                    }
+                }
+            }
+            continue;
+        }
+        list_key = None;
+        let Some((k_raw, v_raw)) = trimmed.split_once(':') else { continue; };
+        let k = k_raw.trim().to_ascii_lowercase();
+        let v = v_raw.trim();
+        match k.as_str() {
+            "title" => {
+                let u = unquote_yaml(v);
+                if !u.is_empty() { meta.title = Some(u); }
+            }
+            "date" | "created" | "updated" | "created_at" | "updated_at" => {
+                let u = unquote_yaml(v);
+                if meta.date.is_none() || k.starts_with("updated") {
+                    if let Some(m) = util::first(r"(\d{4}-\d{2}-\d{2})", &u) {
+                        meta.date = Some(m.groups[1].clone());
+                    }
+                }
+            }
+            "tags" | "tag" => {
+                if v.is_empty() { list_key = Some("tags"); }
+                else {
+                    for t in parse_yaml_list_inline(v) {
+                        if !meta.tags.contains(&t) { meta.tags.push(t); }
+                    }
+                }
+            }
+            "aliases" | "alias" => {
+                if v.is_empty() { list_key = Some("aliases"); }
+                else {
+                    for a in parse_yaml_list_inline(v) {
+                        if !meta.aliases.contains(&a) { meta.aliases.push(a); }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (meta, body)
+}
+
+fn should_skip_dir(rel_dir: &str, name: &str, exclude_dirs: &[String]) -> bool {
+    if name.starts_with('.') { return true; }
+    if ALWAYS_EXCLUDED.iter().any(|ex| name.eq_ignore_ascii_case(ex)) { return true; }
+    let rel_l = rel_dir.to_ascii_lowercase();
+    let name_l = name.to_ascii_lowercase();
+    exclude_dirs.iter().any(|ex| {
+        let ex_l = ex.trim().trim_matches('/').to_ascii_lowercase();
+        !ex_l.is_empty() && (rel_l == ex_l || name_l == ex_l || rel_l.starts_with(&format!("{ex_l}/")))
+    })
+}
+
+/// Walks a domain's vault safely and returns `(abs_path, rel_path, mtime_sec, size)` for up to `MAX_VAULT_FILES`.
+pub fn walk_vault_md(canon_root: &Path, exclude_dirs: &[String]) -> Vec<(PathBuf, String, i64, u64)> {
+    let mut out = vec![];
+    fn walk(
+        dir: &Path, rel_prefix: &str, depth: usize,
+        exclude_dirs: &[String], out: &mut Vec<(PathBuf, String, i64, u64)>,
+    ) {
+        if depth > MAX_WALK_DEPTH || out.len() >= MAX_VAULT_FILES { return; }
+        let Ok(rd) = fs::read_dir(dir) else { return; };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            if out.len() >= MAX_VAULT_FILES { break; }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue; };
+            if meta.file_type().is_symlink() { continue; }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue; };
+            let rel = if rel_prefix.is_empty() { name.clone() } else { format!("{rel_prefix}/{name}") };
+            if meta.is_dir() {
+                if !should_skip_dir(&rel, &name, exclude_dirs) {
+                    walk(&path, &rel, depth + 1, exclude_dirs, out);
+                }
+            } else if meta.is_file() && !name.starts_with('.') && name.to_ascii_lowercase().ends_with(".md") && meta.len() <= MAX_NOTE_BYTES {
+                let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                out.push((path, rel, mtime, meta.len()));
+            }
+        }
+    }
+    walk(canon_root, "", 0, exclude_dirs, &mut out);
+    out
+}
+
+/// Returns all indexable note files across enabled domains as `(abs_path, domain, rel_path)`.
+pub fn index_files(root: &Path) -> Vec<(PathBuf, String, String)> {
+    let mut out = vec![];
+    for (dom, cfg) in enabled_domains(root) {
+        if !cfg.index_for_search { continue; }
+        let Some(expanded) = cfg.expanded_root() else { continue; };
+        let Ok(canon) = crate::util::canonicalize(&expanded) else { continue; };
+        if !canon.is_dir() { continue; }
+        for (abs, rel, _, _) in walk_vault_md(&canon, &cfg.exclude_dirs) {
+            out.push((abs, dom.clone(), rel));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
