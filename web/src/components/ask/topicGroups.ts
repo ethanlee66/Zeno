@@ -4,6 +4,9 @@ type DayGroup = "today" | "yesterday" | "week" | "earlier";
 export type TopicGroup = "pinned" | DayGroup;
 const ORDER: readonly TopicGroup[] = ["pinned", "today", "yesterday", "week", "earlier"];
 
+/** Rows made up in the console, for a chat not listed yet, have no `active_at`. */
+export const activeAt = (topic: { updated_at: string; active_at?: string }): string => topic.active_at ?? topic.updated_at;
+
 /** Calendar days between `ts` and `now`; 0 for the future (clock differences), Infinity when unparsable. */
 function daysAgo(ts: string, now: Date): number {
   const d = new Date(ts);
@@ -19,10 +22,10 @@ function dayGroup(ts: string, now: Date): DayGroup {
   return days < 7 ? "week" : "earlier";
 }
 
-/** Pinned topics, then the others by the day they last changed; order kept inside a group, empty groups left out. */
-export function groupTopics<T extends { updated_at: string; pinned?: boolean }>(topics: T[], now: Date): { group: TopicGroup; items: T[] }[] {
+/** Pinned topics, then the others by the day they were last active; order kept inside a group, empty groups left out. */
+export function groupTopics<T extends { updated_at: string; active_at?: string; pinned?: boolean }>(topics: T[], now: Date): { group: TopicGroup; items: T[] }[] {
   const groups: Record<TopicGroup, T[]> = { pinned: [], today: [], yesterday: [], week: [], earlier: [] };
-  for (const topic of topics) groups[topic.pinned ? "pinned" : dayGroup(topic.updated_at, now)].push(topic);
+  for (const topic of topics) groups[topic.pinned ? "pinned" : dayGroup(activeAt(topic), now)].push(topic);
   return ORDER.filter((group) => groups[group].length > 0).map((group) => ({ group, items: groups[group] }));
 }
 

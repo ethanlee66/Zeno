@@ -12,7 +12,7 @@ import { Button, ContextMenu, Popover, PopoverContent, PopoverTrigger, RunningSp
 import { ChildrenToggle, ChildTopicRows, FOCUS } from "./ChildTopicRows";
 import { allChildren, isSettled, isWorking } from "./childTopics";
 import { RenameInput } from "./RenameInput";
-import { groupTopics, rowTime, type TopicGroup } from "./topicGroups";
+import { activeAt, groupTopics, rowTime, type TopicGroup } from "./topicGroups";
 import { MAIN_SESSION_ID } from "./useAskZeno";
 
 const COLLAPSED_KEY = "zeno.ask.collapsedTopics";
@@ -145,7 +145,7 @@ function SessionRows({
             </button>
             {children.toggle}
             <span className={END_CLS}>
-              {sessionMark(t, { running, pendingPermission: s.pending_permission, unread }) ?? rowTime(s.updated_at, now, group)}
+              {sessionMark(t, { running, pendingPermission: s.pending_permission, unread }) ?? rowTime(activeAt(s), now, group)}
             </span>
           </div>
         </ContextMenu>

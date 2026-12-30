@@ -1613,6 +1613,34 @@ fn a_pin_survives_the_save_of_a_turn_that_started_before_it() {
     }
 }
 
+#[test]
+fn a_chat_taken_up_again_leads_the_list_from_the_start_of_the_turn() {
+    let root = two_domain_root();
+    let r = root.path();
+    for (id, at) in [("s_again01", "2026-12-01T10:00:00+08:00"), ("s_newer01", "2026-12-02T10:00:00+08:00")] {
+        let sess = ChatSession { id: id.into(), domain: "work".into(), title: id.into(), created_at: at.into(), updated_at: at.into(), ..Default::default() };
+        crate::session_store::write(r, |c| store_chat::save_on(c, &sess, &[])).unwrap();
+    }
+    // Run logs are shared by the whole process: look only at this test's own chats.
+    let first = || {
+        let list = list_sessions(r, None).unwrap();
+        list["sessions"].as_array().unwrap().iter().find(|x| ["s_again01", "s_newer01"].contains(&x["id"].as_str().unwrap())).unwrap().clone()
+    };
+    assert_eq!((first()["id"].clone(), first()["active_at"].clone()), (json!("s_newer01"), first()["updated_at"].clone()));
+
+    let claim = RunCancel::try_claim("s_again01").unwrap();
+    let log = RunLog::start(RunLogInit {
+        session_id: "s_again01".into(), domain: "work".into(), todo_id: None, origin: "console".into(),
+        user: json!({"text": "go on", "attachments": []}), permission_url: None,
+    });
+    with_coord(|c| { c.logs.insert("s_again01".into(), log.clone()); });
+    let row = first();
+    assert_eq!((s(&row["id"]), s(&row["active_at"])), ("s_again01".into(), log.started_at.clone()));
+    assert_eq!(row["updated_at"], "2026-12-01T10:00:00+08:00", "unread marks compare this one");
+    with_coord(|c| { c.logs.remove("s_again01"); });
+    drop(claim);
+}
+
 // ---- run log, server-side queue and T3 hand-off ----
 
 /// agy stub: logs each prompt line, prints `before`, then waits for `<gate>` (consumed: the next run waits again)
