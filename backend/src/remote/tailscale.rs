@@ -196,6 +196,8 @@ pub fn enable_serve_api(root: &Path) -> Result<Http> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::testkit::write_fake_program;
     use crate::util;
 
     #[test]
@@ -261,9 +263,8 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let script = bin.join("tailscale");
         let fake = |status: &str, code: i32| {
-            std::fs::write(&script, format!("#!/bin/sh\necho \"$TAILSCALE_BE_CLI $*\" >> '{}'\ncase \"$1\" in\n  status) echo '{status}'; echo 'MARKER' >&2; exit {code} ;;\n  serve) echo '{}' ;;\nesac\n", log.display(),
-                r#"{"Web":{"pc.tailnet.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3723"}}}},"AllowFunnel":{"pc.tailnet.ts.net:443":true}}"#)).unwrap();
-            platform::set_executable(&script);
+            write_fake_program(&script, &format!("#!/bin/sh\necho \"$TAILSCALE_BE_CLI $*\" >> '{}'\ncase \"$1\" in\n  status) echo '{status}'; echo 'MARKER' >&2; exit {code} ;;\n  serve) echo '{}' ;;\nesac\n", log.display(),
+                r#"{"Web":{"pc.tailnet.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3723"}}}},"AllowFunnel":{"pc.tailnet.ts.net:443":true}}"#));
             let _ = std::fs::remove_file(&log);
             (probe(r, &find_clis(std::slice::from_ref(&bin), None)), util::read_text(&log).unwrap())
         };
@@ -286,8 +287,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let (path_cli, app_cli) = (bin.join("tailscale"), r.join("Tailscale"));
         let set = |script: &Path, state: &str, host: &str| {
-            std::fs::write(script, format!("#!/bin/sh\n[ \"$1\" = status ] && echo '{}' || echo '{{}}'\n", json!({"BackendState": state, "Self": {"DNSName": host}}))).unwrap();
-            platform::set_executable(script);
+            write_fake_program(script, &format!("#!/bin/sh\n[ \"$1\" = status ] && echo '{}' || echo '{{}}'\n", json!({"BackendState": state, "Self": {"DNSName": host}})));
         };
         let ask = || { let v = probe(r, &find_clis(std::slice::from_ref(&bin), Some(&app_cli))); (s(&v["state"]), s(&v["host"]), s(&v["serve_command"])) };
         let app_command = format!("{} serve --bg 3723", app_cli.display());
@@ -339,8 +339,7 @@ mod tests {
         let root = util::test_root();
         let (r, script) = (root.path(), root.path().join("tailscale"));
         let clis = |state: &str| {
-            std::fs::write(&script, format!("#!/bin/sh\necho '{}'\n", json!({"BackendState": state, "Self": {"DNSName": "pc.tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}))).unwrap();
-            platform::set_executable(&script);
+            write_fake_program(&script, &format!("#!/bin/sh\necho '{}'\n", json!({"BackendState": state, "Self": {"DNSName": "pc.tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}})));
             find_clis(&[r.into()], None)
         };
         for host in ["pc.tailnet.ts.net", "pc.tailnet.ts.net:443"] { assert!(own_ip_with(r, host, &clis("Running")).is_some(), "{host}"); }
@@ -366,22 +365,20 @@ mod tests {
         let (st, v) = enable_serve_with_clis(r, &[]).unwrap();
         assert_eq!((st, &v["ok"], &v["code"]), (200, &json!(false), &json!("tailscale_not_installed")));
         // 2. Serve disabled in tailnet: extracts whitelisted URL, drops account MARKER.
-        std::fs::write(&script, format!(
+        write_fake_program(&script, &format!(
             "#!/bin/sh\necho \"$TAILSCALE_BE_CLI $*\" >> '{}'\ncase \"$1\" in\n  status) echo '{{\"BackendState\":\"Running\",\"AuthURL\":\"MARKER\",\"Self\":{{\"DNSName\":\"pc.tailnet.ts.net.\"}}}}' ;;\n  serve) if [ \"$2\" = status ]; then [ -f '{}' ] && echo '{{\"Web\":{{\"pc.tailnet.ts.net:443\":{{\"Handlers\":{{\"/\":{{\"Proxy\":\"http://127.0.0.1:3723\"}}}}}}}}}}' || echo '{{}}'; else echo 'Serve is not enabled for MARKER. Visit https://login.tailscale.com/f/serve?node=abc123' >&2; exit 1; fi ;;\nesac\n",
             log.display(), marker.display()
-        )).unwrap();
-        platform::set_executable(&script);
+        ));
         let clis = find_clis(std::slice::from_ref(&bin), None);
         let (st, v) = enable_serve_with_clis(r, &clis).unwrap();
         assert_eq!((st, &v["ok"], &v["code"], &v["action_url"]), (200, &json!(false), &json!("tailscale_serve_disabled"), &json!("https://login.tailscale.com/f/serve?node=abc123")));
         assert!(!v.to_string().contains("MARKER"));
         assert!(util::read_text(&log).unwrap().contains("1 serve --bg 3723\n"));
         // 3. Succeeds and never passes funnel.
-        std::fs::write(&script, format!(
+        write_fake_program(&script, &format!(
             "#!/bin/sh\necho \"$TAILSCALE_BE_CLI $*\" >> '{}'\ncase \"$1\" in\n  status) echo '{{\"BackendState\":\"Running\",\"Self\":{{\"DNSName\":\"pc.tailnet.ts.net.\"}}}}' ;;\n  serve) if [ \"$2\" = status ]; then [ -f '{}' ] && echo '{{\"Web\":{{\"pc.tailnet.ts.net:443\":{{\"Handlers\":{{\"/\":{{\"Proxy\":\"http://127.0.0.1:3723\"}}}}}}}}}}' || echo '{{}}'; else touch '{}'; exit 0; fi ;;\nesac\n",
             log.display(), marker.display(), marker.display()
-        )).unwrap();
-        platform::set_executable(&script);
+        ));
         let _ = std::fs::remove_file(&log);
         let (st, v) = enable_serve_with_clis(r, &clis).unwrap();
         assert_eq!((st, &v["ok"], &v["tailscale"]["serving"], &v["tailscale"]["funnel"]), (200, &json!(true), &json!(true), &json!(false)));

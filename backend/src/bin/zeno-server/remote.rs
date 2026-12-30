@@ -499,8 +499,7 @@ mod tests {
         let (gate, fake) = (r.join("gate"), r.join("fake-agy.sh"));
         let delta = json!({"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "agent_response", "text_delta": "Looking.\n"}});
         let result = json!({"event": "result", "result": {"status": "SUCCESS", "response": "Looking."}});
-        std::fs::write(&fake, format!("#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' '{delta}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nprintf '%s\\n' '{result}'\n", gate.display())).unwrap();
-        zeno::platform::set_executable(&fake);
+        crate::fake_program::write_fake_program(&fake, &format!("#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' '{delta}'\nwait_until -e '{}'\nprintf '%s\\n' '{result}'\n", gate.display()));
         util::write_json(&r.join("config/brain.json"), &json!({"mode": "local_cli", "provider": "agy", "binary": fake})).unwrap();
         gate
     }
@@ -777,8 +776,7 @@ mod tests {
     fn fake_runner(r: &std::path::Path) {
         let script = r.join("runner.sh");
         let at = r.display();
-        std::fs::write(&script, format!("#!/bin/sh\ncmd=\"$1\"\ncase \"$cmd\" in\n  manifest) echo '{{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}}' ;;\n  start) cat > /dev/null; echo start >> '{at}/started'; while [ ! -f '{at}/gate' ]; do sleep 0.05; done; [ -f '{at}/broken' ] && exit 1; echo '{{\"session_id\":\"sess-12345678\",\"title\":\"t\"}}' ;;\n  send) cat > /dev/null; echo send >> '{at}/sent'; echo '{{\"ok\":true}}' ;;\n  status) if [ -f '{at}/busy' ]; then echo '{{\"state\":\"running\"}}'; else echo '{{\"state\":\"completed\"}}'; fi ;;\n  *) echo '{{\"ok\":true}}' ;;\nesac\n")).unwrap();
-        zeno::platform::set_executable(&script);
+        crate::fake_program::write_fake_program(&script, &format!("#!/bin/sh\ncmd=\"$1\"\ncase \"$cmd\" in\n  manifest) echo '{{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}}' ;;\n  start) cat > /dev/null; echo start >> '{at}/started'; wait_until -e '{at}/gate'; [ -f '{at}/broken' ] && exit 1; echo '{{\"session_id\":\"sess-12345678\",\"title\":\"t\"}}' ;;\n  send) cat > /dev/null; echo send >> '{at}/sent'; echo '{{\"ok\":true}}' ;;\n  status) if [ -f '{at}/busy' ]; then echo '{{\"state\":\"running\"}}'; else echo '{{\"state\":\"completed\"}}'; fi ;;\n  *) echo '{{\"ok\":true}}' ;;\nesac\n"));
         util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "external:stub", "external": {"stub": {"command": script, "label": "Stub"}}}})).unwrap();
     }
 

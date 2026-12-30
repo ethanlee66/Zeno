@@ -526,8 +526,7 @@ fn session_dir_is_created_on_start_with_inputs_copied_under_the_rules() {
     let ext = other_dir();
     let (doc_in, exe, big) = (ext.path().join("brief.md"), ext.path().join("run.sh"), ext.path().join("big.bin"));
     fs::write(&doc_in, "客户需求").unwrap();
-    fs::write(&exe, "#!/bin/sh\n").unwrap();
-    fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::testkit::write_exec_script(ext.path(), "run.sh", "#!/bin/sh\n");
     std::os::unix::fs::symlink(&doc_in, ext.path().join("link.md")).unwrap();
     fs::File::create(&big).unwrap().set_len(task_session::INPUT_FILE_MAX_BYTES + 1).unwrap();
     crate::chat::write_test_session(r, "s_work0001", "work");

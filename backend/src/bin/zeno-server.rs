@@ -26,6 +26,9 @@ use zeno::{
     runners::package, sync::plugin,
 };
 
+#[cfg(test)]
+#[path = "../testkit/fake_program.rs"]
+mod fake_program;
 #[path = "zeno-server/hooks_listener.rs"]
 mod hooks_listener;
 #[path = "zeno-server/http_opt.rs"]
@@ -1007,10 +1010,9 @@ mod tests {
         let gate = r.join("gate");
         let delta = json!({"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "agent_response", "text_delta": "在看。\n"}});
         let result = json!({"event": "result", "result": {"status": "SUCCESS", "response": "在看。"}});
-        let script = format!("#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' '{delta}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nprintf '%s\\n' '{result}'\n", gate.display());
+        let script = format!("#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' '{delta}'\nwait_until -e '{}'\nprintf '%s\\n' '{result}'\n", gate.display());
         let fake = r.join("fake-agy.sh");
-        std::fs::write(&fake, script).unwrap();
-        zeno::platform::set_executable(&fake);
+        crate::fake_program::write_fake_program(&fake, &script);
         std::fs::write(r.join("config/brain.json"), json!({"mode": "local_cli", "provider": "agy", "binary": fake}).to_string()).unwrap();
         let app = test_app(r);
         let json_ct = [("content-type", "application/json")];

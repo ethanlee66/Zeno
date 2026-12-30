@@ -1655,7 +1655,7 @@ fn gated_agy(root: &Path, before: &[String], reply: Option<&str>) -> (PathBuf, P
     let (gate, plog) = (root.join("gate"), root.join("agy-prompts.log"));
     let mut script = format!("#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' \"$line\" >> '{}'\n", plog.display());
     for l in before { script.push_str(&format!("printf '%s\\n' '{}'\n", l.replace('\'', "'\\''"))); }
-    script.push_str(&format!("while [ ! -f '{0}' ]; do sleep 0.05; done\nrm -f '{0}'\n", gate.display()));
+    script.push_str(&format!("wait_until -e '{0}'\nrm -f '{0}'\n", gate.display()));
     match reply {
         Some(text) => {
             let delta = json!({"event": "step_update", "step_update": {"step_index": 900, "state": "DONE", "step_type": "agent_response", "text_delta": text}}).to_string();

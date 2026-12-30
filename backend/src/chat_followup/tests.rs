@@ -568,11 +568,7 @@ fn a_finished_piece_is_reported_before_the_next_one_starts() {
     let waiting = s(&next.result["dispatch_id"]);
     assert_eq!(store::dispatch(r, &waiting).unwrap().state, State::Waiting);
     // Its start notes how many reports went out before it.
-    let runner = r.join("bin/runner");
-    let script = fs::read_to_string(&runner).unwrap();
-    let noting = script.replace("  start) ", &format!("  start) grep -c 'Dispatch report sent' '{}' > '{}'; ", r.join("state/events.log").display(), r.join("reports-before").display()));
-    assert_ne!(noting, script);
-    fs::write(&runner, noting).unwrap();
+    crate::testkit::edit_exec_script(&r.join("bin/runner"), "  start) ", &format!("  start) grep -c 'Dispatch report sent' '{}' > '{}'; ", r.join("state/events.log").display(), r.join("reports-before").display()));
     let (base, server) = canned_server(vec![(200, answer("先完成的那件做好了。"))]);
     e.brain(&base);
     e.finish(&ids[0], "completed", "好");

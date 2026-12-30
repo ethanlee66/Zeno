@@ -9,6 +9,10 @@ use std::{
 };
 use zeno::util;
 
+#[path = "../src/testkit/fake_program.rs"]
+mod fake_program;
+use fake_program::write_fake_program;
+
 struct Server { child: Child, base: String, port: u16 }
 impl Server {
     fn start(root: &Path) -> Self { Self::start_with_env(root, &[]) }
@@ -74,8 +78,7 @@ fn seed_custom_brain(root: &Path) {
 }
 fn seed_claude_stub(root: &Path, script: &str, timeout: u64) {
     let stub = root.join("stub-claude.sh");
-    std::fs::write(&stub, script).unwrap();
-    zeno::platform::set_executable(&stub);
+    write_fake_program(&stub, script);
     util::write_json(&root.join("config/brain.json"), &json!({"mode": "local_cli", "provider": "claude", "binary": stub.to_string_lossy(), "timeout_seconds": timeout})).unwrap();
 }
 fn seed_sleepy_claude(root: &Path) -> PathBuf {
@@ -384,8 +387,7 @@ fn chat_dispatch_round_trip_through_zeno_mcp() {
     let root = root();
     let r = root.path();
     let runner = r.join("stub-runner.sh");
-    std::fs::write(&runner, "#!/bin/sh\ncase \"$1\" in\n  manifest) echo '{\"protocol_version\":1,\"manages_worktree\":true}' ;;\n  start) /bin/cat >/dev/null; echo '{\"session_id\":\"sess-e2e-1\"}' ;;\n  status) echo '{\"state\":\"running\"}' ;;\n  *) exit 1 ;;\nesac\n").unwrap();
-    zeno::platform::set_executable(&runner);
+    write_fake_program(&runner, "#!/bin/sh\ncase \"$1\" in\n  manifest) echo '{\"protocol_version\":1,\"manages_worktree\":true}' ;;\n  start) /bin/cat >/dev/null; echo '{\"session_id\":\"sess-e2e-1\"}' ;;\n  status) echo '{\"state\":\"running\"}' ;;\n  *) exit 1 ;;\nesac\n");
     util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "external:stub", "runners": {"codex": {"binary": "/missing/cli"}, "agy": {"binary": "/missing/cli"}}, "external": {"stub": {"command": runner.to_string_lossy(), "allow_spawn": true}}}})).unwrap();
     seed_claude_stub(r, &format!(
         r#"#!/bin/sh

@@ -291,9 +291,8 @@ fn a_click_during_the_writing_keeps_the_old_card() {
     // The engine's answer arrives after the click: the script starts the action before it answers.
     let file = todo_card::path(r, "work");
     let cfg = fake_replies(r, &[&answer("新的说法。", &["起草结论"], "")]);
-    let script = std::fs::read_to_string(&cfg.binary).unwrap();
     let edit = format!("cat >> prompt.log\npython3 - <<'PY'\nimport json\np='{}'\nd=json.load(open(p))\nd['cards']['{id}']['sent']=['x']\njson.dump(d,open(p,'w'))\nPY\n", file.display());
-    std::fs::write(&cfg.binary, script.replacen("cat >> prompt.log\n", &edit, 1)).unwrap();
+    crate::testkit::edit_exec_script(Path::new(&cfg.binary), "cat >> prompt.log\n", &edit);
     ws.write(&cfg, &Todos::new(r).list("work", true).unwrap(), &mut 5).unwrap();
     assert_eq!(card(r, "work", &id), before);
 }

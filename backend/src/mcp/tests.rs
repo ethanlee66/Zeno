@@ -1072,24 +1072,11 @@ fn todo_ade_prepare_worktree_attaches_live_branch_and_keeps_cwd() {
 
     // Configure a fake claude binary so Todo ADE starts a managed CLI session in `session_dir` with 0 git overhead.
     let bin_dir = r.join("fake-bin");
-    std::fs::create_dir_all(&bin_dir).unwrap();
     let log_args = r.join("claude-args.log");
-    let claude_bin = bin_dir.join("claude");
-    std::fs::write(
-        &claude_bin,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\ncat >/dev/null\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-ade-99\"}}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"claude-ade-99\",\"result\":\"ok\"}}'\n",
-            log_args.display()
-        ),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&claude_bin).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&claude_bin, perms).unwrap();
-    }
+    let claude_bin = crate::testkit::write_exec_script(&bin_dir, "claude", &format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\ncat >/dev/null\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-ade-99\"}}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"claude-ade-99\",\"result\":\"ok\"}}'\n",
+        log_args.display()
+    ));
     crate::util::write_json(
         &r.join("config/runtime.json"),
         &json!({"task_runner": {"active": "claude", "runners": {"claude": {"binary": claude_bin}}}}),

@@ -209,7 +209,7 @@ mod tests {
         let r = root.path();
         // The fake CLI ignores SIGTERM on its second start, so the reload has to fall back to SIGKILL once.
         crate::testkit::write_exec_script(&r.join("bin"), "lark-cli", &format!(
-            "#!/bin/sh\n[ -f '{0}/pids' ] && [ $(wc -l < '{0}/pids') -eq 1 ] && trap '' TERM\necho $$ >> '{0}/pids'\necho \"$*\" >> '{0}/args'\nn=0\nwhile :; do n=$((n+1)); echo \"{{\\\"event_id\\\":\\\"$$-$n\\\"}}\"; sleep 0.1; done\n", r.display()));
+            "#!/bin/sh\n[ -f '{0}/pids' ] && [ $(wc -l < '{0}/pids') -eq 1 ] && trap '' TERM\necho $$ >> '{0}/pids'\necho \"$*\" >> '{0}/args'\nn=0\nwhile [ $n -lt 1200 ]; do n=$((n+1)); echo \"{{\\\"event_id\\\":\\\"$$-$n\\\"}}\"; sleep 0.1; done\n", r.display()));
         util::write_json(&r.join("config/runtime.json"), &json!({"extra_path": [r.join("bin").to_string_lossy()]})).unwrap();
         let stream = json!([{"event_key": "im.message.receive_v1", "as": "bot", "enabled": true}]);
         let write = |v: Value| util::write_json(&r.join("config/sources.json"), &v).unwrap();

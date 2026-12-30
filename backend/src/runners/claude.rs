@@ -571,7 +571,7 @@ echo 'not json'
 echo '{"type":"system","subtype":"init"}'
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"other","response":{"models":[]}}}'
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"zeno_init","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-6","displayName":"Default (recommended)","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus 5.6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable 5.2","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"claude-opus-4-6","resolvedModel":"claude-opus-4-6","displayName":"Opus 4.6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},{"value":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001","displayName":"Haiku 4.5"},{"value":"my-gw-model","displayName":"Gateway Pro","supportsEffort":false,"supportedEffortLevels":["high"]}]}}}'
-while :; do sleep 0.1; done
+exec sleep 120
 "#;
 
     fn model(id: &str, label: &str, efforts: &[&str]) -> CliModel {

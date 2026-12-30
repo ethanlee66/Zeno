@@ -8,7 +8,6 @@ use std::{
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -17,10 +16,12 @@ use zeno::{
     util,
 };
 
+#[path = "../src/testkit/fake_program.rs"]
+mod fake_program;
+
 fn write_exec_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let p = dir.join(name);
-    fs::write(&p, body).unwrap();
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    fake_program::write_fake_program(&p, body);
     p
 }
 

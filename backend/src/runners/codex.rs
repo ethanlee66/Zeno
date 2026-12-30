@@ -574,7 +574,7 @@ next '"cursor":"p2"'
 still_open
 echo '{"method":"account/updated","params":{}}'
 echo '{"id":4,"result":{"data":[{"model":"claude-b","displayName":"B","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"none"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"},{"model":"plain-c","displayName":"C","hidden":false,"supportedReasoningEfforts":[],"defaultReasoningEffort":"medium"}],"nextCursor":null}}'
-while :; do sleep 0.1; done
+exec sleep 120
 "#;
 
     fn model(id: &str, label: &str, efforts: &[&str], default: Option<&str>) -> CliModel {

@@ -379,7 +379,8 @@ fn feishu_live_answer_links_to_the_question_inside_its_thread() {
 
 #[test]
 fn feishu_history_orders_messages_within_the_minute_of_the_question() {
-    let row = |id: &str, from: &str, reply_to: &str| json!({"message_id":id,"reply_to":reply_to,"sender":{"id":from},"content":id,"create_time":minute(Duration::days(9))});
+    let at = &minute(Duration::days(9));
+    let row = |id: &str, from: &str, reply_to: &str| json!({"message_id":id,"reply_to":reply_to,"sender":{"id":from},"content":id,"create_time":at});
     let (early, question) = (row("om_early", "ou_me", ""), row("om_question", "ou_x", ""));
     let (answer, more) = (row("om_answer", "ou_me", ""), row("om_more", "ou_x", ""));
     for (kind, listing, expected) in [
@@ -393,7 +394,7 @@ fn feishu_history_orders_messages_within_the_minute_of_the_question() {
         let r = root.path();
         forget_inbox(r);
         util::append_jsonl(&r.join("inbox/personal/feishu/2026-01-01.jsonl"), &[
-            json!({"id":"om_question","chat_id":"oc_team","chat_type":kind,"create_time":minute(Duration::days(9))})
+            json!({"id":"om_question","chat_id":"oc_team","chat_type":kind,"create_time":at})
         ]).unwrap();
         let fetch = |_: &str, args: &[String], _: u64| Ok(
             if args.contains(&"--sender".to_string()) || args[1] == "+chat-messages-list" && kind == "p2p" { json!({"messages":listing}) } else { json!({"messages":[]}) }
