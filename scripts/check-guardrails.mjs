@@ -331,12 +331,17 @@ function analyzeRustFile(code, wholeFileIsTest) {
   };
 }
 
-/** Names used directly under the crate root (`crate::x`, `crate::{x, y::z}`, and `super::x` reaching it) in non-test code. */
+/**
+ * Names used directly under the crate root (`crate::x`, `crate::{x, y::z}`, and `super::x` reaching it) in non-test code;
+ * `*` for a use that hides which modules it means: the crate under another name, or everything in it.
+ */
 function crateRootRefs(parsed, moduleDepth) {
   const text = parsed.cleanLines.map((l, i) => (parsed.isTestLines[i] ? "" : l)).join("\n");
   const refs = [];
-  for (const m of text.matchAll(/(?<![A-Za-z0-9_:])(crate::|(?:super::)+)\s*([A-Za-z_][A-Za-z0-9_]*|\{)/g)) {
-    if (m[1] !== "crate::" && m[1].length / "super::".length !== moduleDepth) continue;
+  for (const m of text.matchAll(/\bcrate\s+(?:as|self)\b|(?<![A-Za-z0-9_:])(?:::)?zeno::/g)) refs.push({ name: "*", line: lineNumberAt(text, m.index) });
+  for (const m of text.matchAll(/(?<![A-Za-z0-9_:])(crate::|(?:super::)+)\s*([A-Za-z_][A-Za-z0-9_]*|\{|\*)/g)) {
+    // More `super::` than the file is deep: from an inline module.
+    if (m[1] !== "crate::" && m[1].length / "super::".length < moduleDepth) continue;
     if (m[2] !== "{") {
       refs.push({ name: m[2], line: lineNumberAt(text, m.index) });
       continue;
@@ -350,7 +355,7 @@ function crateRootRefs(parsed, moduleDepth) {
       else if (c === "," && depth === 1) expectName = true;
       else if (expectName && depth === 1 && /[A-Za-z_]/.test(c)) {
         const name = /^[A-Za-z0-9_]+/.exec(text.slice(i))[0];
-        refs.push({ name, line: lineNumberAt(text, i) });
+        refs.push({ name: name === "self" ? "*" : name, line: lineNumberAt(text, i) });
         expectName = false;
         i += name.length - 1;
       }
@@ -466,6 +471,8 @@ function checkBackend() {
   const lineRatchetStats = [];
   const layerHits = [];
   const cycleHits = [];
+  const hiddenHits = [];
+  const testProgramHits = [];
   const crateRefs = [];
 
   const srcFiles = walk(join(root, "backend/src"), (name) => name.endsWith(".rs"));
@@ -535,6 +542,7 @@ function checkBackend() {
     for (let idx = 0; idx < parsed.cleanLines.length; idx++) {
       if (!parsed.isTestLines[idx]) continue;
       scanTestPathLine(rel, idx + 1, parsed.cleanLines[idx], parsed.rawLines[idx], testPathHits);
+      scanTestProgramLine(rel, idx + 1, parsed.rawLines[idx], testProgramHits);
     }
   }
 
@@ -545,6 +553,7 @@ function checkBackend() {
     const parsed = analyzeRustFile(raw, true);
     for (let idx = 0; idx < parsed.cleanLines.length; idx++) {
       scanTestPathLine(rel, idx + 1, parsed.cleanLines[idx], parsed.rawLines[idx], testPathHits);
+      scanTestProgramLine(rel, idx + 1, parsed.rawLines[idx], testProgramHits);
     }
   }
 
@@ -552,6 +561,7 @@ function checkBackend() {
   const graph = new Map(crateRefs.map(({ from }) => [from, new Map()]));
   for (const { rel, from, rawLines, refs } of crateRefs) {
     for (const { name, line } of refs) {
+      if (name === "*") hiddenHits.push({ file: rel, line, snippet: rawLines[line - 1].trim() });
       if (name === from || !graph.has(name)) continue;
       const hit = { file: rel, line, snippet: `[${from} -> ${name}] ${rawLines[line - 1].trim()}` };
       if (!graph.get(from).has(name)) graph.get(from).set(name, hit);
@@ -568,7 +578,15 @@ function checkBackend() {
     });
   }
 
-  return { legacyHits, testPathHits, sessionFileHits, lineHits, lineRatchetStats, layerHits, cycleHits, srcCount: srcFiles.length, testCount: integTestFiles.length };
+  return { legacyHits, testPathHits, sessionFileHits, lineHits, lineRatchetStats, layerHits, cycleHits, hiddenHits, testProgramHits, srcCount: srcFiles.length, testCount: integTestFiles.length };
+}
+
+// Making a file executable, and shell loops that only end when someone ends them.
+const TEST_PROGRAM_RE = /set_executable\(|mode\(0o7[0-7]{2}\)|while (?::|true); *do|while \[[^\]]*\]; *do sleep/;
+
+/** Rule 8: fake programs of tests come from backend/src/testkit/fake_program.rs. */
+function scanTestProgramLine(rel, line, rawLine, hits) {
+  if (TEST_PROGRAM_RE.test(rawLine)) hits.push({ file: rel, line, snippet: rawLine.trim() });
 }
 
 function scanTestPathLine(rel, lineNo, cleanLine, rawLine, hits) {
@@ -1022,6 +1040,20 @@ const STRICT_RULES = [
     hits: backend.cycleHits,
     max: 0,
     fix: "The uses listed below form a loop. Return the value to the caller, pass in what is needed, or move the shared part into a module below both (order: comment at BACKEND_FOUNDATION).",
+  },
+  {
+    id: "backend-hidden-uses",
+    title: "Uses of the crate that hide which modules they mean",
+    hits: backend.hiddenHits,
+    max: 0,
+    fix: "Write `crate::<module>`: with `use crate as x`, `crate::{self}`, `crate::*` or `zeno::`, backend-module-cycle cannot see the use.",
+  },
+  {
+    id: "backend-test-programs",
+    title: "Fake programs of backend tests made by hand, or waiting without end",
+    hits: backend.testProgramHits,
+    max: 0,
+    fix: "Write them with `testkit::write_exec_script` / `write_fake_program` (macOS checks every new executable for seconds, longer than the limits under test) and wait with `wait_until` (backend/src/testkit/fake_program.sh), which gives up.",
   },
   {
     id: "web-structured-toast",

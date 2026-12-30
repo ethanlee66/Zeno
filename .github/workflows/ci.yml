@@ -111,6 +111,9 @@ jobs:
       - name: Repo guardrails (prompts, backend, toast, desktop)
         working-directory: .
         run: node scripts/check-guardrails.mjs
+      - name: Tests of the repo guardrails
+        working-directory: .
+        run: node --test scripts/check-guardrails.test.mjs
 
   desktop:
     name: desktop (${{ matrix.os }})
