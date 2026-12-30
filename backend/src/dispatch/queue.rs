@@ -8,12 +8,10 @@ use super::{
     validate,
 };
 use crate::{
-    card_store, http::Http,
-    events, next_input, prompts,
-    proposals::{self, Relay, Speaker},
+    background, card_store, http::Http, next_input, prompts, proposals,
     records::{card::{APPROVED_BY_CHAT_AGENT, ActionProposal, CREATED_BY_DISPATCH, KIND_TASK_SESSION}, dispatch::{Child, Dispatch, NewTopic, State}, scope::Scope, task},
     session_store::dispatch::Records,
-    sessions::{self, Origin, queue as session_queue},
+    session_queue, sessions::{self, Origin, dispatched::{claim, send_lock, target_refusal}},
     task_session,
     todos::Todos,
     util::{self, Lock, Result, s},
@@ -80,7 +78,6 @@ pub fn status(root: &Path) -> Value {
 }
 
 fn scope_of(root: &Path, d: &Dispatch) -> Option<Scope> { store::child(root, &d.child_id)?.target.scope() }
-fn send_lock(id: &str) -> String { format!("dispatch-send-{id}.lock") }
 
 /// Starts what may start now. Never waits: when another process is already starting things, that one goes on, and the
 /// watcher asks again within 10 s. Returns the ids it handled.
@@ -102,14 +99,21 @@ pub fn pump(root: &Path) -> Vec<String> {
     done
 }
 
-/// [`pump`] off the caller's thread (`chat_followup::in_background`).
-pub fn pump_async(root: &Path) { crate::chat_followup::in_background(root, |r| { pump(r); }); }
+/// Harvests finished task sessions, then starts what waits for a free slot.
+pub(crate) fn harvest_and_pump(root: &Path, dry: bool) -> Option<Value> {
+    let out = sessions::settle::harvest_all(root, dry);
+    if !dry { pump(root); }
+    out
+}
+
+/// [`pump`] off the caller's thread ([`background::run`]).
+pub fn pump_async(root: &Path) { background::run(root, |r| { pump(r); }); }
 
 fn start(root: &Path, id: &str) {
     let Some(_sending) = Lock::try_acquire(root, &send_lock(id)) else { return };
     let Some(d) = claim(root, id, State::Waiting) else { return };
     let scope = scope_of(root, &d);
-    if let Some(why) = validate::target_refusal(root, scope.as_ref()) { return hooks::not_started(root, id, &why); }
+    if let Some(why) = target_refusal(root, scope.as_ref()) { return hooks::not_started(root, id, &why); }
     let sent = match &scope {
         Some(scope) => sessions::send_as(root, scope, &body_of(scope, &d), Origin::Dispatch(id)),
         None => create(root, &d),
@@ -122,57 +126,12 @@ fn start(root: &Path, id: &str) {
     hooks::not_started(root, id, &why);
 }
 
-/// `from` → `sending`; `None` when the record moved on (stopped, or taken by someone else).
-fn claim(root: &Path, id: &str, from: State) -> Option<Dispatch> {
-    store::update(root, id, |d| {
-        if d.state != from { return false; }
-        (d.state, d.sent_at, d.queue_item_id, d.reason) = (State::Sending, Some(store::now()), None, None);
-        true
-    })
-}
-
 /// The request [`sessions::send_as`] gets, and the session's queue keeps.
 fn body_of(scope: &Scope, d: &Dispatch) -> Value {
     let mut body = json!({"domain": scope.domain(), "message": d.message});
     if let Some(t) = scope.todo_id() { body["todo_id"] = json!(t); }
     if !d.inputs.is_empty() { body["extra_inputs"] = json!(d.inputs); }
     body
-}
-
-/// Sends the record's message into `scope` now: at its own start, or when the session's queue reaches it. The caller
-/// holds the scope's dispatch lock.
-pub(crate) fn send_queued(root: &Path, scope: &Scope, id: &str, body: &Value) -> Result<Http> {
-    send_record(root, scope, id, body, &|why| hooks::not_started(root, id, why))
-}
-
-/// [`send_queued`] for a message that stays in its session's queue when it cannot be sent.
-pub(crate) fn send_kept(root: &Path, scope: &Scope, id: &str, body: &Value) -> Result<Http> {
-    let item = store::dispatch(root, id).and_then(|d| d.queue_item_id);
-    send_record(root, scope, id, body, &|why| hooks::still_queued(root, id, item.clone(), why))
-}
-
-fn send_record(root: &Path, scope: &Scope, id: &str, body: &Value, failed: &dyn Fn(&str)) -> Result<Http> {
-    let popped = store::dispatch(root, id).is_some_and(|d| d.state == State::Queued);
-    // Held already by `start` for its own record.
-    let _sending = popped.then(|| Lock::try_acquire(root, &send_lock(id))).flatten();
-    let taken = if popped { claim(root, id, State::Queued) } else { store::dispatch(root, id).filter(|d| d.state == State::Sending) };
-    let Some(d) = taken else { return Ok(crate::http::error(409, "dispatch no longer pending")) };
-    if popped && let Some(why) = validate::target_refusal(root, Some(scope)) {
-        failed(&why);
-        return Ok(crate::http::error(409, why));
-    }
-    // Noted before the turn starts: it may end, in the runner's process, before this call returns.
-    if let Ok(Some(p)) = scope.current_session(root) { hooks::expect_turn(root, id, &p.id, p.receipt.as_ref().map_or(0, |r| r.turn + 1)); }
-    let sent = sessions::send_now(root, scope, body, Speaker::Dispatch(Relay { plan_only: d.plan_only, context: &d.context }));
-    match &sent {
-        Ok((200, out)) if out["ok"] == true => match serde_json::from_value::<ActionProposal>(out["proposal"].clone()) {
-            Ok(p) => hooks::on_sent(root, id, &p),
-            Err(e) => events::log_error(root, &format!("Dispatch {id}: unreadable session after the start: {e}")),
-        },
-        Ok((_, out)) => failed(&s(&out["error"])),
-        Err(e) => failed(e),
-    }
-    sent
 }
 
 /// Creates and starts the session of a new topic.
@@ -268,7 +227,7 @@ fn recover_queued(root: &Path, d: &Dispatch) {
 /// not run.
 pub fn drain_idle(root: &Path) {
     for scope in queued_scopes(root, &store::records(root, Records::Open)) {
-        if !session_running(root, &scope) { let _ = session_queue::drain_next_if_idle(root, &scope); }
+        if !session_running(root, &scope) { let _ = sessions::queue::drain_next_if_idle(root, &scope); }
     }
 }
 
@@ -280,7 +239,7 @@ fn recover_running(root: &Path, d: &Dispatch) {
     if r.turn > d.turn.unwrap_or(0) { hooks::superseded(root, &d.id); return; }
     if r.harvested_at.is_some() {
         // Settled without the hook: read back what the harvest saved.
-        let text = if r.is_design_ready() { None } else { proposals::read_session_summary(root, &p) };
+        let text = if r.is_design_ready() { None } else { card_store::read_session_summary(root, &p) };
         hooks::on_harvested(root, &p, text.as_deref());
         return;
     }

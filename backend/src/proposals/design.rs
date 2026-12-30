@@ -5,20 +5,15 @@
 //! (never the verify record lock), and `dispatching` is persisted before sending to stop double sends.
 use crate::{
     card_store, git_tools::{self, branch_fork_point, rev_parse}, http::Http, events, i18n::Locale, next_input, prompts,
-    proposals, todos::Todos,
+    todos::Todos,
     records::{card::{ActionProposal, SessionExecutionReceipt, valid_proposal_id}, runner}, runners,
     util::{self, Result, iso_now, redact_secrets, s},
 };
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub const DESIGN_PHASES_BLOCKING_VERIFY: &[&str] = &["design", "design_ready", "dispatching"];
 const NOTE_MAX: usize = 800;
 const STALE_DISPATCH_MINUTES: i64 = 2;
-
-pub fn blocks_verification(p: &ActionProposal) -> bool {
-    p.receipt.as_ref().and_then(|r| r.design_phase.as_deref()).is_some_and(|ph| DESIGN_PHASES_BLOCKING_VERIFY.contains(&ph))
-}
 
 /// Whether this message to the session is the owner's go for the plan ([`follow_up`]).
 pub(crate) fn is_approval(m: &runner::SessionMessage) -> bool {
@@ -29,7 +24,7 @@ pub(crate) fn is_approval(m: &runner::SessionMessage) -> bool {
 /// Names what the owner reads before agreeing: the plan and the warning above it.
 pub fn plan_hash(root: &Path, p: &ActionProposal) -> String {
     let warning = p.receipt.as_ref().and_then(|r| r.design_warning.clone());
-    util::sha256(json!([proposals::read_design_plan(root, &p.domain, &p.id), warning]).to_string(), 32)
+    util::sha256(json!([card_store::read_design_plan(root, &p.domain, &p.id), warning]).to_string(), 32)
 }
 
 /// `GET /api/proposals/:domain/:id/design`
@@ -38,7 +33,7 @@ pub fn api_get(root: &Path, domain: &str, pid: &str) -> Result<Http> {
     let r = p.receipt.as_ref();
     Ok((200, json!({
         "ok": true, "design_phase": r.and_then(|r| r.design_phase.clone()), "design_warning": r.and_then(|r| r.design_warning.clone()),
-        "plan": proposals::read_design_plan(root, domain, pid), "plan_hash": plan_hash(root, &p),
+        "plan": card_store::read_design_plan(root, domain, pid), "plan_hash": plan_hash(root, &p),
     })))
 }
 
@@ -72,7 +67,7 @@ fn mark(changed: &[git_tools::Snapshot]) -> Option<String> {
 /// Another plan-only turn keeps the first one's mark: a change made while planning is reported until the owner approves.
 /// `None` without a git workspace, or while nothing has changed.
 pub(crate) fn plan_base(root: &Path, p: &ActionProposal) -> Option<String> {
-    if blocks_verification(p) { return p.receipt.as_ref()?.design_base.clone(); }
+    if p.is_planning() { return p.receipt.as_ref()?.design_base.clone(); }
     mark(&changed(root, p))
 }
 
@@ -161,7 +156,7 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
     doc.updated_at = iso_now();
     card_store::save_proposal(root, &doc)?;
     // The answered turn is over; the one it started is reported on its own.
-    if resp.is_none() { crate::dispatch::on_design_sent(root, &doc, answered, approve, &note); }
+    if resp.is_none() { crate::dispatch_records::hooks::on_design_sent(root, &doc, answered, approve, &note); }
     Ok(match resp {
         None => (200, json!({"ok": true, "proposal": doc, "message": if approve { "已批准方案并通知任务会话开始实现；完成后按常规流程收割与验收。" } else { "已把修改意见发回任务会话，等待新方案。" }})),
         Some(e) => (502, json!({"ok": false, "code": "send_failed", "error": e, "proposal": doc})),
@@ -238,13 +233,14 @@ mod prompt_snapshots {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proposals;
 
     #[test]
     fn only_the_plan_that_was_read_is_approved() {
         let tmp = util::test_root();
         let r = tmp.path();
         let card = proposals::create_session_proposal(r, proposals::CreateSessionProposalInput { domain: "personal".into(), title: "Compare".into(), prompt: "Compare them".into(), ..Default::default() }).unwrap();
-        let plan = proposals::design_plan_path(r, "personal", &card.id);
+        let plan = card_store::design_plan_path(r, "personal", &card.id);
         let path = plan.with_file_name(format!("{}.json", card.id));
         let mut doc = util::read_json(&path);
         doc["status"] = json!("executed");

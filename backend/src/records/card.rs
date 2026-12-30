@@ -150,6 +150,16 @@ pub struct SessionExecutionReceipt {
 
 fn is_zero(n: &u32) -> bool { *n == 0 }
 
+/// Phases in which a plan is not approved yet.
+const PLANNING_PHASES: &[&str] = &["design", "design_ready", "dispatching"];
+
+impl ActionProposal {
+    /// The session still works on a plan, or waits for the owner's word on it.
+    pub fn is_planning(&self) -> bool {
+        self.receipt.as_ref().and_then(|r| r.design_phase.as_deref()).is_some_and(|ph| PLANNING_PHASES.contains(&ph))
+    }
+}
+
 impl SessionExecutionReceipt {
     pub fn session_failed(&self) -> bool {
         self.session_status

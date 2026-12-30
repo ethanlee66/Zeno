@@ -12,7 +12,7 @@ use crate::{
     attachments, brain::{self, BrainConfig, oneshot}, chat_rows, config::Domains, context::Context, draft_compose,
     events::{self, array}, evidence, feishu_ids,
     i18n::{self, Locale}, memory, next_input, outbox, perf_cache::{self, FileStamp},
-    projects::{self, ProjectRepo}, prompts, proposals, records::scope::Scope, runners::managed_cli, sessions,
+    projects::{self, ProjectRepo}, prompts, proposals, records::scope::Scope, runners::managed_cli, session_queue, sessions,
     signals::Signals, sources::{self, Collector}, task_session, timestamps,
     todo_card::{self, Action, Card, Entry, Lead, Replied},
     todos::{self, Todo, Todos}, untrusted, usage::{self, UsageRow}, util::{self, Lock, Result, redact_secrets, s},
@@ -201,7 +201,7 @@ impl Workspace<'_> {
     /// An agent works on the to-do or is about to: its card would be outdated right away.
     fn is_busy(&self, todo: &Todo, session: Option<&Value>) -> bool {
         if session.is_some_and(|v| matches!(v["session_status"].as_str(), Some("running" | "queued"))) { return true; }
-        let queue = sessions::queue::load_queue(self.root, &Scope::todo(self.id, &todo.id));
+        let queue = session_queue::load_queue(self.root, &Scope::todo(self.id, &todo.id));
         !queue.paused && !queue.items.is_empty()
     }
 

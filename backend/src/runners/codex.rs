@@ -9,14 +9,13 @@ use super::{
     model_cache::saved_default_models,
     questions::{Question, choice_text},
     resident::{self, Profile},
-    RUNNER_STRIP_ENV, trim_opt, valid_model_token, valid_option_token,
+    RUNNER_STRIP_ENV, trim_opt, turn_steers::TurnSteers, valid_model_token, valid_option_token,
 };
 use crate::{
     brain::providers::{self, codex::{find_binary, runner_cfg}, model_list::{CliModel, ModelList, locked}},
     events::redact,
     git_tools, i18n::Locale,
     records::runner::ManagedSessionMeta, runtime,
-    sessions::steer::TurnSteers,
     util::{self, Result, expand, first_str, s},
 };
 use serde::Deserialize;

@@ -6,7 +6,7 @@ use super::{
     FollowupMeta, RUNNER_STRIP_ENV, SessionMessage, SessionSnapshot, SessionState, StartSessionRequest,
     StartSessionResult, agy, claude, codex,
     events::{self as session_events, SessionEventRecorder},
-    fast, opencode,
+    fast, host::TurnHost, opencode,
     transport_retry::{self, RetryOptions},
     trim_opt, valid_session_id, worktree_mgr,
 };
@@ -832,7 +832,7 @@ fn build_unresumed_turn_prompt(root: &Path, session_id: &str, turn: u32, current
 /// `zeno-event-router --mode runner-worker --session <id>`: executes the latest turn and records results. Does nothing
 /// when that turn is over, not ready (its prompt is written after the claim, see [`send_followup_with_meta`]; the worker
 /// for it is kicked afterwards) or already run by another live worker.
-pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
+pub fn run_worker(root: &Path, session_id: &str, host: &dyn TurnHost) -> Result<Value> {
     let Some(seen) = read_meta(root, session_id)? else { return Err(format!("未找到任务会话：{session_id}")) };
     let ready = turn_prompt_path(root, session_id, seen.turn_count.max(1)).is_file();
     let claimed = store::update_meta(root, session_id, |m| {
@@ -890,7 +890,7 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
             "claude" => claude::execute_turn(root, m, p, &stdout_log, err_log.unwrap_or(&stderr_log), &recorder),
             "opencode" => opencode::execute_turn(root, m, p, &stdout_log, err_log.unwrap_or(&stderr_log), &recorder),
             "agy" => agy::execute_turn(root, m, p, &stdout_log, err_log.unwrap_or(&stderr_log), &recorder),
-            "fast" => fast::execute_turn(root, m, p, &recorder),
+            "fast" => fast::execute_turn(root, m, p, &recorder, host),
             other => Err(format!("不支持的托管 CLI 执行器：{other}")),
         },
     );
@@ -961,7 +961,7 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
             "superseded": true,
         }));
     }
-    crate::sessions::on_managed_turn_finished(root, &fresh);
+    host.turn_ended(root, &fresh);
     Ok(json!({
         "ok": fresh.state == SessionState::Completed,
         "session_id": session_id,

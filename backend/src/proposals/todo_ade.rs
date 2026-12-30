@@ -5,7 +5,7 @@ use super::{
     ActionProposal, KIND_TASK_SESSION, SessionProposalPayload, Speaker, compute_content_hash, create::kind_of, discard_proposal, draft,
     followup::format_display_with_uploads, followup_session_as,
     message_model::{body_model_source, model_changed, picked_source, session_model}, parse_model_options_value,
-    proposal_lock, read_domain_proposals, read_proposal, read_session_summary,
+    proposal_lock, read_domain_proposals, read_proposal,
     records::{non_empty_value, resolve_single_domain, runner_opt}, save_proposal, start_record, update_proposal,
 };
 use crate::{
@@ -56,7 +56,7 @@ fn collect_prior_ade_context(root: &Path, existing: &ActionProposal, before: Opt
         }
     }
     if before.is_some() { return None; }
-    read_session_summary(root, existing)
+    crate::card_store::read_session_summary(root, existing)
         .or_else(|| r.result_summary.clone())
         .filter(|s| !s.trim().is_empty())
         .map(|sum| format!("上一轮（{cur_runner}）执行摘要：{}", clip(sum.trim(), 900)))

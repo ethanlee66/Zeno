@@ -1,5 +1,5 @@
 //! Child topics and dispatch records of Ask Zeno: one row each, no history of their own. What they mean and who changes
-//! them is in `crate::dispatch::store`; every function here runs inside the caller's transaction.
+//! them is in `crate::dispatch_records`; every function here runs inside the caller's transaction.
 use super::{from_text, sql_err, to_text};
 use crate::{records::dispatch::{Child, Dispatch, Target}, util::Result};
 use rusqlite::{Connection, OptionalExtension, Params, params};

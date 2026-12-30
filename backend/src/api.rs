@@ -64,7 +64,7 @@ impl Api {
             "/api/proposals/session/events" => {
                 let after_seq = q.get("after_seq").trim().parse::<u64>().unwrap_or(0);
                 let limit = q.get("limit").trim().parse::<usize>().unwrap_or(600);
-                crate::proposals::session_events_api(&self.root, q.get("domain"), q.get("id"), after_seq, limit)
+                crate::sessions::settle::session_events_api(&self.root, q.get("domain"), q.get("id"), after_seq, limit)
             }
             "/api/runners" => crate::runners::registry::get_api(&self.root),
             "/api/html_view" => crate::html_views::find_api(&self.root, q.get("session"), q.get("title"), q.get("at"), q.get("duration_ms").trim().parse().ok()),
@@ -232,12 +232,12 @@ impl Api {
             "/api/chat/session/delete" => crate::chat::delete_session(&self.root, body),
             "/api/chat/cancel" => crate::chat::cancel_run(body),
             "/api/chat/steer" => crate::chat::steer_run(&self.root, body),
-            "/api/chat/queue" => crate::chat_queue::enqueue_api(&self.root, body),
+            "/api/chat/queue" => crate::chat_followup::queue::enqueue_api(&self.root, body),
             "/api/chat/queue/update" => crate::chat_queue::update_api(&self.root, body),
             "/api/chat/queue/move" => crate::chat_queue::move_api(&self.root, body),
-            "/api/chat/queue/send_now" => crate::chat_queue::send_now_api(&self.root, body),
+            "/api/chat/queue/send_now" => crate::chat_followup::queue::send_now_api(&self.root, body),
             "/api/chat/queue/remove" => crate::chat_queue::remove_api(&self.root, body),
-            "/api/chat/queue/resume" => crate::chat_queue::resume_api(&self.root, body),
+            "/api/chat/queue/resume" => crate::chat_followup::queue::resume_api(&self.root, body),
             "/api/chat/handoff_session" => crate::chat::handoff_session(&self.root, body),
             "/api/chat/permission/request" => Ok((200, crate::chat_permissions::broker().request(body))),
             "/api/chat/permission/decide" => Ok(crate::chat_permissions::broker().decide(body)),
@@ -248,7 +248,7 @@ impl Api {
             "/api/chat/children/hide" => crate::dispatch::api::hide_api(&self.root, body),
             "/api/chat/children/rename" => crate::dispatch::api::rename_api(&self.root, body),
             "/api/proposals/session/open" => crate::proposals::open_session(&self.root, body),
-            "/api/proposals/session/stop" => crate::proposals::stop_session_api(&self.root, body),
+            "/api/proposals/session/stop" => crate::sessions::stop_api(&self.root, body),
             "/api/sessions/send" => crate::sessions::send_api(&self.root, body),
             "/api/sessions/queue/update" => crate::sessions::queue::update_api(&self.root, body),
             "/api/sessions/queue/move" => crate::sessions::queue::move_api(&self.root, body),

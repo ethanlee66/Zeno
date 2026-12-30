@@ -6,7 +6,7 @@ use crate::{
     hooks_config::{HookRule, HooksConfig, load_config}, http::{Http, error},
     bot,
     brain::fast,
-    chat::{self, ChatTicket},
+    chat::ChatTicket,
     events::{self, date, redact},
     i18n::Locale, prompts,
     skills,
@@ -224,10 +224,9 @@ fn run_hook_skill(root: &Path, hook_id: &str, hook_label: &str, domain: &str, sk
     let prompt = hook_prompt(loc, hook_label, title, body_md, &skill_hint);
     let session_id = hook_session_id(domain, delivery_key);
     let req = json!({"session_id": session_id, "domain": domain, "channel": "inbound_hook", "message": prompt, "stream": false});
-    let reply = match chat::ask_sync_ticketed(root, &req, &ChatTicket::new(&req)) {
-        Ok((200, resp)) => strip_choice_block(&s(&resp["full_text"])),
-        Ok((st, resp)) => { events::log_error(root, &format!("inbound hook {hook_id} run_skill failed ({st} {}): {}", s(&resp["code"]), redact(&s(&resp["error"]), 200))); return; }
-        Err(e) => { events::log_error(root, &format!("inbound hook {hook_id} run_skill error: {}", redact(&e, 200))); return; }
+    let reply = match crate::chat_followup::ask_sync(root, &req, &ChatTicket::new(&req)) {
+        (200, resp) => strip_choice_block(&s(&resp["full_text"])),
+        (st, resp) => { events::log_error(root, &format!("inbound hook {hook_id} run_skill failed ({st} {}): {}", s(&resp["code"]), redact(&s(&resp["error"]), 200))); return; }
     };
     if reply.trim().is_empty() { events::log_warn(root, &format!("inbound hook {hook_id} run_skill returned an empty reply")); return; }
     let (summary, result_title) = (redact(&reply, MAX_HOOK_RESULT_CHARS), format!("{title} · 自动排查结论"));

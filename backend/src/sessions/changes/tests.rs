@@ -37,7 +37,7 @@ fn session(root: &Path, domain: &str, todo: &str, kind: &str, receipt: Value) ->
     let card = proposals::create_session_proposal(root, proposals::CreateSessionProposalInput {
         domain: domain.into(), todo_id: Some(todo.into()), title: format!("Fix {n}"), prompt: format!("Fix it {n}"), ..Default::default()
     }).unwrap();
-    let path = proposals::design_plan_path(root, domain, &card.id).with_file_name(format!("{}.json", card.id));
+    let path = crate::card_store::design_plan_path(root, domain, &card.id).with_file_name(format!("{}.json", card.id));
     let mut doc = util::read_json(&path);
     (doc["status"], doc["payload"]["workspace_kind"], doc["receipt"]) = (json!("executed"), json!(kind), receipt);
     util::write_json(&path, &doc).unwrap();
@@ -59,7 +59,7 @@ fn the_answer_says_whether_a_turn_is_at_work() {
     let id = e.worktree_session("main");
     let running = |todo: &str, card: &str| get_api(e.r(), "personal", todo, card).unwrap().1["running"].clone();
     assert_eq!((running(&e.todo, ""), running("", &id)), (json!(false), json!(false)));
-    let path = proposals::design_plan_path(e.r(), "personal", &id).with_file_name(format!("{id}.json"));
+    let path = crate::card_store::design_plan_path(e.r(), "personal", &id).with_file_name(format!("{id}.json"));
     let mut doc = util::read_json(&path);
     doc["status"] = json!("executing");
     util::write_json(&path, &doc).unwrap();
@@ -185,7 +185,7 @@ fn a_session_in_the_repository_itself_leaves_out_later_commits() {
     assert_eq!(e.hunks("own.txt")[0]["lines"], json!([["+", "mine"]]));
 
     // Running again: up to now.
-    let path = proposals::design_plan_path(e.r(), "personal", &id).with_file_name(format!("{id}.json"));
+    let path = crate::card_store::design_plan_path(e.r(), "personal", &id).with_file_name(format!("{id}.json"));
     let mut doc = util::read_json(&path);
     doc["receipt"]["harvested_at"] = Value::Null;
     util::write_json(&path, &doc).unwrap();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::{card_store::{design_plan_path, read_design_plan, read_session_summary}, sessions::settle::{harvest_finished_sessions, harvest_stream_completion}};
 use super::{create::*, followup::*, harvest::*, model::*, prompt::*, records::*, start::*, stream::*, todo_ade::*};
 use crate::{
     artifacts, card_store::proposal_path, http::Http, i18n::Locale, next_input, projects::{self, ProjectRepo}, prompts,
@@ -733,7 +734,7 @@ esac
         let next = s(&util::read_json(&r.join("send.json"))["message"]);
         assert!(next.contains(text(loc, "session.handoff.reminder.head")) && !next.contains("git push"), "{next}");
 
-        let (code, out) = stop_session_api(r, &target).unwrap();
+        let (code, out) = crate::sessions::stop_api(r, &target).unwrap();
         assert!(code == 400 && s(&out["error"]).starts_with(not_stopped) && !out.to_string().contains("unrecognized"), "{out}");
         assert_ne!(get_p(r, &s(&target["id"])).receipt.unwrap().session_status.as_deref(), Some("cancelled"));
     }
@@ -756,7 +757,7 @@ fn stopping_a_todo_chat_archives_its_files_and_an_empty_turn_clears_them() {
     let pid = s(&out["proposal"]["id"]);
     let file = projects::session_workspace_dir(r, "work", &pid).join("deliverables/bill.csv");
     fs::write(&file, "a,b\n").unwrap();
-    let (code, out) = stop_session_api(r, &json!({"domain": "work", "id": pid})).unwrap();
+    let (code, out) = crate::sessions::stop_api(r, &json!({"domain": "work", "id": pid})).unwrap();
     assert!(code == 200 && out["proposal"]["receipt"]["session_status"] == "cancelled" && out["proposal"]["receipt"]["delivery"]["files"][0]["name"] == "bill.csv", "{out}");
     assert_eq!(task_session::serve(r, "work", &pid, "1").unwrap().bytes, b"a,b\n");
     let delivered = |r: &Path| artifacts::get(r, "work", &tid).unwrap().unwrap().runs.iter().rev().find(|x| x.kind == "task_delivery").unwrap().markdown.clone();
@@ -1071,7 +1072,7 @@ fn todo_ade_defaults_to_light_chat_escalates_to_worktree_and_settles_deep_conclu
     assert!(prompt2.contains("前序工作台对话记录") && prompt2.contains("根因是 v2 token 刷新锁竞争"), "{prompt2}");
 
     // Stop the running Turn 2 session via `stop_session_api`.
-    let (cs, os) = stop_session_api(r, &json!({"domain": "work", "id": pid2})).unwrap();
+    let (cs, os) = crate::sessions::stop_api(r, &json!({"domain": "work", "id": pid2})).unwrap();
     assert_eq!((cs, os["ok"].as_bool()), (200, Some(true)), "{os}");
     assert_eq!(os["proposal"]["receipt"]["session_status"], "cancelled");
     assert_eq!(fs::read_to_string(&stop_cap).unwrap(), "sess_wt_2");
@@ -1146,7 +1147,7 @@ fn design_first_harvest_only_enters_design_ready_when_completed_with_plan() {
     };
 
     // 1. Failed design turn: must stay out of `design_ready`, never create `.design.md`, record redacted failure summary,
-    //    avoid the "方案待审" notice, reject approval, and keep `blocks_verification` true for retry follow-ups.
+    //    avoid the "方案待审" notice, reject approval, and keep `is_planning` true for retry follow-ups.
     let p_fail = seed_design("失败方案", "sess_df_fail");
     let fail_snap = SessionSnapshot {
         state: SessionState::Failed,
@@ -1154,7 +1155,7 @@ fn design_first_harvest_only_enters_design_ready_when_completed_with_plan() {
         error: Some("upstream 502 token=secret_abcdef123456".into()),
         ..Default::default()
     };
-    let row_fail = harvest_probed(r, &get_p(r, &p_fail), &fail_snap, false).expect("harvest failed design");
+    let row_fail = harvest_probed(r, &get_p(r, &p_fail), &fail_snap, false).expect("harvest failed design").row;
     assert_eq!((&row_fail["session_status"], &row_fail["design_ready"], &row_fail["session_failed"]), (&json!("failed"), &json!(false), &json!(true)));
     let doc_fail = get_p(r, &p_fail);
     let rec_fail = doc_fail.receipt.as_ref().unwrap();
@@ -1164,13 +1165,13 @@ fn design_first_harvest_only_enters_design_ready_when_completed_with_plan() {
     let fail_summary = read_session_summary(r, &doc_fail).unwrap_or_default();
     assert!(fail_summary.contains("upstream 502") && !fail_summary.contains("secret_abcdef123456"), "{fail_summary}");
     assert_eq!(finished_notice_meta(rec_fail), ("执行失败", "notify.session_finished.title"));
-    assert!(design::blocks_verification(&doc_fail));
+    assert!(doc_fail.is_planning());
     assert_eq!(design::api_send(r, "work", &p_fail, &json!({"expected_hash": "x"}), true).unwrap().0, 409);
 
     // 2. Cancelled design turn: same guard, never enters `design_ready` or writes `.design.md`.
     let p_cancel = seed_design("取消方案", "sess_df_cancel");
     let cancel_snap = SessionSnapshot { state: SessionState::Cancelled, updated_at: Some(iso_now()), ..Default::default() };
-    let row_cancel = harvest_probed(r, &get_p(r, &p_cancel), &cancel_snap, false).expect("harvest cancelled design");
+    let row_cancel = harvest_probed(r, &get_p(r, &p_cancel), &cancel_snap, false).expect("harvest cancelled design").row;
     assert_eq!((&row_cancel["session_status"], &row_cancel["design_ready"], &row_cancel["session_failed"]), (&json!("cancelled"), &json!(false), &json!(true)));
     let rec_cancel = get_p(r, &p_cancel).receipt.unwrap();
     assert_ne!(rec_cancel.design_phase.as_deref(), Some("design_ready"));
@@ -1180,14 +1181,14 @@ fn design_first_harvest_only_enters_design_ready_when_completed_with_plan() {
     // 3. Completed design turn with empty output: never creates a 0-byte `.design.md`.
     let p_empty = seed_design("空输出方案", "sess_df_empty");
     let empty_snap = SessionSnapshot { state: SessionState::Completed, updated_at: Some(iso_now()), ..Default::default() };
-    let row_empty = harvest_probed(r, &get_p(r, &p_empty), &empty_snap, false).expect("harvest empty design");
+    let row_empty = harvest_probed(r, &get_p(r, &p_empty), &empty_snap, false).expect("harvest empty design").row;
     assert_eq!(&row_empty["design_ready"], &json!(false));
     assert!(!design_plan_path(r, "work", &p_empty).exists());
 
     // 4. Completed design turn with actual plan text: enters `design_ready`, writes `.design.md`, and notifies "方案待审".
     let p_ok = seed_design("正常方案", "sess_df_ok");
     let ok_snap = finished_snap("# 方案\n第一步：修复 harvest 状态检查。");
-    let row_ok = harvest_probed(r, &get_p(r, &p_ok), &ok_snap, false).expect("harvest completed design");
+    let row_ok = harvest_probed(r, &get_p(r, &p_ok), &ok_snap, false).expect("harvest completed design").row;
     assert_eq!((&row_ok["session_status"], &row_ok["design_ready"], &row_ok["session_failed"]), (&json!("completed"), &json!(true), &json!(false)));
     let rec_ok = get_p(r, &p_ok).receipt.unwrap();
     assert_eq!(rec_ok.design_phase.as_deref(), Some("design_ready"));

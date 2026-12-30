@@ -1,11 +1,11 @@
 //! What moves a dispatch record from state to state (design §7.6). Each hook runs where the event happens, in
 //! whichever process that is, and only ever moves a record forward.
-use super::store::{self, Checks};
+use super::Checks;
 use crate::{
-    card_store, proposals,
+    card_store, dispatch_records as store,
     records::{card::{ActionProposal, CREATED_BY_TODO_ADE}, dispatch::{Dispatch, State}}, runners::managed_cli,
     session_store::dispatch::Records,
-    sessions::queue::SessionQueueView,
+    session_queue::SessionQueueView,
     task_session,
     util::{clip_middle, redact_secrets},
     verify::{evidence, git_snap},
@@ -33,11 +33,11 @@ pub(crate) fn not_started(root: &Path, id: &str, why: &str) {
     if end(root, id, State::NotStarted, Some(why)).is_none() { return; }
     crate::events::log_warn(root, &format!("Dispatch {id} not started: {}", crate::events::redact(why, 200)));
 }
-pub(super) fn fail(root: &Path, id: &str, why: &str) { end(root, id, State::Failed, Some(why)); }
-pub(super) fn superseded(root: &Path, id: &str) { end(root, id, State::Superseded, None); }
+pub(crate) fn fail(root: &Path, id: &str, why: &str) { end(root, id, State::Failed, Some(why)); }
+pub(crate) fn superseded(root: &Path, id: &str) { end(root, id, State::Superseded, None); }
 
 /// The message is about to become turn `turn` of session `pid`.
-pub(super) fn expect_turn(root: &Path, id: &str, pid: &str, turn: u32) {
+pub(crate) fn expect_turn(root: &Path, id: &str, pid: &str, turn: u32) {
     let before = (turn > 0)
         .then(|| {
             let d = store::dispatch(root, id)?;
@@ -54,7 +54,7 @@ pub(super) fn expect_turn(root: &Path, id: &str, pid: &str, turn: u32) {
 }
 
 /// The turn has started (`p`: the session after the start).
-pub(super) fn on_sent(root: &Path, id: &str, p: &ActionProposal) {
+pub(crate) fn on_sent(root: &Path, id: &str, p: &ActionProposal) {
     let Some(r) = p.receipt.as_ref() else { return };
     store::update(root, id, |d| {
         // A quick turn may have ended, and been settled, before its start was noted.
@@ -86,7 +86,7 @@ pub(crate) fn on_edited(root: &Path, id: &str, message: &str, inputs: Vec<crate:
 }
 
 /// Sending it now failed, and it stays in the session's queue.
-pub(super) fn still_queued(root: &Path, id: &str, item: Option<String>, why: &str) {
+pub(crate) fn still_queued(root: &Path, id: &str, item: Option<String>, why: &str) {
     store::update(root, id, |d| {
         if d.state != State::Sending { return false; }
         (d.state, d.sent_at, d.queue_item_id, d.reason) = (State::Queued, None, item, Some(crate::events::redact(why, REASON_MAX_CHARS)));
@@ -100,7 +100,7 @@ pub(crate) fn on_recalled(root: &Path, id: &str) { end(root, id, State::Stopped,
 
 /// Whether `p`'s current turn works on record `d`. A to-do's first session has no id before it is created, so the
 /// record being sent is told by its to-do and the time.
-pub(super) fn matches(root: &Path, d: &Dispatch, p: &ActionProposal) -> bool {
+pub(crate) fn matches(root: &Path, d: &Dispatch, p: &ActionProposal) -> bool {
     let turn = p.receipt.as_ref().map_or(0, |r| r.turn);
     if d.proposal_id.is_some() || d.state != State::Sending { return d.proposal_id.as_deref() == Some(p.id.as_str()) && d.turn == Some(turn); }
     let since = d.sent_at.as_deref().and_then(store::time).map(|t| t - chrono::Duration::seconds(1));
@@ -128,7 +128,7 @@ pub(crate) fn on_harvested(root: &Path, p: &ActionProposal, text: Option<&str>) 
         _ if plan => State::NeedsOwner,
         _ => State::Completed,
     };
-    let last = if plan { proposals::read_design_plan(root, &p.domain, &p.id).or_else(|| text.map(str::to_string)) } else { text.map(str::to_string) };
+    let last = if plan { card_store::read_design_plan(root, &p.domain, &p.id).or_else(|| text.map(str::to_string)) } else { text.map(str::to_string) };
     let files: Vec<String> = r.delivery.as_ref().filter(|_| !plan).map(|d| d.files.iter().take(MAX_FILES).map(|f| f.name.clone()).collect()).unwrap_or_default();
     let next = managed_cli::read_messages(root, &r.session_id, 1).pop().and_then(|m| m.next).map(|n| n.text);
     let harvest_ctx = (state == State::Completed && open.iter().any(|d| !d.plan_only))
@@ -199,6 +199,6 @@ pub(crate) fn on_design_sent(root: &Path, p: &ActionProposal, turn: u32, approve
         sent_at: Some(store::now()), before_change_mark, ..Default::default()
     };
     if let Err(e) = store::insert(root, &child.target, &child.title, next, Checks::default()) {
-        crate::events::log_error(root, &format!("Dispatch: the turn after a plan could not be recorded (proposal_id={}): {}", p.id, crate::events::redact(&super::refusal_text(root, e), 160)));
+        crate::events::log_error(root, &format!("Dispatch: the turn after a plan could not be recorded (proposal_id={}): {}", p.id, crate::events::redact(&store::refusal_text(root, e), 160)));
     }
 }

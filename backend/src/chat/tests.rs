@@ -1260,7 +1260,7 @@ fn stop_cancel_single_flight_and_delete_mid_run() {
     assert!(!RunCancel::claim("s_preclaim1", &later).unwrap().is_cancelled());
     drop(later);
     let mut evs = vec![];
-    ask_stream_ticketed(root.path(), &body, &ticket, None, |e, v| evs.push((e.to_string(), v)));
+    let _ = ask_stream_ticketed(root.path(), &body, &ticket, None, |e, v| evs.push((e.to_string(), v)));
     assert!(evs.iter().any(|(e, v)| e == "done" && v["cancelled"] == true) && !log.exists());
     drop(ticket);
     assert!(with_coord(|c| !c.pending.contains_key("s_preclaim1")));
@@ -1660,7 +1660,7 @@ fn frame_sub() -> (Subscriber, std::sync::mpsc::Receiver<Frame>) {
 fn open_gate(gate: &Path) { fs::write(gate, "go").unwrap(); }
 fn queue_of(root: &Path, sid: &str) -> chat_queue::Queue { chat_queue::load(root, sid) }
 fn enqueue(root: &Path, sid: &str, text: &str) -> (u16, Value) {
-    chat_queue::enqueue_api(root, &json!({"session_id": sid, "text": text, "domain": "personal"})).unwrap()
+    crate::chat_followup::queue::enqueue_api(root, &json!({"session_id": sid, "text": text, "domain": "personal"})).unwrap()
 }
 fn user_texts(root: &Path, sid: &str) -> Vec<String> {
     store_chat::load(root, sid).unwrap().map(|s| s.messages.into_iter().filter(|m| m.role == "user").map(|m| m.content).collect()).unwrap_or_default()
@@ -1676,7 +1676,7 @@ fn run_log_replays_to_attachers_and_busy_errors_stay_out() {
     let (console, console_rx) = frame_sub();
     let body = json!({"domain": "personal", "message": "排查一下", "session_id": "s_rlog01"});
     let (r2, b2) = (r.clone(), body.clone());
-    let runner = std::thread::spawn(move || ask_attached(&r2, &b2, &ChatTicket::new(&b2), console));
+    let runner = std::thread::spawn(move || crate::chat_followup::ask_attached(&r2, &b2, &ChatTicket::new(&b2), console));
     assert!(wait_until(Duration::from_secs(10), || run_log("s_rlog01").is_some_and(|l| l.steps().len() == 16)));
     let active = active_api("s_rlog01").unwrap().1;
     let run = &active["run"];
@@ -1708,7 +1708,7 @@ fn run_log_replays_to_attachers_and_busy_errors_stay_out() {
 
     // An error before the turn started goes only to the console subscriber, unlogged.
     let (sub, rx) = frame_sub();
-    ask_attached(&r, &json!({"domain": "nope", "message": "x", "session_id": "s_rlog02"}), &ChatTicket::new(&json!({})), sub);
+    crate::chat_followup::ask_attached(&r, &json!({"domain": "nope", "message": "x", "session_id": "s_rlog02"}), &ChatTicket::new(&json!({})), sub);
     let frames: Vec<Frame> = rx.iter().collect();
     assert!(frames.len() == 1 && frames[0].event == "error" && frames[0].seq == 0 && !frames[0].sse().contains("id:"), "{frames:?}");
 }
@@ -1722,7 +1722,7 @@ fn feishu_bot_runs_write_to_the_run_log() {
     let r2 = r.clone();
     let bot = std::thread::spawn(move || {
         let body = json!({"session_id": MAIN_SESSION_ID, "domain": "personal", "message": "飞书来的问题", "channel": "feishu_bot", "stream": false});
-        ask_sync_ticketed(&r2, &body, &ChatTicket::new(&body)).unwrap()
+        ask_sync(&r2, &body).unwrap()
     });
     assert!(wait_until(Duration::from_secs(10), || run_log(MAIN_SESSION_ID).is_some()));
     let run = active_api(MAIN_SESSION_ID).unwrap().1["run"].clone();
@@ -1805,7 +1805,7 @@ fn queue_holds_after_stop_error_choice_and_pending_drafts_but_not_after_replace(
     // Resume is the owner's explicit go: the held item is dispatched.
     let (gate, _) = gated_agy(&r, &[], Some("继续好了"));
     open_gate(&gate);
-    assert_eq!(chat_queue::resume_api(&r, &json!({"session_id": "s_qhold1"})).unwrap().0, 200);
+    assert_eq!(crate::chat_followup::queue::resume_api(&r, &json!({"session_id": "s_qhold1"})).unwrap().0, 200);
     assert!(wait_until(Duration::from_secs(10), || user_texts(&r, "s_qhold1").len() == 2 && !chat_queue::has_items(&r, "s_qhold1")));
     assert!(!runner_log.exists(), "nothing was started");
 }
@@ -1817,21 +1817,21 @@ fn a_console_claim_wins_the_slot_over_the_dispatcher() {
     let (gate, _) = gated_agy(&r, &[], Some("ok"));
     let claim = test_claim("s_qrace1");
     assert_eq!(enqueue(&r, "s_qrace1", "排队").0, 200);
-    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), Dispatch::Busy));
+    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), QueuedRun::Busy));
     assert_eq!(queue_of(&r, "s_qrace1").items.len(), 1, "the item stays queued for when that run ends");
     drop(claim);
     open_gate(&gate);
-    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), Dispatch::Ran));
+    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), QueuedRun::Ran(_)));
     assert!(!chat_queue::has_items(&r, "s_qrace1") && user_texts(&r, "s_qrace1") == vec!["排队"]);
-    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), Dispatch::Idle));
+    assert!(matches!(dispatch_next_queued(&r, "s_qrace1"), QueuedRun::Idle));
     // A queued item that cannot start (its attachment is gone) goes back, queue paused.
     write_test_session(&r, "s_qrace2", "personal");
     let hold = test_claim("s_qrace2");
     let up = chat_attachments::upload(&r, "s_qrace2", "a.png", TEST_PNG).unwrap();
-    assert_eq!(chat_queue::enqueue_api(&r, &json!({"session_id": "s_qrace2", "text": "x", "domain": "personal", "attachment_ids": [up.meta.id]})).unwrap().0, 200);
+    assert_eq!(crate::chat_followup::queue::enqueue_api(&r, &json!({"session_id": "s_qrace2", "text": "x", "domain": "personal", "attachment_ids": [up.meta.id]})).unwrap().0, 200);
     drop(hold);
     fs::remove_dir_all(chat_attachments::session_dir(&r, "s_qrace2")).unwrap();
-    assert!(matches!(dispatch_next_queued(&r, "s_qrace2"), Dispatch::Ran));
+    assert!(matches!(dispatch_next_queued(&r, "s_qrace2"), QueuedRun::Ran(_)));
     let q = queue_of(&r, "s_qrace2");
     assert!(q.paused && q.pause_reason.as_deref() == Some("error") && q.items.len() == 1, "{q:?}");
 }
@@ -1846,7 +1846,7 @@ fn queued_attachments_survive_the_sweeps() {
     let age = |p: &Path| fs::File::open(p).unwrap().set_modified(old).unwrap();
     let _busy = test_claim(MAIN_SESSION_ID);
     let up = chat_attachments::upload(r, MAIN_SESSION_ID, "a.png", TEST_PNG).unwrap();
-    let main_q = chat_queue::enqueue_api(r, &json!({"session_id": "main", "text": "看图", "domain": "all", "attachment_ids": [up.meta.id]})).unwrap();
+    let main_q = crate::chat_followup::queue::enqueue_api(r, &json!({"session_id": "main", "text": "看图", "domain": "all", "attachment_ids": [up.meta.id]})).unwrap();
     assert_eq!(main_q.0, 200, "{}", main_q.1);
     let file = chat_attachments::session_dir(r, MAIN_SESSION_ID).join(&up.meta.id);
     age(&file);
@@ -1855,7 +1855,7 @@ fn queued_attachments_survive_the_sweeps() {
     // Orphan sweep: a new session that is not stored yet, but a queued item.
     let _busy2 = test_claim("s_qorph1");
     let up2 = chat_attachments::upload(r, "s_qorph1", "b.png", TEST_PNG).unwrap();
-    assert_eq!(chat_queue::enqueue_api(r, &json!({"session_id": "s_qorph1", "text": "", "domain": "personal", "attachment_ids": [up2.meta.id]})).unwrap().0, 200);
+    assert_eq!(crate::chat_followup::queue::enqueue_api(r, &json!({"session_id": "s_qorph1", "text": "", "domain": "personal", "attachment_ids": [up2.meta.id]})).unwrap().0, 200);
     let dir = chat_attachments::session_dir(r, "s_qorph1");
     age(&dir);
     sweep_session_attachments(r);
@@ -1898,7 +1898,7 @@ fn moving_a_reply_to_the_background_dispatches_only_the_request_and_its_steps() 
     util::write_json(&r.join("config/runtime.json"), &rt).unwrap();
     let (code, doc) = post();
     assert_eq!(code, 200, "{doc}");
-    let sent = crate::dispatch::store::dispatch(&r, &s(&doc["dispatch"]["id"])).unwrap();
+    let sent = crate::dispatch_records::dispatch(&r, &s(&doc["dispatch"]["id"])).unwrap();
     assert!(sent.chat_session == "s_hand01" && sent.message == "重构 personal-app 的日志模块" && sent.state == crate::records::dispatch::State::Running, "{sent:?}");
     let card = crate::card_store::read_proposal(&r, "personal", sent.proposal_id.as_deref().unwrap()).unwrap().unwrap();
     assert!(card.created_by == crate::records::card::CREATED_BY_DISPATCH && card.status == "executed", "{card:?}");
@@ -2091,7 +2091,7 @@ fn fast_brain_dispatches_only_in_registered_turns_without_waiting_for_the_owner(
     assert!(offers(&bodies[0]), "registered turns get the tool");
     let frame = evs.iter().find(|(e, _)| e == "spawn").map(|(_, v)| v.clone()).expect("spawn frame");
     assert!(frame["run_id"] == json!(log.run_id) && frame["title"] == "整理周报", "{frame}");
-    let rec = crate::dispatch::store::dispatch(r, &s(&frame["dispatch_id"])).unwrap();
+    let rec = crate::dispatch_records::dispatch(r, &s(&frame["dispatch_id"])).unwrap();
     assert!(rec.run_id == log.run_id && rec.chat_session == "s_fastspawn" && rec.message == "汇总本周进展", "{rec:?}");
     let done = &evs.iter().find(|(e, _)| e == "done").unwrap().1;
     assert!(!log.outcome().needs_owner());
@@ -2114,7 +2114,7 @@ fn fast_brain_dispatches_only_in_registered_turns_without_waiting_for_the_owner(
         let (base, server) = canned_server(vec![(200, sse(&[json!({"model": "mock-1", "choices": [{"delta": {"content": "好"}}]})]))]);
         write_brain(r, json!({"mode": "disabled", "fast_brain": {"enabled": true, "provider": "openai_compatible", "base_url": format!("{base}/v1"), "model": "mock-1"}}));
         let launch = Launch { interactive, no_spawn: interactive, ..Launch::new(&body) };
-        drive(r, &body, &ChatTicket::new(&body), launch, &mut |_, _| {});
+        let _ = drive(r, &body, &ChatTicket::new(&body), launch, &mut |_, _| {});
         assert!(!offers(&server.join().unwrap()[0]));
     }
 }
@@ -2150,7 +2150,7 @@ fn a_turn_that_errors_after_dispatching_keeps_its_run_and_what_it_sent_off() {
     write_brain(r, json!({"mode": "disabled", "fast_brain": {"enabled": true, "provider": "openai_compatible", "base_url": format!("{base}/v1"), "model": "mock-1"}}));
     let body = json!({"domain": "personal", "session_id": "s_spawnerr2", "message": "你好"});
     let mut errs = 0;
-    drive(r, &body, &ChatTicket::new(&body), Launch { interactive: true, ..Launch::new(&body) }, &mut |e, _| if e == "error" { errs += 1; });
+    let _ = drive(r, &body, &ChatTicket::new(&body), Launch { interactive: true, ..Launch::new(&body) }, &mut |e, _| if e == "error" { errs += 1; });
     server.join().unwrap();
     assert!(errs == 1 && store_chat::load(r, "s_spawnerr2").unwrap().is_none());
 }
@@ -2672,7 +2672,7 @@ fn a_report_turn_keeps_the_owners_permission_mode_and_engine_session() {
     };
     let report = |sid: &str| {
         let turn = FollowupTurn { run_id: "r_1".into(), domain: "personal".into(), message: "请核对".into(), digest: "- 调研 · 已完成".into(), ..Default::default() };
-        assert_eq!(dispatch_followup(r, sid, turn, Box::new(|| {})), FollowupDispatch::Ran { error: None });
+        assert!(matches!(dispatch_followup(r, sid, turn, Box::new(|| {})), FollowupDispatch::Ran { error: None, .. }));
         last_args()
     };
     let (full, resumed) = ("--dangerously-skip-permissions", "--resume agy-conv-7");
@@ -2812,7 +2812,7 @@ fn queued_messages_are_edited_and_moved_in_place() {
 fn send_now_steers_or_interrupts_and_never_loses_the_message() {
     let root = two_domain_root();
     let r = root.path().to_path_buf();
-    let now = |sid: &str, id: &str| chat_queue::send_now_api(&r, &json!({"session_id": sid, "id": id})).unwrap();
+    let now = |sid: &str, id: &str| crate::chat_followup::queue::send_now_api(&r, &json!({"session_id": sid, "id": id})).unwrap();
     let ids = |sid: &str| queue_of(&r, sid).items.into_iter().map(|i| i.id).collect::<Vec<_>>();
     // A run that waits for the owner: nothing changes.
     let run = test_claim("s_now01");
@@ -2878,7 +2878,7 @@ fn a_steered_queue_message_the_reply_does_not_take_is_queued_again_and_then_sent
         if e == "delta" && sent.is_none() {
             enqueue(r, "s_deaf01", "插一句");
             let id = queue_of(r, "s_deaf01").items[0].id.clone();
-            sent = Some(chat_queue::send_now_api(r, &json!({"session_id": "s_deaf01", "id": id})).unwrap());
+            sent = Some(crate::chat_followup::queue::send_now_api(r, &json!({"session_id": "s_deaf01", "id": id})).unwrap());
         }
         evs.push((e.to_string(), v));
     });

@@ -1,5 +1,5 @@
 //! Editing a sent message of a task session: which messages allow it, and what the record forgets with the removed turns.
-use super::{ActionProposal, CREATED_BY_TODO_ADE, prompt::write_session_summary, read_proposal};
+use super::{ActionProposal, CREATED_BY_TODO_ADE, read_proposal};
 use crate::{
     next_input::{VIA_CARD, VIA_OWNER, VIA_SUGGESTED}, records::{runner::SessionMessage, scope::Scope},
     session_store::runner as store, util::Result,
@@ -49,6 +49,6 @@ pub(super) fn takes_back_approval(root: &Path, p: &ActionProposal, from: u32) ->
 
 /// The saved result belongs to a removed turn. Links the session opened outside (`external_refs`) still exist and stay.
 pub(super) fn forget_result(root: &Path, p: &mut ActionProposal) {
-    write_session_summary(root, &p.domain, &p.id, None);
+    crate::card_store::write_session_summary(root, &p.domain, &p.id, None);
     if let Some(r) = p.receipt.as_mut() { (r.result_summary, r.delivery, r.design_warning) = (None, None, None); }
 }

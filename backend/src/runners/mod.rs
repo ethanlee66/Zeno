@@ -11,6 +11,7 @@ pub mod codex_app;
 pub mod events;
 pub mod external;
 pub mod fast;
+pub mod host;
 pub mod managed_cli;
 pub mod model_cache;
 pub mod opencode;
@@ -20,6 +21,7 @@ pub mod registry;
 pub mod resident;
 pub(crate) mod rewind;
 pub mod transport_retry;
+pub(crate) mod turn_steers;
 pub mod worktree_mgr;
 
 #[cfg(test)]
@@ -876,8 +878,4 @@ pub fn open_external(root: &Path, runner_id: Option<&str>, session_id: &str, wor
 
 pub fn all_worktree_roots(root: &Path) -> Vec<PathBuf> {
     registry::all_worktree_roots(root)
-}
-
-pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
-    managed_cli::run_worker(root, session_id)
 }

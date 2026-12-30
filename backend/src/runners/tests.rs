@@ -101,7 +101,7 @@ fn codex_runner_exec_and_resume_end_to_end() {
     assert_eq!(started.branch.as_deref(), Some("zeno/fix-auth"));
 
     // Run turn 1 worker
-    let w1 = run_worker(r, &started.session_id).unwrap();
+    let w1 = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(w1["ok"], true);
     let snap1 = poll_status(r, Some("codex"), &started.session_id, 6, 5.0).unwrap();
     assert_eq!(snap1.state, SessionState::Completed);
@@ -110,7 +110,7 @@ fn codex_runner_exec_and_resume_end_to_end() {
 
     // Follow-up turn 2 uses `codex exec resume codex-thr-99`
     send_followup(r, Some("codex"), &started.session_id, "Please add a unit test [ref:n42]").unwrap();
-    let w2 = run_worker(r, &started.session_id).unwrap();
+    let w2 = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(w2["ok"], true);
     let snap2 = poll_status(r, Some("codex"), &started.session_id, 6, 5.0).unwrap();
     assert!(replied_after_nonce(&snap2, "n42", &util::iso_now()));
@@ -148,14 +148,14 @@ fn agy_runner_uses_official_flags_and_session_settings() {
         ..Default::default()
     };
     let started = start_session(r, Some("agy"), &req).unwrap();
-    assert_eq!(run_worker(r, &started.session_id).unwrap()["ok"], true);
+    assert_eq!(crate::turn_host::run_worker(r, &started.session_id).unwrap()["ok"], true);
     let args_text = fs::read_to_string(&cap_args).unwrap();
     assert!(args_text.contains("--input-format stream-json"));
     assert!(args_text.contains("--output-format stream-json"));
     assert!(args_text.contains("--dangerously-skip-permissions") && !args_text.contains("--sandbox"));
 
     send_followup(r, Some("agy"), &started.session_id, "Approved, go ahead [ref:d1]").unwrap();
-    assert_eq!(run_worker(r, &started.session_id).unwrap()["ok"], true);
+    assert_eq!(crate::turn_host::run_worker(r, &started.session_id).unwrap()["ok"], true);
     let args_text = fs::read_to_string(&cap_args).unwrap();
     assert!(args_text.contains("--dangerously-skip-permissions"));
     assert!(args_text.contains("--resume conv-agy-77"));
@@ -194,9 +194,9 @@ fn opencode_runner_lists_models_and_resumes_session() {
         model: Some("opencode/fast-1".into()),
         ..Default::default()
     }).unwrap();
-    assert_eq!(run_worker(r, &started.session_id).unwrap()["ok"], true);
+    assert_eq!(crate::turn_host::run_worker(r, &started.session_id).unwrap()["ok"], true);
     send_followup(r, Some("opencode"), &started.session_id, "Check links [ref:oc1]").unwrap();
-    assert_eq!(run_worker(r, &started.session_id).unwrap()["ok"], true);
+    assert_eq!(crate::turn_host::run_worker(r, &started.session_id).unwrap()["ok"], true);
     let logged = fs::read_to_string(&cap_args).unwrap();
     assert!(logged.contains("run --format json --dir"));
     assert!(logged.contains("--session oc-sess-5"));
@@ -399,7 +399,7 @@ fn agy_exit_zero_without_success_result_fails_the_turn() {
         workspace_kind: "session_dir".into(),
         ..Default::default()
     }).unwrap();
-    let w = run_worker(r, &started.session_id).unwrap();
+    let w = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(w["ok"], false);
     assert!(w["error"].as_str().unwrap().contains("未返回最终结果"));
     let meta = managed_cli::read_meta(r, &started.session_id).unwrap().unwrap();
@@ -477,7 +477,7 @@ fn of_parallel_followups_one_wins_and_a_turn_without_its_prompt_never_runs() {
 
     // A worker of an earlier kick arrives between the claim of the next turn and its files.
     store::update_meta(r, sid, |m| { m.turn_count = 3; Ok(()) }).unwrap();
-    assert_eq!(run_worker(r, sid).unwrap()["skipped"], true);
+    assert_eq!(crate::turn_host::run_worker(r, sid).unwrap()["skipped"], true);
     let meta = managed_cli::read_meta(r, sid).unwrap().unwrap();
     assert_eq!((meta.state, meta.active_pid), (SessionState::Running, None));
 
@@ -503,7 +503,7 @@ fn a_completed_turn_is_never_seen_without_its_reply() {
         workspace_path: ws.to_string_lossy().into(), title: "Done".into(), prompt: "Go".into(), workspace_kind: "session_dir".into(), ..Default::default()
     }).unwrap().session_id;
     std::thread::scope(|s| {
-        let worker = s.spawn(|| run_worker(r, &sid).unwrap());
+        let worker = s.spawn(|| crate::turn_host::run_worker(r, &sid).unwrap());
         let mut tail = events::SessionTail::default();
         let mut kinds = vec![];
         let start = std::time::Instant::now();
@@ -580,7 +580,7 @@ exit 0
         ..Default::default()
     };
     let started = start_session(r, Some("agy"), &req).unwrap();
-    let out = run_worker(r, &started.session_id).unwrap();
+    let out = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(out["ok"], false, "{out}");
     assert_eq!(out["state"], "failed", "{out}");
     let err = out["error"].as_str().unwrap_or("");
@@ -655,7 +655,7 @@ echo '{"event":"result","result":{"status":"SUCCESS","response":"Done editing."}
         ..Default::default()
     };
     let started = start_session(r, Some("agy"), &req).unwrap();
-    let out = run_worker(r, &started.session_id).unwrap();
+    let out = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(out["ok"], true, "{out}");
 
     let evs = events::read_events(r, &started.session_id, 0, 100);
@@ -706,7 +706,7 @@ echo '{"type":"item.completed","item":{"id":"m-1","type":"agent_message","text":
         ..Default::default()
     };
     let started = start_session(r, Some("codex"), &req).unwrap();
-    let out = run_worker(r, &started.session_id).unwrap();
+    let out = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(out["ok"], true, "{out}");
 
     let evs = events::read_events(r, &started.session_id, 0, 100);
@@ -885,7 +885,7 @@ exit 0
         ..Default::default()
     };
     let s1 = start_session(r, Some("codex"), &codex_req).unwrap();
-    let o1 = run_worker(r, &s1.session_id).unwrap();
+    let o1 = crate::turn_host::run_worker(r, &s1.session_id).unwrap();
     assert_eq!(o1["ok"], false, "{o1}");
     assert_eq!(o1["state"], "failed", "{o1}");
     assert!(o1["error"].as_str().unwrap_or("").contains("quota exceeded"), "{o1}");
@@ -906,7 +906,7 @@ exit 0
     assert_eq!(tail, vec!["- bullet prompt", "--"], "expected `--` before inline prompt: {oc_args:?}");
 
     let s2 = start_session(r, Some("opencode"), &oc_req).unwrap();
-    let o2 = run_worker(r, &s2.session_id).unwrap();
+    let o2 = crate::turn_host::run_worker(r, &s2.session_id).unwrap();
     assert_eq!(o2["ok"], false, "{o2}");
     assert_eq!(o2["state"], "failed", "{o2}");
     assert!(o2["error"].as_str().unwrap_or("").contains("provider auth failed"), "{o2}");
@@ -955,14 +955,14 @@ fn claude_runner_exec_resume_and_all_providers_aggregation() {
     };
     let started = start_session(r, Some("claude"), &req).unwrap();
     assert_eq!(started.runner_id, "claude");
-    let w1 = run_worker(r, &started.session_id).unwrap();
+    let w1 = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(w1["ok"], true, "{w1}");
     let snap1 = poll_status(r, Some("claude"), &started.session_id, 6, 5.0).unwrap();
     assert_eq!(snap1.state, SessionState::Completed);
     assert_eq!(latest_assistant_text(&snap1).as_deref(), Some("Completed Claude turn"));
 
     send_followup(r, Some("claude"), &started.session_id, "Follow up question").unwrap();
-    let w2 = run_worker(r, &started.session_id).unwrap();
+    let w2 = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(w2["ok"], true, "{w2}");
     let logged = fs::read_to_string(&log_args).unwrap();
     assert!(logged.contains("--mcp-config") && logged.contains("--model opus") && logged.contains("--effort high"), "{logged}");
@@ -1033,7 +1033,7 @@ esac
 
     let root_bg = r.to_path_buf();
     let sid_bg = sid.clone();
-    let worker_handle = std::thread::spawn(move || run_worker(&root_bg, &sid_bg));
+    let worker_handle = std::thread::spawn(move || crate::turn_host::run_worker(&root_bg, &sid_bg));
 
     let wait_start = std::time::Instant::now();
     while wait_start.elapsed() < std::time::Duration::from_secs(15) {
@@ -1059,7 +1059,7 @@ esac
     assert!(snap1.messages[1].text.contains("Partial investigation finding"));
 
     send_followup(r, Some("claude"), &sid, "Steered instruction").unwrap();
-    let w2 = run_worker(r, &sid).unwrap();
+    let w2 = crate::turn_host::run_worker(r, &sid).unwrap();
     assert_eq!(w2["ok"], true, "{w2}");
     let snap2 = poll_status(r, Some("claude"), &sid, 10, 5.0).unwrap();
     assert_eq!(snap2.state, SessionState::Completed);
@@ -1124,7 +1124,7 @@ fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_
     let sid = started.session_id.clone();
 
     // Turn 1 crashes before emitting `native_session_id` (and produces no assistant message).
-    let w1 = run_worker(r, &sid).unwrap();
+    let w1 = crate::turn_host::run_worker(r, &sid).unwrap();
     assert_eq!(w1["state"], "failed", "{w1}");
     assert!(managed_cli::read_meta(r, &sid).unwrap().unwrap().native_session_id.is_none());
 
@@ -1145,7 +1145,7 @@ fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_
         "改为只看最近三天\n\n## 本轮新增输入材料（只读附件与截图）\n- `inputs/second-log.txt`",
         FollowupMeta { display: Some("改为只看最近三天"), inputs: std::slice::from_ref(&inp2), ..Default::default() },
     ).unwrap();
-    let w2 = run_worker(r, &sid).unwrap();
+    let w2 = crate::turn_host::run_worker(r, &sid).unwrap();
     assert_eq!(w2["ok"], true, "{w2}");
 
     // Turn 2's prompt recovered Turn 1's full Todo context even without `--resume`.
@@ -1179,7 +1179,7 @@ fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_
         domain: Some("work".into()),
         ..Default::default()
     }).unwrap();
-    let cx_out = run_worker(r, &cx.session_id).unwrap();
+    let cx_out = crate::turn_host::run_worker(r, &cx.session_id).unwrap();
     assert_eq!(cx_out["ok"], true, "{cx_out}");
     assert_eq!(fs::read_to_string(&codex_env_out).unwrap(), "work|todo_ade");
 }

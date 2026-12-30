@@ -1,5 +1,5 @@
 //! What messages are serialized and queued by.
-use super::card::{ActionProposal, valid_proposal_id};
+use super::{card::{ActionProposal, valid_proposal_id}, runner::ManagedSessionMeta};
 use crate::{artifacts, util};
 
 /// What messages are serialized and queued by: a to-do (whichever session runs it now), or a session without a to-do.
@@ -22,6 +22,12 @@ impl Scope {
         }
     }
 
+    /// Whose messages a stored runner session gets; `None` for one that belongs to no task.
+    pub fn of_meta(meta: &ManagedSessionMeta) -> Option<Self> {
+        let domain = meta.own_domain()?;
+        non_empty(&meta.todo_id).map(|id| Self::todo(domain, id)).or_else(|| meta.own_proposal().map(|id| Self::session(domain, id)))
+    }
+
     pub fn domain(&self) -> &str { match self { Self::Todo { domain, .. } | Self::Session { domain, .. } => domain } }
     pub fn todo_id(&self) -> Option<&str> { match self { Self::Todo { todo_id, .. } => Some(todo_id), _ => None } }
     pub fn proposal_id(&self) -> Option<&str> { match self { Self::Session { proposal_id, .. } => Some(proposal_id), _ => None } }
@@ -41,3 +47,5 @@ impl Scope {
         rest.split_once("__").map(|(domain, id)| (kind, domain, id))
     }
 }
+
+fn non_empty(v: &Option<String>) -> Option<&str> { v.as_deref().map(str::trim).filter(|s| !s.is_empty()) }

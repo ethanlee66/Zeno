@@ -14,7 +14,7 @@ use crate::{
         LOCK_WAIT_SECS, array, date, event_id, in_active_hours, integer, iso, log, log_error, log_warn,
         message_domain, notify, object, parse_time, redact, schedules, update_state,
     },
-    health, proposals::harvest_and_enqueue, runtime, util::{self, Result, s},
+    health, dispatch::harvest_and_pump, runtime, util::{self, Result, s},
 };
 use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use serde_json::{Value, json};
@@ -47,11 +47,11 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         "memory-dream" => return dream::run(root, &cfg, options),
         "runner-worker" => {
             let sid = options.session.as_deref().unwrap_or("").trim();
-            return crate::runners::run_worker(root, sid);
+            return crate::turn_host::run_worker(root, sid);
         }
         "reminders" => {
             let mut res = reminders::check(root, Local::now().fixed_offset(), options.dry_run)?;
-            if let Some(h) = harvest_and_enqueue(root, options.dry_run) { res["sessions_harvested"] = h["harvested"].clone(); }
+            if let Some(h) = harvest_and_pump(root, options.dry_run) { res["sessions_harvested"] = h["harvested"].clone(); }
             // Source-message attachments: copy / download for open todos, then cache + retention cleanup.
             res["attachments"] = crate::attachments::tick(root, options.dry_run);
             health::update(root, &cfg, None, None, None, false)?;
@@ -69,7 +69,7 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         Ok(json!({"ok": true, "busy": true}))
     } else {
         if options.mode == "prescreen" {
-            let _ = harvest_and_enqueue(root, options.dry_run);
+            let _ = harvest_and_pump(root, options.dry_run);
         }
         if options.mode == "catchup" { guard.catchup() } else { guard.prescreen() }
     };

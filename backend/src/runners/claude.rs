@@ -10,13 +10,12 @@ use super::{
     events::SessionEventRecorder,
     managed_cli::{self, TurnOutput},
     model_cache::saved_default_models,
-    trim_opt, valid_model_token, valid_option_token,
+    trim_opt, turn_steers::TurnSteers, valid_model_token, valid_option_token,
 };
 use crate::{
     brain::providers::{self, claude::{find_binary, runner_cfg}, model_list::{CliModel, ModelList, locked}},
     events::redact,
     git_tools, records::runner::ManagedSessionMeta, runtime,
-    sessions::steer::TurnSteers,
     util::{self, Result, first_str, s},
 };
 use serde::Deserialize;

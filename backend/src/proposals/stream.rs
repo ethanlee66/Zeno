@@ -1,11 +1,9 @@
-//! The event stream of a session, and the active session of a to-do.
+//! Which session a page watches, and the active session of a to-do.
 use super::{
-    ActionProposal, KIND_TASK_SESSION, harvest::run_post_harvest_hooks, harvest_probed, harvest_target,
-    read_domain_proposals, read_proposal, read_session_summary,
+    ActionProposal, KIND_TASK_SESSION, read_domain_proposals, read_proposal,
     records::{non_empty_str, not_found, resolve_proposal_target, runner_opt},
 };
 use crate::{card_store::by_time, http::Http, runners, util::Result};
-use serde_json::json;
 use std::path::Path;
 
 pub struct SessionStreamTarget {
@@ -31,63 +29,6 @@ pub fn resolve_session_stream_target(root: &Path, domain: &str, id: &str) -> Res
         managed,
         proposal: doc,
     }))
-}
-
-/// Returns structured execution events + live snapshot for a task session (`GET /api/proposals/session/events`).
-pub fn session_events_api(root: &Path, domain: &str, id: &str, after_seq: u64, limit: usize) -> Result<Http> {
-    let target = match resolve_session_stream_target(root, domain, id)? {
-        Ok(t) => t,
-        Err(resp) => return Ok(resp),
-    };
-    let cap = limit.clamp(1, 1000);
-    if target.managed {
-        let meta = runners::managed_cli::read_meta(root, &target.session_id)?;
-        let turn_count = meta.as_ref().map_or(1, |m| m.turn_count);
-        let mut snap = runners::managed_cli::poll_status(root, &target.session_id, 200)?;
-        super::mark_editable(root, &target.domain, &target.id, &mut snap.messages);
-        let events = crate::session_store::runner::last_events(root, &target.session_id, after_seq, cap)?;
-        let mut proposal = target.proposal;
-        if !runners::is_active(&snap) && harvest_target(&proposal).is_some()
-            && let Some(row) = harvest_probed(root, &proposal, &snap, false)
-        {
-            run_post_harvest_hooks(root, &mut proposal, &row);
-        }
-        let summary = read_session_summary(root, &proposal);
-        return Ok((200, json!({
-            "ok": true,
-            "session_id": target.session_id,
-            "runner_id": target.runner_id,
-            "supports_events": true,
-            "turn_count": turn_count,
-            "snapshot": snap,
-            "events": events,
-            "proposal": proposal,
-            "summary": summary,
-        })));
-    }
-    match runners::poll_status(root, runner_opt(&target.runner_id), &target.session_id, 200, 15.0) {
-        Ok(snap) => {
-            let mut proposal = target.proposal;
-            if !runners::is_active(&snap) && harvest_target(&proposal).is_some()
-                && let Some(row) = harvest_probed(root, &proposal, &snap, false)
-            {
-                run_post_harvest_hooks(root, &mut proposal, &row);
-            }
-            let summary = read_session_summary(root, &proposal);
-            Ok((200, json!({
-                "ok": true,
-                "session_id": target.session_id,
-                "runner_id": target.runner_id,
-                "supports_events": false,
-                "turn_count": (snap.messages.iter().filter(|m| m.role == "user").count()).max(1),
-                "snapshot": snap,
-                "events": [],
-                "proposal": proposal,
-                "summary": summary,
-            })))
-        }
-        Err(e) => Ok((502, json!({"ok": false, "error": e, "proposal": target.proposal}))),
-    }
 }
 
 /// `(id, "executing" | "running", session id)` while a turn of `p` runs.

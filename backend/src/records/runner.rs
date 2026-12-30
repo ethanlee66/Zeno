@@ -249,6 +249,11 @@ pub struct ManagedSessionMeta {
 }
 
 impl ManagedSessionMeta {
+    /// The one workspace the session belongs to.
+    pub fn own_domain(&self) -> Option<&str> { self.domain.as_deref().map(str::trim).filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("all")) }
+    /// The card the session was started for.
+    pub fn own_proposal(&self) -> Option<&str> { self.proposal_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) }
+
     pub fn is_chat(&self) -> bool {
         self.actor_mode.as_deref() == Some("chat")
             || self.chat_session_id.is_some()

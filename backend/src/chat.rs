@@ -181,7 +181,9 @@ fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch,
 /// Runs one turn with its run log as the single frame sink: every frame goes to the log (seq-stamped, fanned out to
 /// attachers) and, unstamped, to `emit` (in-process callers). Frames before the log exists (errors before the turn
 /// started, e.g. `session_busy`) go only to `emit` and the console subscriber. When the run has released the session,
-/// its log is dropped and the session's queue decides what happens next. Returns the log if the turn started.
+/// its log is dropped. Returns the log if the turn started; what comes next in the session is the caller's to decide
+/// (`crate::chat_followup`).
+#[must_use]
 fn drive(root: &Path, body: &Value, ticket: &ChatTicket, mut launch: Launch, emit: &mut dyn FnMut(&str, Value)) -> Option<Arc<RunLog>> {
     let slot = LogSlot { early: RefCell::new(launch.attach.take()), ..Default::default() };
     let mut stored = true;
@@ -215,31 +217,35 @@ fn drive(root: &Path, body: &Value, ticket: &ChatTicket, mut launch: Launch, emi
             std::mem::take(&mut flags.steer().queued).into_iter().filter(|(id, _)| !taken.contains(id)).map(|(_, item)| item).collect()
         });
     }
-    chat_queue::after_run(root, &log);
-    // Sub-agent follow-ups waiting for this session run now, ahead of the owner's queue (`chat_followup`).
-    crate::chat_followup::after_run(root, &log.session_id);
     Some(log)
 }
 
+/// A turn and what follows it, as in the server.
 #[cfg(test)]
-pub(crate) fn ask_stream<F: FnMut(&str, Value)>(root: &Path, body: &Value, emit: F) { ask_stream_ticketed(root, body, &ChatTicket::new(body), None, emit) }
-
-pub fn ask_stream_ticketed<F: FnMut(&str, Value)>(root: &Path, body: &Value, ticket: &ChatTicket, sink: Option<Arc<dyn chat_permissions::ChatEventSink>>, mut emit: F) {
-    drive(root, body, ticket, Launch { sink, ..Launch::new(body) }, &mut emit);
+pub(crate) fn ask_stream<F: FnMut(&str, Value)>(root: &Path, body: &Value, emit: F) {
+    if let Some(log) = ask_stream_ticketed(root, body, &ChatTicket::new(body), None, emit) { crate::chat_followup::turn_ended(root, &log); }
 }
 
-/// `POST /api/chat/ask` (stream): starts the run and attaches `attach` to its log from seq 0 (single ordering
+#[must_use]
+pub(crate) fn ask_stream_ticketed<F: FnMut(&str, Value)>(root: &Path, body: &Value, ticket: &ChatTicket, sink: Option<Arc<dyn chat_permissions::ChatEventSink>>, mut emit: F) -> Option<Arc<RunLog>> {
+    drive(root, body, ticket, Launch { sink, ..Launch::new(body) }, &mut emit)
+}
+
+/// `crate::chat_followup::ask_attached`: starts the run and attaches `attach` to its log from seq 0 (single ordering
 /// source); tool approvals go through the run log, so a browser disconnect never aborts them.
-pub fn ask_attached(root: &Path, body: &Value, ticket: &ChatTicket, attach: Subscriber) {
-    drive(root, body, ticket, Launch { attach: Some(attach), interactive: true, ..Launch::new(body) }, &mut |_, _| {});
+#[must_use]
+pub(crate) fn ask_attached(root: &Path, body: &Value, ticket: &ChatTicket, attach: Subscriber) -> Option<Arc<RunLog>> {
+    drive(root, body, ticket, Launch { attach: Some(attach), interactive: true, ..Launch::new(body) }, &mut |_, _| {})
 }
 
 #[cfg(test)]
-pub(crate) fn ask_sync(root: &Path, body: &Value) -> Result<Http> { ask_sync_ticketed(root, body, &ChatTicket::new(body)) }
+pub(crate) fn ask_sync(root: &Path, body: &Value) -> Result<Http> { Ok(crate::chat_followup::ask_sync(root, body, &ChatTicket::new(body))) }
 
-pub fn ask_sync_ticketed(root: &Path, body: &Value, ticket: &ChatTicket) -> Result<Http> {
+/// The whole answer, and the run it came from.
+#[must_use]
+pub(crate) fn ask_sync_ticketed(root: &Path, body: &Value, ticket: &ChatTicket) -> (Http, Option<Arc<RunLog>>) {
     let (mut done_doc, mut err_doc) = (None, None);
-    ask_stream_ticketed(root, body, ticket, None, |ev, p| match ev { "done" => done_doc = Some(p), "error" => err_doc = Some(p), _ => {} });
+    let log = ask_stream_ticketed(root, body, ticket, None, |ev, p| match ev { "done" => done_doc = Some(p), "error" => err_doc = Some(p), _ => {} });
     if let Some(err) = err_doc {
         let status = match err["code"].as_str() {
             Some("session_busy" | "run_active" | "rewind_conflict" | "rewind_unsupported") => 409,
@@ -249,9 +255,9 @@ pub fn ask_sync_ticketed(root: &Path, body: &Value, ticket: &ChatTicket) -> Resu
             ) => 400,
             _ => 502,
         };
-        return Ok((status, err));
+        return ((status, err), log);
     }
-    Ok((200, done_doc.unwrap_or_else(|| json!({"ok": false, "error": "empty response"}))))
+    ((200, done_doc.unwrap_or_else(|| json!({"ok": false, "error": "empty response"}))), log)
 }
 
 fn run_summary(log: &RunLog) -> Value {
@@ -275,16 +281,17 @@ pub fn active_api(session_id: &str) -> Result<Http> {
     Ok((200, json!({"ok": true, "run": run})))
 }
 
-pub(crate) enum Dispatch { NoPermit, Busy, Idle, Ran }
+/// Result of [`dispatch_next_queued`]. `Ran`: the run, when it started.
+pub(crate) enum QueuedRun { NoPermit, Busy, Idle, Ran(Option<Arc<RunLog>>) }
 
 /// The queue dispatcher's slot hand-off: takes a chat permit, claims the session inside the coordinator lock (a
 /// console turn that claimed first wins; this re-runs when that turn ends), then runs the next queued item as an
 /// interactive desktop turn with origin `queue`. It only talks to the model: no client, nothing sent anywhere.
-pub(crate) fn dispatch_next_queued(root: &Path, sid: &str) -> Dispatch {
-    if !chat_queue::next_ready(root, sid) { return Dispatch::Idle; }
-    let Ok(permit) = chat_permits().try_acquire_owned() else { return Dispatch::NoPermit };
-    let Some(claim) = RunCancel::try_claim(sid) else { return Dispatch::Busy };
-    let Some(item) = chat_queue::pop_next(root, sid) else { return Dispatch::Idle };
+pub(crate) fn dispatch_next_queued(root: &Path, sid: &str) -> QueuedRun {
+    if !chat_queue::next_ready(root, sid) { return QueuedRun::Idle; }
+    let Ok(permit) = chat_permits().try_acquire_owned() else { return QueuedRun::NoPermit };
+    let Some(claim) = RunCancel::try_claim(sid) else { return QueuedRun::Busy };
+    let Some(item) = chat_queue::pop_next(root, sid) else { return QueuedRun::Idle };
     let mut body = json!({"session_id": sid, "message": item.text, "domain": item.domain, "attachment_ids": item.attachment_ids, "channel": "desktop"});
     if let Some(tid) = &item.todo_id { body["todo_id"] = json!(tid); }
     let ticket = ChatTicket::new(&body);
@@ -296,19 +303,18 @@ pub(crate) fn dispatch_next_queued(root: &Path, sid: &str) -> Dispatch {
         events::log_error(root, &format!("Ask Zeno queue: queued message could not start ({}); queue paused", redact(&s(&early_error.unwrap_or_default()["error"]), 160)));
         chat_queue::requeue_failed(root, sid, item);
     }
-    Dispatch::Ran
+    QueuedRun::Ran(started)
 }
 
 /// Result of [`dispatch_followup`].
-#[derive(Debug, PartialEq)]
 pub(crate) enum FollowupDispatch {
     NoPermit,
     /// A turn holds the session (in this process or another): retried when it ends / on the next watcher tick.
     Busy,
     /// The turn never started (validation failed): the error.
     NotStarted(String),
-    /// The turn ran; `error` when it ended in an error.
-    Ran { error: Option<String> },
+    /// The turn ran (`log`); `error` when it ended in an error.
+    Ran { log: Arc<RunLog>, error: Option<String> },
 }
 
 /// Runs a report turn (`crate::chat_followup`): a chat permit and the session claim like the
@@ -329,7 +335,7 @@ pub(crate) fn dispatch_followup(root: &Path, sid: &str, turn: FollowupTurn, on_s
     match log {
         None if error.as_ref().is_some_and(|e| e["code"] == "session_busy") => FollowupDispatch::Busy,
         None => FollowupDispatch::NotStarted(text(&error)),
-        Some(log) => FollowupDispatch::Ran { error: (log.outcome().terminal.as_deref() != Some("done")).then(|| text(&error)) },
+        Some(log) => FollowupDispatch::Ran { error: (log.outcome().terminal.as_deref() != Some("done")).then(|| text(&error)), log },
     }
 }
 

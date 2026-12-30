@@ -3,7 +3,7 @@
 use crate::{i18n::{Locale, tr}, runtime::locale};
 use crate::{
     bot::{self, BotConfig, BotTransport, cards, domain_allowed, feishu::{FeishuTransport, pick}, restricted_domain},
-    chat::{self, ChatTicket},
+    chat::ChatTicket,
     chat_log::text, events::{self, redact},
     records::chat::MAIN_SESSION_ID, runtime::{self, ChildGroup}, sync::feishu::profile_args, todos::Todos, tz,
     util::{self, Lock, Result, s},
@@ -272,7 +272,7 @@ pub fn handle_owner_message(root: &Path, cfg: &BotConfig, transport: &dyn BotTra
         else { body["engine"] = json!("local_cli"); body["provider"] = json!(ov); }
     }
     let ticket = ChatTicket::new(&body);
-    let (status, resp) = chat::ask_sync_ticketed(root, &body, &ticket).unwrap_or_else(|e| (500, json!({"ok": false, "error": e})));
+    let (status, resp) = crate::chat_followup::ask_sync(root, &body, &ticket);
     let final_card = if status == 200 && resp["ok"] == true {
         let answer = text::strip_choice_block(&s(&resp["full_text"]));
         let (model, persona) = (s(&resp["model"]), s(&resp["persona"]["label"]));

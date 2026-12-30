@@ -24,7 +24,7 @@ impl Env {
         f(&mut doc);
         util::write_json(&path, &doc).unwrap();
     }
-    /// Claude Code (a fake binary) takes the work from now on: a turn runs until [`runners::run_worker`] is called.
+    /// Claude Code (a fake binary) takes the work from now on: a turn runs until [`crate::turn_host::run_worker`] is called.
     fn use_claude(&self) {
         let bin = write_exec_script(&self.root, "bin/claude",
             "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-d-1\"}'\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"claude-d-1\",\"result\":\"第一步：改配置\"}'\n");
@@ -55,7 +55,7 @@ impl Env {
         let sid = &p.receipt.as_ref().unwrap().session_id;
         let snap = json!({"state": state, "updated_at": util::iso_now(), "messages": [{"role": "user", "text": "go"}, {"role": "assistant", "text": text}]});
         fs::write(self.root.join("status").join(sid), snap.to_string()).unwrap();
-        proposals::harvest_one_with_hooks(&self.root, &p.domain, &p.id, None).expect("harvested");
+        crate::sessions::settle::harvest_one_with_hooks(&self.root, &p.domain, &p.id, None).expect("harvested");
         pump(&self.root);
     }
 }
@@ -264,7 +264,7 @@ fn a_busy_session_queues_the_message_and_its_running_turn_does_not_settle_it() {
     assert!(second.state == State::Queued && second.queue_item_id.is_some(), "{second:?}");
     assert_eq!(e.child(&second.child_id)["state"], "running");
     let scope = Scope::todo("side", &tid);
-    assert_eq!(session_queue::load_queue(r, &scope).items[0].dispatch_id.as_deref(), Some(second.id.as_str()));
+    assert_eq!(crate::session_queue::load_queue(r, &scope).items[0].dispatch_id.as_deref(), Some(second.id.as_str()));
     e.finish(&first, "completed", "价格结论");
     let (a, b) = (e.rec(&first.id), e.rec(&second.id));
     assert!(a.state == State::Completed && b.state == State::Running && b.turn == Some(1) && b.queue_item_id.is_none(), "{a:?} {b:?}");
@@ -291,11 +291,11 @@ fn a_session_without_a_to_do_queues_and_is_interrupted_like_one_with() {
     assert_eq!(e.child(&d.child_id)["state"], "running", "the topic shows the owner's turn");
     // The owner's own turns are nobody's dispatch: they are not reported, and the queued message follows.
     let p = e.session(&d);
-    assert!(!owns_turn(r, &p));
+    assert!(!hooks::owns_turn(r, &p));
     let before = store::dispatches(r);
     e.finish(&d, "completed", "主人这轮做完了");
     assert_eq!(store::dispatches(r), before);
-    assert_eq!((e.session(&d).receipt.unwrap().turn, session_queue::load_queue(r, &Scope::session("side", &pid)).items.len()), (2, 0));
+    assert_eq!((e.session(&d).receipt.unwrap().turn, crate::session_queue::load_queue(r, &Scope::session("side", &pid)).items.len()), (2, 0));
 }
 
 #[test]
@@ -428,7 +428,7 @@ fn repairing_records_does_not_wait_for_a_session_that_is_being_started() {
     let first = e.sent("s_disp18", topic("在跑"));
     let queued = e.sent("s_disp18", json!({"topic_id": first.child_id, "message": "再补一句"}));
     let scope = Scope::session("side", first.proposal_id.as_deref().unwrap());
-    let busy = session_queue::dispatch_lock(r, &scope).unwrap();
+    let busy = crate::session_queue::dispatch_lock(r, &scope).unwrap();
     let start = std::time::Instant::now();
     queue::recover(r);
     assert!(start.elapsed() < std::time::Duration::from_secs(5) && e.rec(&queued.id).state == State::Queued);
@@ -506,7 +506,7 @@ fn a_plan_is_only_approved_by_the_button_and_earlier_changes_are_not_blamed_on_i
     e.use_claude();
     let repo = real_repo(&e, "plan-app");
     let first = e.sent("s_disp13", json!({"new": {"title": "改配置", "repo": repo.to_string_lossy(), "acceptance": CHECKS}, "message": "先改第一处"}));
-    let run = |d: &Dispatch| { crate::runners::run_worker(r, d.runner_session_id.as_deref().unwrap()).unwrap(); };
+    let run = |d: &Dispatch| { crate::turn_host::run_worker(r, d.runner_session_id.as_deref().unwrap()).unwrap(); };
     let wt = PathBuf::from(e.session(&first).receipt.unwrap().worktree_path.unwrap());
     fs::write(wt.join("a.txt"), "changed by the first turn\n").unwrap();
     run(&first);
@@ -537,7 +537,7 @@ fn a_plan_is_only_approved_by_the_button_and_earlier_changes_are_not_blamed_on_i
     // Only the plan that was read, and only with the button.
     let approve = |hash: &str| crate::proposals::design::api_send(r, &p.domain, &p.id, &json!({"expected_hash": hash}), true).unwrap();
     let hash = crate::proposals::design::plan_hash(r, &e.session(&plan));
-    fs::write(proposals::design_plan_path(r, &p.domain, &p.id), "另一份方案").unwrap();
+    fs::write(crate::card_store::design_plan_path(r, &p.domain, &p.id), "另一份方案").unwrap();
     assert_eq!(approve(&hash).0, 409);
     assert!(phase() == "design_ready");
     let (code, out) = approve(&crate::proposals::design::plan_hash(r, &e.session(&plan)));
@@ -571,7 +571,7 @@ fn words_zeno_passes_on_never_unlock_a_release_nor_teach_a_habit() {
         let said = managed_cli::read_messages(r, &sid, 50).into_iter().rfind(|m| m.role == "user").unwrap();
         assert!(!managed_cli::read_meta(r, &sid).unwrap().unwrap().release_ok && said.via.as_deref() == Some(next_input::VIA_DISPATCH), "{said:?}");
         assert!(said.text.contains(text));
-        crate::runners::run_worker(r, &sid).unwrap();
+        crate::turn_host::run_worker(r, &sid).unwrap();
     };
     locked(&e.sent("s_disp14", json!({"todo_id": tid, "message": text})));
     locked(&e.sent("s_disp14", json!({"todo_id": tid, "message": text})));

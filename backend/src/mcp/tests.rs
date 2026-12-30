@@ -1113,7 +1113,7 @@ fn todo_ade_prepare_worktree_attaches_live_branch_and_keeps_cwd() {
     assert!(!crate::git_tools::session_worktree_slot(r, &sid).exists());
 
     // Turn 1 runs without calling zeno_prepare_worktree -> slot is granted to claude and auto-cleaned afterwards.
-    let w1 = crate::runners::run_worker(r, &sid).unwrap();
+    let w1 = crate::turn_host::run_worker(r, &sid).unwrap();
     assert_eq!(w1["ok"], true, "{w1}");
     let args_logged = std::fs::read_to_string(&log_args).unwrap();
     assert!(args_logged.contains("mcp__zeno__zeno_prepare_worktree"), "{args_logged}");
@@ -1163,7 +1163,7 @@ fn todo_ade_prepare_worktree_attaches_live_branch_and_keeps_cwd() {
         "message": "把 timeout 改成 30 并跑测试",
     })).unwrap();
     assert_eq!((c2, f2["mode"].as_str()), (200, Some("followup")), "{f2}");
-    let w2 = crate::runners::run_worker(r, &sid).unwrap();
+    let w2 = crate::turn_host::run_worker(r, &sid).unwrap();
     assert_eq!(w2["ok"], true, "{w2}");
     let args_after = std::fs::read_to_string(&log_args).unwrap();
     assert!(args_after.contains("--resume claude-ade-99"), "{args_after}");

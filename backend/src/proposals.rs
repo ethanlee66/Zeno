@@ -12,7 +12,6 @@ mod model;
 mod prompt;
 mod records;
 mod rewind;
-mod settle;
 mod speaker;
 mod start;
 mod stream;
@@ -31,32 +30,27 @@ use crate::{
 
 pub use create::{create_session_proposal, suggest_branch_name};
 pub use followup::{
-    attach_proposal_worktree, open_session, stop_session_api, todo_attachments_api, todo_remove_upload_api,
+    attach_proposal_worktree, open_session, todo_attachments_api, todo_remove_upload_api,
 };
-pub use harvest::{harvest_finished_sessions, harvest_stream_completion, notify_session_finished};
+pub use harvest::notify_session_finished;
 pub use model::CreateSessionProposalInput;
-pub use prompt::{read_design_plan, read_session_summary, reference_block};
+pub use prompt::reference_block;
 pub use records::{
     annotate_session_live, compute_content_hash, list, slim_for_phone, todo_session_summaries,
 };
 pub use rewind::mark_editable;
-pub use settle::harvest_one_with_hooks;
-pub(crate) use settle::{after_harvest, harvest_and_enqueue};
 pub(crate) use rewind::rewind_refusal;
 pub use stream::{
-    SessionStreamTarget, active_session, active_session_for_todo, resolve_session_stream_target, session_events_api,
+    SessionStreamTarget, active_session, active_session_for_todo, resolve_session_stream_target,
 };
 pub use todo_ade::todo_ade_send_direct;
 #[cfg(test)]
 pub use followup::todo_ade_send;
 pub(crate) use create::default_worktree_base_ref;
-pub(crate) use followup::followup_session_as;
+pub(crate) use followup::{followup_session_as, stop_session};
 pub(crate) use message_model::model_changed;
 pub(crate) use harvest::{harvest_probed, harvest_target, probe_session};
-pub(crate) use prompt::design_plan_path;
-pub(crate) use records::{
-    is_recent,
-};
+pub(crate) use records::is_recent;
 pub(crate) use speaker::{Relay, Speaker};
 pub(crate) use start::{discard_proposal, start_record};
 pub(crate) use todo_ade::{instruction_of, reusable_session, todo_ade_send_as, with_default_model};

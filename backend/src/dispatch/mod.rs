@@ -6,34 +6,31 @@
 //! themselves stay ordinary task sessions (`crate::proposals`), sent to through `crate::sessions`.
 //!
 //! - `crate::chat_turns`: which chat turns may dispatch. - [`validate`]: what is refused, and the workspace of a new topic.
-//! - [`queue`]: starting within `max_running`, and repair after a restart. - [`hooks`]: state changes.
+//! - [`queue`]: starting within `max_running`, and repair after a restart. - `crate::dispatch_records`: the records and what
+//!   changes them.
 //! - [`tools`]: the chat tools. - [`views`]: what the console and the phone read. - [`api`]: the HTTP endpoints.
 //!
 //! There is no approval step, so the limits are elsewhere: only an owner's chat turn can dispatch, a message Zeno words
 //! never unlocks `git push`, and code is only touched in a worktree. `crate::chat_followup` reports the results.
 pub mod api;
-pub(crate) mod hooks;
 pub mod queue;
-pub mod store;
 pub mod tools;
 mod validate;
 pub mod views;
 
-pub(crate) use hooks::{on_design_sent, on_harvested, on_interrupted, on_edited, on_queued, on_recalled, on_stopped};
-pub use hooks::owns_turn;
 pub use queue::pump;
-pub(crate) use queue::{send_kept, send_queued};
+pub(crate) use queue::harvest_and_pump;
 pub use validate::{ACCEPTANCE_RANGE, MESSAGE_MAX_CHARS};
 
 use crate::{
-    chat_log, chat_turns::{self, TurnBinding}, i18n,
+    chat_log, chat_turns::{self, TurnBinding}, dispatch_records::{self as store, Checks, Refused, hooks, refusal_text}, i18n,
+    sessions::dispatched::target_refusal,
     records::{card::ActionProposal, chat::MAIN_SESSION_ID, dispatch::{Dispatch, State, Target}, scope::Scope, task::InputRef},
     session_store::dispatch::Records,
     util::{Result, clip, s},
 };
 use serde_json::{Value, json};
 use std::path::Path;
-use store::{Checks, Refused};
 
 /// One item's answer and, when it was accepted, the `spawn` frame for the run log.
 pub struct Outcome { pub result: Value, pub frame: Option<Value> }
@@ -76,15 +73,6 @@ fn accept(root: &Path, turn: &TurnBinding, item: &Value) -> Outcome {
     }
 }
 
-fn refusal_text(root: &Path, why: Refused) -> String {
-    match why {
-        Refused::AlreadyWaiting => validate::text(root, "already_waiting", &[]),
-        Refused::NotRetryable => i18n::t(root, "err.dispatch_not_retryable", &[]),
-        Refused::AlreadyRetried => i18n::t(root, "err.dispatch_retried", &[]),
-        Refused::Failed(e) => e,
-    }
-}
-
 /// Stores a waiting record, unless its target already has one waiting; `retry_of`: the record it repeats.
 fn insert(root: &Path, target: &Target, title: &str, d: Dispatch, retry_of: Option<&str>) -> std::result::Result<Dispatch, Refused> {
     let (_, d) = store::insert(root, target, title, d, Checks { one_waiting: true, retry_of })?;
@@ -105,7 +93,7 @@ pub struct HandOff<'a> {
 /// Why a hand-off could not run now; checked before the reply is stopped.
 pub fn hand_off_refusal(root: &Path, turn: &TurnBinding) -> Option<String> {
     if queue::settings(root).paused { return Some(validate::text(root, "paused", &[])); }
-    validate::target_refusal(root, hand_off_scope(root, turn).as_ref())
+    target_refusal(root, hand_off_scope(root, turn).as_ref())
 }
 
 /// The turn's to-do while it is open.

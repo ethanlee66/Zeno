@@ -4,11 +4,13 @@
 //! event router). Every change reads and writes its rows in one transaction, so the module rules of `session_store`
 //! apply to the closures given to [`update`]. A session's proposal lock may be held around a call, never the other way
 //! round.
+pub(crate) mod hooks;
+
 use crate::{
-    events,
+    events, i18n,
     records::dispatch::{Child, Dispatch, State, Target}, session_store::{self as db, dispatch::{self as rows, Records}},
     util::Result,
-    };
+};
 use std::{
     collections::HashSet,
     path::Path,
@@ -86,6 +88,18 @@ pub(crate) enum Refused {
     /// It was retried before: the same instruction must not be carried out twice.
     AlreadyRetried,
     Failed(String),
+}
+
+/// Why something is not dispatched, in the owner's language.
+pub(crate) fn refused(root: &Path, key: &str, args: &[(&str, &str)]) -> String { i18n::t(root, &format!("dispatch.refused.{key}"), args) }
+
+pub(crate) fn refusal_text(root: &Path, why: Refused) -> String {
+    match why {
+        Refused::AlreadyWaiting => refused(root, "already_waiting", &[]),
+        Refused::NotRetryable => i18n::t(root, "err.dispatch_not_retryable", &[]),
+        Refused::AlreadyRetried => i18n::t(root, "err.dispatch_retried", &[]),
+        Refused::Failed(e) => e,
+    }
 }
 
 /// What [`insert`] checks in the transaction that stores the record.

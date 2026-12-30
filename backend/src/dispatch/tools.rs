@@ -13,7 +13,7 @@ use crate::{
     proposals,
     records::{card::{ActionProposal, KIND_TASK_SESSION}, dispatch::{Dispatch, State, Target}, runner::SessionMessage},
     runners::{self, managed_cli},
-    sessions::queue::load_queue,
+    session_queue::load_queue,
     todos::{Todo, Todos},
     untrusted,
     util::{clip_middle, redact_secrets, s},
@@ -194,9 +194,9 @@ pub fn read_session(root: &Path, args: &Value, refuse: impl Fn(&str) -> Option<S
     let Some(p) = session else { return out };
     out["instructions"] = json!(instructions(root, &p, &records));
     let r = p.receipt.as_ref().unwrap();
-    if r.is_design_ready() && let Some(plan) = proposals::read_design_plan(root, &p.domain, &p.id) {
+    if r.is_design_ready() && let Some(plan) = card_store::read_design_plan(root, &p.domain, &p.id) {
         out["plan"] = json!(wrap(&plan, PLAN_CHARS));
-    } else if let Some(text) = proposals::read_session_summary(root, &p) {
+    } else if let Some(text) = card_store::read_session_summary(root, &p) {
         out["conclusion"] = json!(wrap(&text, CONCLUSION_CHARS));
     }
     let files: Vec<String> = r.delivery.iter().flat_map(|d| &d.files).map(|f| quote(&f.name, 200)).take(40).collect();

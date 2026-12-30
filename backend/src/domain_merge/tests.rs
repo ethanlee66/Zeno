@@ -321,7 +321,7 @@ fn completeness_every_store_is_moved_or_rewritten() {
     let payload: crate::records::card::SessionProposalPayload = serde_json::from_value(card["payload"].clone()).unwrap();
     assert_eq!(s(&card["content_hash"]), crate::proposals::compute_content_hash("personal", &payload));
     assert!(r.join("state/sessions/queues/todo__personal__abc123.json").is_file() && r.join("state/sessions/queues/session__personal__p_fam01.json").is_file());
-    assert_eq!(crate::dispatch::store::child(r, "c_fam01").unwrap().target.scope(), Some(Scope::session("personal", "p_fam01")));
+    assert_eq!(crate::dispatch_records::child(r, "c_fam01").unwrap().target.scope(), Some(Scope::session("personal", "p_fam01")));
     let mut saved = vec![];
     files_under(&r.join("state/backups"), &mut saved);
     assert!(saved.iter().any(|p| p.ends_with("sessions/chat_children/c_fam01.json")), "saved before it is rewritten");

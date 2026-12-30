@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    card_store::{read_proposal, update_proposal}, dispatch::store,
+    card_store::{read_proposal, update_proposal}, dispatch_records as store,
     proposals::{self, CreateSessionProposalInput},
     records::{card::{CREATED_BY_DISPATCH, ChatFollowupRef, SessionExecutionReceipt, SpawnRef}, dispatch::State},
     testkit::root_with_domains,

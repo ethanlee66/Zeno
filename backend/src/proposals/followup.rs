@@ -9,7 +9,7 @@ use super::{
     save_proposal, valid_proposal_id,
 };
 use crate::{
-    artifacts, events::redact, http::Http, i18n::Locale, projects, prompts,
+    artifacts, dispatch_records, events::redact, http::Http, i18n::Locale, projects, prompts,
     records::{runner::{self, AttachedWorktree}, task::{self, InputRef}},
     runners, task_session,
     todos::Todos, util::{self, Result, iso_now, s},
@@ -202,7 +202,7 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
     let mut runner_msg = speaker.follow_up_text(loc, &msg);
     let rewind_turn = body["rewind_turn"].as_u64().and_then(|t| u32::try_from(t).ok());
     let unapproved = match rewind_turn { Some(from) => super::rewind::takes_back_approval(root, &doc, from)?, None => false };
-    let plan_only = speaker.plan_only() || unapproved || super::design::blocks_verification(&doc);
+    let plan_only = speaker.plan_only() || unapproved || doc.is_planning();
     if plan_only { runner_msg.insert_str(0, prompts::text(loc, "session.plan_only")); }
     let design_base = plan_only.then(|| super::design::plan_base(root, &doc)).flatten();
     let mut added_names: Vec<String> = Vec::new();
@@ -319,30 +319,33 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
     Ok((200, json!({"ok": true, "mode": "followup", "proposal": prop_json, "result": sent})))
 }
 
-/// `POST /api/proposals/session/stop` `{domain, id}`: stops an in-flight task session turn cleanly without destroying
+/// A session whose turn was stopped, and what its runner answered.
+pub(crate) struct Stopped { pub card: ActionProposal, pub result: Value }
+
+/// `{domain, id}` (`crate::sessions::stop_api`): stops an in-flight task session turn cleanly without destroying
 /// its workspace or native resume handle so follow-up turns can steer immediately.
-pub fn stop_session_api(root: &Path, body: &Value) -> Result<Http> {
+pub(crate) fn stop_session(root: &Path, body: &Value) -> Result<std::result::Result<Stopped, Http>> {
     let (domain, id) = match resolve_proposal_target(root, &s(&body["domain"]), &s(&body["id"]))? {
         Ok(t) => t,
-        Err(resp) => return Ok(resp),
+        Err(resp) => return Ok(Err(resp)),
     };
     let (runner_id, session_id) = {
         let _lock = proposal_lock(root, &domain, &id)?;
-        let Some(doc) = read_proposal(root, &domain, &id)? else { return Ok(not_found()); };
+        let Some(doc) = read_proposal(root, &domain, &id)? else { return Ok(Err(not_found())); };
         if doc.kind != KIND_TASK_SESSION || !matches!(doc.status.as_str(), "executing" | "executed") {
-            return Ok(crate::http::error(400, "只有运行中的任务会话才能停止"));
+            return Ok(Err(crate::http::error(400, "只有运行中的任务会话才能停止")));
         }
         match doc.receipt.as_ref() {
             Some(r) => (r.runner_id.clone(), r.session_id.clone()),
-            None => return Ok(crate::http::error(400, "任务会话仍在初始化，请稍后重试")),
+            None => return Ok(Err(crate::http::error(400, "任务会话仍在初始化，请稍后重试"))),
         }
     };
     let stop_res = match runners::stop_session(root, runner_opt(&runner_id), &session_id) {
         Ok(v) => v,
-        Err(e) => return Ok(crate::http::error(400, redact(&e, 320))),
+        Err(e) => return Ok(Err(crate::http::error(400, redact(&e, 320)))),
     };
     let _lock = proposal_lock(root, &domain, &id)?;
-    let Some(mut doc) = read_proposal(root, &domain, &id)? else { return Ok(not_found()); };
+    let Some(mut doc) = read_proposal(root, &domain, &id)? else { return Ok(Err(not_found())); };
     let now = iso_now();
     doc.status = "executed".into();
     doc.updated_at = now.clone();
@@ -363,15 +366,12 @@ pub fn stop_session_api(root: &Path, body: &Value) -> Result<Http> {
     }
     save_proposal(root, &doc)?;
     drop(_lock);
-    crate::dispatch::on_stopped(root, &doc);
+    dispatch_records::hooks::on_stopped(root, &doc);
     if let Some(md) = &delivery_md { attach_delivery(root, &mut doc, md.as_deref(), None, false); }
-    crate::sessions::queue::pause_if_non_empty(root, &crate::records::scope::Scope::of(&doc), "cancelled");
     if let Ok(mut cache) = SESSION_LIVE_CACHE.lock() {
         cache.insert((root.to_path_buf(), runner_id, session_id), (Instant::now(), false));
     }
-    let mut prop_json = json!(doc);
-    prop_json["session_active"] = json!(false);
-    Ok((200, json!({"ok": true, "proposal": prop_json, "result": stop_res})))
+    Ok(Ok(Stopped { card: doc, result: stop_res }))
 }
 
 /// Binds an on-demand repository worktree (or direct-edit repository) onto an executing/executed task-session proposal

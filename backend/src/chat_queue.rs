@@ -1,20 +1,19 @@
-//! Server-side, durable per-session queue of owner messages written while a reply was still running, plus the
-//! dispatcher that sends them one at a time (FIFO) once the session's run ends.
+//! Server-side, durable per-session queue of owner messages written while a reply was still running, and the
+//! rules for when the next one may go. `crate::chat_followup::queue` sends them, one at a time (FIFO), once the
+//! session's run ends.
 //!
 //! Human-in-the-loop: a queued turn only ever talks to the model. It is held (queue paused) whenever the finished
 //! turn stopped, failed, or is waiting on the owner (task card, draft, tool approval, zeno-choice, or any unresolved
 //! card / draft of this session from the last 24h); the engine also sees the queued text framed as written before
 //! the previous reply finished, never as consent to it.
 use crate::{
-    chat_runs, http::Http,
-    chat,
+    http::Http,
     chat_attachments,
-    chat_runlog::{Outcome, RunLog},
+    chat_runlog::Outcome,
     events,
-    records::chat::{ChatAttachment, ChatRecord, FOLLOWUP_CHANNEL, QueueItem, valid_session_id},
+    records::chat::{ChatAttachment, ChatRecord, QueueItem, valid_session_id},
     session_store::chat as store_chat,
-    todos::Todos,
-    util::{self, Result, iso_now, s},
+    util::{self, Result, s},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,17 +22,16 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 pub const MAX_ITEMS: usize = 10;
 const MAX_TEXT_CHARS: usize = 20_000;
 const PENDING_WINDOW_HOURS: i64 = 24;
-const DISPATCH_GIVE_UP: Duration = Duration::from_secs(15 * 60);
 
 const PAUSE_STOPPED: &str = "stopped";
 const PAUSE_NEEDS_OWNER: &str = "needs_owner";
-const PAUSE_ERROR: &str = "error";
+pub(crate) const PAUSE_ERROR: &str = "error";
 const PAUSE_RESTART: &str = "restart";
 /// Cancel reason of a run stopped so that a queued message goes out now.
 pub(crate) const SEND_NOW: &str = "send_now";
@@ -53,7 +51,7 @@ pub struct Queue {
 fn dir(root: &Path) -> PathBuf { root.join("state/chat_queue") }
 fn path(root: &Path, sid: &str) -> PathBuf { dir(root).join(format!("{sid}.json")) }
 fn valid_item_id(id: &str) -> bool { util::is_match(r"^q_[0-9a-f]{16}$", id) }
-fn new_item_id() -> String {
+pub(crate) fn new_item_id() -> String {
     let hex = crate::mcp_binding::new_run_token().unwrap_or_else(|_| util::sha256(format!("{:?}{}", Instant::now(), std::process::id()), 32));
     format!("q_{}", &hex[..16])
 }
@@ -76,7 +74,7 @@ fn save(root: &Path, sid: &str, q: &mut Queue) -> Result<()> {
 }
 
 /// Load → mutate → save under the queue lock. The chat run coordinator may be taken inside it, never the reverse.
-fn with_queue<T>(root: &Path, sid: &str, f: impl FnOnce(&mut Queue) -> T) -> Result<(T, Queue)> {
+pub(crate) fn with_queue<T>(root: &Path, sid: &str, f: impl FnOnce(&mut Queue) -> T) -> Result<(T, Queue)> {
     let _g = lock();
     let mut q = load(root, sid);
     let before = q.clone();
@@ -85,7 +83,9 @@ fn with_queue<T>(root: &Path, sid: &str, f: impl FnOnce(&mut Queue) -> T) -> Res
     Ok((out, q))
 }
 
-pub fn has_items(root: &Path, sid: &str) -> bool { path(root, sid).is_file() && !load(root, sid).items.is_empty() }
+/// Something may be waiting (cheap; [`load`] knows).
+pub(crate) fn has_file(root: &Path, sid: &str) -> bool { path(root, sid).is_file() }
+pub fn has_items(root: &Path, sid: &str) -> bool { has_file(root, sid) && !load(root, sid).items.is_empty() }
 
 /// Attachment ids still waiting in the queue (kept by the attachment sweeps).
 pub fn queued_attachment_ids(root: &Path, sid: &str) -> HashSet<String> {
@@ -99,7 +99,7 @@ pub fn delete(root: &Path, sid: &str) {
     }
 }
 
-fn session_arg(raw: &Value) -> Option<String> { Some(s(raw).trim().to_string()).filter(|sid| valid_session_id(sid)) }
+pub(crate) fn session_arg(raw: &Value) -> Option<String> { Some(s(raw).trim().to_string()).filter(|sid| valid_session_id(sid)) }
 
 /// `GET /api/chat/queue?session_id=`
 pub fn get_api(root: &Path, sid: &str) -> Result<Http> {
@@ -108,7 +108,7 @@ pub fn get_api(root: &Path, sid: &str) -> Result<Http> {
 }
 
 /// A message's text and attachments, which are only ever looked up in this session's own dir.
-fn content_arg(root: &Path, sid: &str, body: &Value) -> std::result::Result<(String, Vec<String>, Vec<ChatAttachment>), Http> {
+pub(crate) fn content_arg(root: &Path, sid: &str, body: &Value) -> std::result::Result<(String, Vec<String>, Vec<ChatAttachment>), Http> {
     let bad = |e: String| crate::http::error_code(400, "invalid_attachment", e);
     let text = s(&body["text"]).trim().to_string();
     let ids = chat_attachments::parse_ids(body).map_err(bad)?;
@@ -116,35 +116,6 @@ fn content_arg(root: &Path, sid: &str, body: &Value) -> std::result::Result<(Str
     if text.chars().count() > MAX_TEXT_CHARS { return Err(crate::http::error(400, format!("排队消息不能超过 {MAX_TEXT_CHARS} 字"))); }
     let atts = chat_attachments::resolve(root, sid, &ids).map_err(bad)?;
     Ok((text, ids, atts.into_iter().map(|a| a.meta).collect()))
-}
-
-/// `POST /api/chat/queue {session_id, text, attachment_ids?, domain, todo_id?}`
-pub fn enqueue_api(root: &Path, body: &Value) -> Result<Http> {
-    let Some(sid) = session_arg(&body["session_id"]) else { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])) };
-    let store = Todos::new(root);
-    let raw_domain = s(&body["domain"]).trim().to_string();
-    let domain = if raw_domain.is_empty() || raw_domain == "all" { "all".to_string() } else {
-        match store.lookup(&raw_domain)? { Some(d) => d, None => return Ok(crate::http::error(400, format!("unknown domain: {raw_domain}"))) }
-    };
-    let domain = chat::topic_domain(root, &sid)?.unwrap_or(domain);
-    let todo_id = util::first_str(body, &["todo_id"]).map(str::to_string);
-    if let Some(tid) = todo_id.as_deref() {
-        if domain == "all" { return Ok(crate::http::error(400, "传入 todo_id 时必须指定明确的单域")); }
-        if store.get(&domain, tid)?.is_none() { return Ok(crate::http::error(400, format!("todo_id {tid} 不属于域 {domain}"))); }
-    }
-    let (text, attachment_ids, attachments) = match content_arg(root, &sid, body) { Ok(content) => content, Err(e) => return Ok(e) };
-    let item = QueueItem {
-        id: new_item_id(), text, attachment_ids, attachments, domain, todo_id, created_at: iso_now(),
-    };
-    let (added, q) = with_queue(root, &sid, |q| {
-        if q.items.len() >= MAX_ITEMS { return false; }
-        q.items.push(item);
-        true
-    })?;
-    if !added { return Ok((409, json!({"ok": false, "code": "queue_full", "error": format!("排队消息最多 {MAX_ITEMS} 条"), "queue": q}))); }
-    // Enqueued just after the run ended (e.g. a deferred steer): the run-end check already passed, so check now.
-    if !q.paused && !chat_runs::session_running(&sid) { idle_check(root, &sid); }
-    Ok((200, json!({"ok": true, "queue": load(root, &sid)})))
 }
 
 /// `POST /api/chat/queue/remove {session_id, id}`
@@ -159,10 +130,10 @@ pub fn remove_api(root: &Path, body: &Value) -> Result<Http> {
     Ok((200, json!({"ok": true, "queue": q})))
 }
 
-fn not_found(q: Queue) -> Result<Http> { Ok((404, json!({"ok": false, "code": "not_found", "error": "排队消息不存在或已发送", "queue": q}))) }
+pub(crate) fn not_found(q: Queue) -> Result<Http> { Ok((404, json!({"ok": false, "code": "not_found", "error": "排队消息不存在或已发送", "queue": q}))) }
 
 /// The session and item a request names, or the refusal.
-fn item_arg(root: &Path, body: &Value) -> std::result::Result<(String, String), Http> {
+pub(crate) fn item_arg(root: &Path, body: &Value) -> std::result::Result<(String, String), Http> {
     let Some(sid) = session_arg(&body["session_id"]) else { return Err(crate::http::error_tr(root, 400, "invalid_session_id", &[])) };
     let id = s(&body["id"]).trim().to_string();
     if !valid_item_id(&id) { return Err(crate::http::error(400, "id 格式无效")); }
@@ -195,42 +166,6 @@ pub fn move_api(root: &Path, body: &Value) -> Result<Http> {
     Ok((200, json!({"ok": true, "queue": q})))
 }
 
-enum SendNow { Missing, NeedsOwner, Steered(Value), First }
-
-/// `POST /api/chat/queue/send_now {session_id, id}` → `{ok, queue, mode, steer_id?}`: into the running reply when the
-/// engine takes it (`steered`), else that reply is stopped and the message is sent next (`interrupted`); right away
-/// when nothing runs (`started`). The item leaves the queue only once the reply or its own turn has it.
-pub fn send_now_api(root: &Path, body: &Value) -> Result<Http> {
-    let (sid, id) = match item_arg(root, body) { Ok(arg) => arg, Err(e) => return Ok(e) };
-    let (next, q) = with_queue(root, &sid, |q| -> Result<SendNow> {
-        let Some(at) = q.items.iter().position(|i| i.id == id) else { return Ok(SendNow::Missing) };
-        if chat_runs::session_running(&sid) {
-            if chat::run_needs_owner(root, &sid) { return Ok(SendNow::NeedsOwner); }
-            let (code, doc) = chat::steer_queued(root, &sid, &q.items[at])?;
-            if code == 200 {
-                q.items.remove(at);
-                return Ok(SendNow::Steered(doc["steer_id"].clone()));
-            }
-            if matches!(doc["code"].as_str(), Some("pending_permission" | "has_pending_approval")) { return Ok(SendNow::NeedsOwner); }
-        }
-        util::move_item(&mut q.items, at, 0);
-        (q.paused, q.pause_reason) = (false, None);
-        Ok(SendNow::First)
-    })?;
-    match next? {
-        SendNow::Missing => not_found(q),
-        SendNow::NeedsOwner => Ok(crate::http::error_tr(root, 409, "needs_owner", &[])),
-        SendNow::Steered(steer_id) => Ok((200, json!({"ok": true, "queue": q, "mode": "steered", "steer_id": steer_id}))),
-        SendNow::First if chat::interrupt_for_queue(&sid) => Ok((200, json!({"ok": true, "queue": q, "mode": "interrupted"}))),
-        SendNow::First => {
-            // A run that just ended may have paused the queue meanwhile.
-            let (_, q) = with_queue(root, &sid, |q| { (q.paused, q.pause_reason) = (false, None); })?;
-            spawn_dispatch(root.to_path_buf(), sid);
-            Ok((200, json!({"ok": true, "queue": q, "mode": "started"})))
-        }
-    }
-}
-
 /// Puts back what `untaken` answers (asked under the queue lock, so that no steer is missed). The owner
 /// wanted these sent at once, so they come first, in the order they were sent.
 pub(crate) fn restore_steers(root: &Path, sid: &str, untaken: impl FnOnce() -> Vec<QueueItem>) {
@@ -238,14 +173,6 @@ pub(crate) fn restore_steers(root: &Path, sid: &str, untaken: impl FnOnce() -> V
         q.items.splice(0..0, untaken());
     });
     if let Err(e) = restored { events::log_error(root, &format!("Ask Zeno queue: {}", events::redact(&e, 160))); }
-}
-
-/// `POST /api/chat/queue/resume {session_id}`: the owner's explicit go; dispatches the next item now when idle.
-pub fn resume_api(root: &Path, body: &Value) -> Result<Http> {
-    let Some(sid) = session_arg(&body["session_id"]) else { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])) };
-    let (_, q) = with_queue(root, &sid, |q| { (q.paused, q.pause_reason) = (false, None); })?;
-    if !q.items.is_empty() && !chat_runs::session_running(&sid) { spawn_dispatch(root.to_path_buf(), sid.clone()); }
-    Ok((200, json!({"ok": true, "queue": q})))
 }
 
 /// Server start: whatever was queued before is held until the owner resumes it.
@@ -283,47 +210,7 @@ pub(crate) fn decide(o: &Outcome, cancel_reason: Option<&str>, session_pending: 
     }
 }
 
-/// Called once a run (any origin) has ended and released the session.
-pub(crate) fn after_run(root: &Path, log: &RunLog) {
-    if crate::runtime::cancelled() || !path(root, &log.session_id).is_file() { return; }
-    let (sid, outcome, reason) = (&log.session_id, log.outcome(), log.cancel_reason());
-    // A sub-agent follow-up turn is not the owner's: however it ended (failed, cancelled), the queue
-    // goes on as before it ran.
-    if log.origin == FOLLOWUP_CHANNEL { return apply(root, sid, AfterRun::Dispatch); }
-    apply(root, sid, decide(&outcome, reason.as_deref(), || session_pending(root, sid)));
-}
-
-fn apply(root: &Path, sid: &str, action: AfterRun) {
-    match action {
-        AfterRun::Hold => {}
-        AfterRun::Pause(reason) => {
-            let _ = with_queue(root, sid, |q| if !q.items.is_empty() && !q.paused { (q.paused, q.pause_reason) = (true, Some(reason.into())); });
-        }
-        AfterRun::Dispatch => {
-            // A sub-agent follow-up waiting for this session goes first; it re-checks the queue when it is done.
-            if crate::chat_followup::pending_for(root, sid) { return; }
-            let q = load(root, sid);
-            if !q.items.is_empty() && !q.paused { spawn_dispatch(root.to_path_buf(), sid.to_string()); }
-        }
-    }
-}
-
-/// Dispatches the next item when the queue is unpaused and the session idle (after sub-agent follow-ups ran).
-pub(crate) fn kick(root: &Path, sid: &str) {
-    if crate::runtime::cancelled() || !path(root, sid).is_file() || chat_runs::session_running(sid) { return; }
-    apply(root, sid, AfterRun::Dispatch);
-}
-
-/// Same decision for an item queued while nothing runs, from the session's last stored reply (an unreadable one holds
-/// the queue).
-fn idle_check(root: &Path, sid: &str) {
-    let Ok(sess) = store_chat::load(root, sid) else { return apply(root, sid, AfterRun::Pause(PAUSE_ERROR)) };
-    let last = sess.and_then(|sess| sess.messages.into_iter().rev().find(|m| m.role == "assistant"));
-    let outcome = last.as_ref().map_or_else(|| Outcome { terminal: Some("done".into()), ..Default::default() }, outcome_of_record);
-    apply(root, sid, decide(&outcome, None, || session_pending(root, sid)));
-}
-
-fn outcome_of_record(rec: &ChatRecord) -> Outcome {
+pub(crate) fn outcome_of_record(rec: &ChatRecord) -> Outcome {
     Outcome {
         terminal: Some(if rec.error.is_some() { "error" } else { "done" }.into()),
         cancelled: rec.cancelled, draft: !rec.drafts.is_empty(),
@@ -358,29 +245,10 @@ pub(crate) fn requeue_failed(root: &Path, sid: &str, item: QueueItem) {
     });
 }
 
-/// Dispatches the session's next item on a background thread, retrying with backoff while every chat slot is busy.
-pub(crate) fn spawn_dispatch(root: PathBuf, sid: String) {
-    std::thread::spawn(move || {
-        let (start, mut delay) = (Instant::now(), Duration::from_millis(250));
-        loop {
-            match chat::dispatch_next_queued(&root, &sid) {
-                chat::Dispatch::NoPermit if start.elapsed() < DISPATCH_GIVE_UP => {
-                    std::thread::sleep(delay);
-                    delay = (delay * 2).min(Duration::from_secs(30));
-                }
-                chat::Dispatch::NoPermit => {
-                    events::log_warn(&root, "Ask Zeno queue: no free chat slot for 15 minutes; queued messages stay until the next run ends or the owner resumes");
-                    break;
-                }
-                _ => break,
-            }
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{chat, chat_followup::queue::{enqueue_api, resume_api}, todos::Todos};
 
     fn done(f: impl FnOnce(&mut Outcome)) -> Outcome { let mut o = Outcome { terminal: Some("done".into()), ..Default::default() }; f(&mut o); o }
 

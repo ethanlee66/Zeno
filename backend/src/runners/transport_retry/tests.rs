@@ -243,7 +243,7 @@ exit 0
     )
     .unwrap();
 
-    let out = crate::runners::run_worker(r, &started.session_id).unwrap();
+    let out = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(out["ok"], true, "{out}");
     assert_eq!(out["state"], "completed", "{out}");
 
@@ -334,7 +334,7 @@ exit 0
         },
     )
     .unwrap();
-    let res_a = crate::runners::run_worker(r, &s_a.session_id).unwrap();
+    let res_a = crate::turn_host::run_worker(r, &s_a.session_id).unwrap();
     assert_eq!(res_a["ok"], true, "{res_a}");
     assert_eq!(fs::read_to_string(&cnt_a).unwrap(), "2");
     let sent_prompts = fs::read_to_string(&prompts_a).unwrap();
@@ -380,7 +380,7 @@ exit 1
         },
     )
     .unwrap();
-    let res_b = crate::runners::run_worker(r, &s_b.session_id).unwrap();
+    let res_b = crate::turn_host::run_worker(r, &s_b.session_id).unwrap();
     assert_eq!(res_b["ok"], false, "{res_b}");
     assert_eq!(res_b["state"], "failed", "{res_b}");
     assert_eq!(fs::read_to_string(&cnt_b).unwrap(), "1", "must not retry without native_session_id after tool calls");
@@ -430,7 +430,7 @@ exit 1
     )
     .unwrap();
 
-    let out = crate::runners::run_worker(r, &started.session_id).unwrap();
+    let out = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(out["ok"], false, "{out}");
     assert_eq!(out["state"], "failed", "{out}");
     assert_eq!(fs::read_to_string(&cnt).unwrap(), "3", "1 initial + 2 retries = 3 attempts");
@@ -496,7 +496,7 @@ exit 1
             },
         )
         .unwrap();
-        let out = crate::runners::run_worker(r, &started.session_id).unwrap();
+        let out = crate::turn_host::run_worker(r, &started.session_id).unwrap();
         assert_eq!(out["state"], "failed", "{name}: {out}");
         assert_eq!(fs::read_to_string(&cnt).unwrap(), "1", "{name} must not retry");
         let err = out["error"].as_str().unwrap_or("");
@@ -810,7 +810,7 @@ exit 0
     )
     .unwrap();
 
-    let out = crate::runners::run_worker(r, &started.session_id).unwrap();
+    let out = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(out["ok"], true, "{out}");
     let snap = crate::runners::poll_status(r, Some("claude"), &started.session_id, 10, 5.0).unwrap();
     let asst = snap.messages.iter().rfind(|m| m.role == "assistant").expect("assistant message");
@@ -869,7 +869,7 @@ exit 1
     )
     .unwrap();
 
-    let out = crate::runners::run_worker(r, &started.session_id).unwrap();
+    let out = crate::turn_host::run_worker(r, &started.session_id).unwrap();
     assert_eq!(out["state"], "failed", "{out}");
     assert_eq!(fs::read_to_string(&cnt).unwrap(), "2", "retry 2 must NOT trigger by cross-reading attempt 1's ECONNRESET stderr");
 

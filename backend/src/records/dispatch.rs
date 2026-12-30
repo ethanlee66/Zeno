@@ -1,4 +1,4 @@
-//! Child topics and dispatch records as stored in the conversation database (`crate::dispatch::store` changes them).
+//! Child topics and dispatch records as stored in the conversation database (`crate::dispatch_records` changes them).
 use super::{scope::Scope, task::{InputRef, Verification}};
 use serde::{Deserialize, Serialize};
 

@@ -65,7 +65,7 @@ fn run_with_wait(root: &Path, options: &Options, router_wait: f64) -> Result<Val
             }
         }
         if exported > 0 { out["notes_memory_view_written"] = json!(exported); }
-        let dropped = crate::dispatch::store::cleanup(root);
+        let dropped = crate::dispatch_records::cleanup(root);
         if dropped > 0 { out["dispatch_records_removed"] = json!(dropped); }
         update_state(root, |st| st["last_housekeeping_at"] = json!(iso(now)))?;
     }

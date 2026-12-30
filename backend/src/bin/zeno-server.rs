@@ -109,7 +109,7 @@ async fn stream_session_events(
                 StreamPollTick { snap, events: vec![], turn_count }
             };
             if !zeno::runners::is_active(&tick.snap) {
-                zeno::proposals::harvest_stream_completion(&r, &dom, &pid, &tick.snap);
+                zeno::sessions::settle::harvest_stream_completion(&r, &dom, &pid, &tick.snap);
             }
             Ok((tail, Some(tick)))
         }).await;
@@ -563,14 +563,14 @@ async fn dispatch(app: &App, request: Request) -> Response {
         };
         let root = app.api.root.clone();
         if body["stream"] == false {
-            return run_blocking(move || { let _p = chat_permit; zeno::chat::ask_sync_ticketed(&root, &body, &ticket) }, "chat operation failed", true).await;
+            return run_blocking(move || { let _p = chat_permit; Ok(zeno::chat_followup::ask_sync(&root, &body, &ticket)) }, "chat operation failed", true).await;
         }
         // Start the run and attach this response to its log from seq 0.
         let (sub, rx) = sse_channel();
         let sub = match device { Some(d) => d.follow(sub), None => sub };
         tokio::task::spawn_blocking(move || {
             let _p = chat_permit;
-            zeno::chat::ask_attached(&root, &body, &ticket, sub);
+            zeno::chat_followup::ask_attached(&root, &body, &ticket, sub);
         });
         return sse_response(rx);
     }
@@ -657,7 +657,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Replies from before pictures were kept with them. Reads and copies files, so the console does not wait for it.
     { let root = root.clone(); std::thread::spawn(move || zeno::chat_attachments::reply_images::backfill(&root)); }
-    zeno::runners::resident::enable();
+    zeno::runners::resident::enable(&zeno::turn_host::ZenoHost);
     zeno::runners::model_cache::warm(&root);
     if !args.demo {
         zeno::runners::resident::warm(&root);

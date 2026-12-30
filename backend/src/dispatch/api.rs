@@ -6,8 +6,8 @@ use super::{
 };
 use crate::{
     card_store, chat_log, chat_turns, http::{Http, error, error_code, error_tr},
-    i18n, proposals,
-    records::{chat::MAIN_SESSION_ID, dispatch::{Child, Dispatch, State}}, sessions::queue as session_queue,
+    i18n,
+    records::{chat::MAIN_SESSION_ID, dispatch::{Child, Dispatch, State}}, session_queue, sessions::{self, dispatched::target_refusal},
     util::{self, Result, s},
 };
 use serde_json::{Value, json};
@@ -62,7 +62,7 @@ pub fn stop_api(root: &Path, body: &Value) -> Result<Http> {
     let d = store::dispatch(root, &id).unwrap_or(d);
     match (d.state, child, d.proposal_id.as_deref()) {
         (State::Running, Some(c), Some(pid)) => {
-            let (code, out) = proposals::stop_session_api(root, &json!({"domain": c.target.domain, "id": pid}))?;
+            let (code, out) = sessions::stop_api(root, &json!({"domain": c.target.domain, "id": pid}))?;
             if code != 200 { return Ok((code, out)); }
             // The turn may have ended just before the stop; then the record already says how.
             if let Ok(Some(p)) = card_store::read_proposal(root, &c.target.domain, pid) { hooks::on_stopped(root, &p); }
@@ -82,7 +82,7 @@ pub fn retry_api(root: &Path, body: &Value) -> Result<Http> {
     let Some(child) = store::child(root, &old.child_id) else { return Ok(child_missing(root)) };
     let scope = child.target.scope();
     if scope.is_none() && old.new.is_none() { return Ok(child_missing(root)); }
-    if let Some(why) = validate::target_refusal(root, scope.as_ref()) { return Ok(error_code(409, "dispatch_refused", why)); }
+    if let Some(why) = target_refusal(root, scope.as_ref()) { return Ok(error_code(409, "dispatch_refused", why)); }
     let again = Dispatch {
         message: old.message.clone(), plan_only: old.plan_only, chat_session: child.parent_chat.clone(), run_id: old.run_id.clone(), index: old.index,
         context: old.context.clone(), inputs: old.inputs.clone(), new: old.new.clone(), child_id: child.id.clone(), ..Default::default()

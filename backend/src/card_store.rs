@@ -80,3 +80,24 @@ fn listed_targets(root: &Path, domain: &str) -> Result<HashSet<String>> {
     Ok(db::read(root, rows::children_on)?.into_iter().filter(|c| c.hidden_at.is_none() && c.target.domain == domain)
         .filter_map(|c| c.target.todo_id.or(c.target.proposal_id)).collect())
 }
+
+/// `state/proposals/<domain>/<id>.summary.md`: the session's last assistant message (redacted), refreshed on
+/// every harvest (not `*.json`, so listings never load it).
+fn session_summary_path(root: &Path, domain: &str, id: &str) -> PathBuf { domain_dir(root, domain).join(format!("{id}.summary.md")) }
+pub(crate) fn write_session_summary(root: &Path, domain: &str, id: &str, text: Option<&str>) {
+    let body = text.map(|t| util::redact_secrets(t).trim().to_string()).unwrap_or_default();
+    let _ = util::atomic_write(&session_summary_path(root, domain, id), body.as_bytes());
+}
+/// Full final message of the card's session (falls back to the short `result_summary` for cards harvested before
+/// the summary file existed).
+pub fn read_session_summary(root: &Path, doc: &ActionProposal) -> Option<String> {
+    let full = valid_proposal_id(&doc.id).then(|| util::read_text(&session_summary_path(root, &doc.domain, &doc.id)).ok()).flatten();
+    full.filter(|t| !t.trim().is_empty())
+        .or_else(|| doc.receipt.as_ref().and_then(|r| r.result_summary.clone()).filter(|t| !t.trim().is_empty()))
+}
+
+/// `state/proposals/<domain>/<id>.design.md` (not `*.json`, so listings never load it).
+pub(crate) fn design_plan_path(root: &Path, domain: &str, id: &str) -> PathBuf { domain_dir(root, domain).join(format!("{id}.design.md")) }
+pub fn read_design_plan(root: &Path, domain: &str, id: &str) -> Option<String> {
+    valid_proposal_id(id).then(|| util::read_text(&design_plan_path(root, domain, id)).ok()).flatten().filter(|t| !t.trim().is_empty())
+}

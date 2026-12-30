@@ -285,7 +285,7 @@ pub(super) fn in_flight(root: &Path, ctx: &Ctx, locale: Locale, hold: bool) -> M
             busy.push(t(format!("任务卡 {} 的会话正在执行", s(&v["id"])), format!("the session of card {} is executing", s(&v["id"]))));
         }
     }
-    if crate::dispatch::store::unsent(root, is_from)? { busy.push(t("还有派往该工作区的任务在排队".into(), "work dispatched to this workspace is still waiting".into())); }
+    if crate::dispatch_records::unsent(root, is_from)? { busy.push(t("还有派往该工作区的任务在排队".into(), "work dispatched to this workspace is still waiting".into())); }
     if !busy.is_empty() {
         let mut e = MergeError::new("busy", t(format!("「{}」还有进行中的工作，请等它们结束（或停止）后再合并", ctx.from), format!("'{}' still has work in flight; wait for it (or stop it) and retry", ctx.from)));
         e.reasons = busy;
