@@ -259,3 +259,214 @@ export function cleanReleaseNotesBody(rawBody: string | null | undefined): strin
     .trim();
   return trimmed || text;
 }
+
+/** Prefer the full Windows PowerShell 5.1 binary path so spawning does not depend on PATH. */
+export function resolveWindowsPowerShell(
+  env: NodeJS.ProcessEnv = process.env,
+  existsSync: (p: string) => boolean = fs.existsSync,
+): string {
+  const root = (env.SystemRoot || env.WINDIR || "").trim();
+  if (!root) return "powershell.exe";
+  const candidate = path.win32.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return existsSync(candidate) ? candidate : "powershell.exe";
+}
+
+/** Persistent log outside the temporary update directory so failed installs leave a trace after cleanup. */
+export function resolveWindowsUpdateLogPath(
+  env: NodeJS.ProcessEnv = process.env,
+  fallbackTmpDir = "",
+): string {
+  const localAppData = (env.LOCALAPPDATA || "").trim();
+  if (localAppData) return path.win32.join(localAppData, "Zeno", "update-install.log");
+  const temp = (env.TEMP || env.TMP || fallbackTmpDir || "").trim();
+  return temp ? path.win32.join(temp, "zeno-update-install.log") : "zeno-update-install.log";
+}
+
+export function buildWindowsUpdateSpawnArgs(opts: {
+  scriptPath: string;
+  oldPid: number;
+  installerPath: string;
+  targetExe: string;
+  workDir: string;
+  logPath: string;
+}): string[] {
+  const trimTrailingSlash = (p: string) => (p.length > 3 ? p.replace(/[\\/]+$/, "") : p);
+  return [
+    "-NoProfile",
+    "-NonInteractive",
+    "-WindowStyle",
+    "Hidden",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    opts.scriptPath,
+    "-OldPid",
+    String(opts.oldPid),
+    "-Installer",
+    opts.installerPath,
+    "-TargetExe",
+    opts.targetExe,
+    "-WorkDir",
+    trimTrailingSlash(opts.workDir),
+    "-LogPath",
+    opts.logPath,
+  ];
+}
+
+/** PowerShell 5.1-compatible script that waits for all processes under the install folder to exit, runs the NSIS
+ *  upgrade silently with matching scope and `/D=` target, falls back to the interactive installer on failure, and
+ *  relaunches the app. Kept pure ASCII so Windows PowerShell's default script encoding parses it without a BOM. */
+export function buildWindowsUpdateScript(): string {
+  return [
+    "param(",
+    "  [int]$OldPid,",
+    "  [string]$Installer,",
+    "  [string]$TargetExe,",
+    "  [string]$WorkDir,",
+    "  [string]$LogPath",
+    ")",
+    "$ErrorActionPreference = 'Continue'",
+    "$TempDir = [System.IO.Path]::GetTempPath()",
+    "try { Set-Location -LiteralPath $TempDir } catch {}",
+    "$InstallDir = Split-Path -Parent $TargetExe",
+    "$InstallDirArg = if ($InstallDir.Length -gt 3) { $InstallDir.TrimEnd('\\') } else { $InstallDir }",
+    "$InstallPrefix = if ($InstallDir.EndsWith('\\')) { $InstallDir } else { $InstallDir + '\\' }",
+    "",
+    "function Write-Log([string]$msg) {",
+    "  if (-not $LogPath) { return }",
+    "  try {",
+    "    $dir = Split-Path -Parent $LogPath",
+    "    if ($dir -and -not (Test-Path -LiteralPath $dir)) {",
+    "      New-Item -ItemType Directory -Path $dir -Force | Out-Null",
+    "    }",
+    "    Add-Content -LiteralPath $LogPath -Value \"[$(Get-Date -Format 'yyyy-MM-ddTHH:mm:ss.fffK')] $msg\" -Encoding UTF8",
+    "  } catch {}",
+    "}",
+    "",
+    "function Get-ExeStamp([string]$exe) {",
+    "  if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return '' }",
+    "  try {",
+    "    $item = Get-Item -LiteralPath $exe -ErrorAction Stop",
+    "    return \"$($item.Length):$($item.LastWriteTimeUtc.Ticks):$($item.VersionInfo.ProductVersion)\"",
+    "  } catch {",
+    "    return ''",
+    "  }",
+    "}",
+    "",
+    "function Get-InstallDirProcesses {",
+    "  try {",
+    "    return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Where-Object {",
+    "      $_.ProcessId -ne $PID -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($InstallPrefix, [System.StringComparison]::OrdinalIgnoreCase)",
+    "    } | ForEach-Object { @{ Id = [int]$_.ProcessId; Name = [string]$_.Name } })",
+    "  } catch {",
+    "    try {",
+    "      return @(Get-Process -ErrorAction SilentlyContinue | Where-Object {",
+    "        $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($InstallPrefix, [System.StringComparison]::OrdinalIgnoreCase)",
+    "      } | ForEach-Object { @{ Id = [int]$_.Id; Name = [string]$_.ProcessName } })",
+    "    } catch {",
+    "      return @()",
+    "    }",
+    "  }",
+    "}",
+    "",
+    "function Get-InstallScope([string]$dir) {",
+    "  $norm = if ($dir.Length -gt 3) { $dir.TrimEnd('\\') } else { $dir }",
+    "  $prefix = if ($norm.EndsWith('\\')) { $norm } else { $norm + '\\' }",
+    "  foreach ($entry in @(",
+    "    @{ Path = 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'; Scope = '/allusers' },",
+    "    @{ Path = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'; Scope = '/currentuser' }",
+    "  )) {",
+    "    try {",
+    "      $hit = Get-ItemProperty -Path $entry.Path -ErrorAction SilentlyContinue | Where-Object {",
+    "        ($_.InstallLocation -is [string] -and $_.InstallLocation.TrimEnd('\\').Equals($norm, [System.StringComparison]::OrdinalIgnoreCase)) -or",
+    "        ($_.UninstallString -is [string] -and $_.UninstallString.IndexOf($prefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)",
+    "      } | Select-Object -First 1",
+    "      if ($hit) { return $entry.Scope }",
+    "    } catch {}",
+    "  }",
+    "  foreach ($pf in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {",
+    "    if ($pf -and $norm.StartsWith($pf.TrimEnd('\\') + '\\', [System.StringComparison]::OrdinalIgnoreCase)) {",
+    "      return '/allusers'",
+    "    }",
+    "  }",
+    "  return '/currentuser'",
+    "}",
+    "",
+    "function Launch-App([string]$exe) {",
+    "  if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return $false }",
+    "  try {",
+    "    $wd = Split-Path -Parent $exe",
+    "    Start-Process -FilePath $exe -WorkingDirectory $wd | Out-Null",
+    "    return $true",
+    "  } catch {",
+    "    Write-Log \"failed to launch ${exe}: $($_.Exception.Message)\"",
+    "    return $false",
+    "  }",
+    "}",
+    "",
+    "$beforeStamp = Get-ExeStamp $TargetExe",
+    "Write-Log \"start oldPid=$OldPid installDir=$InstallDirArg installer=$Installer before=$beforeStamp\"",
+    "try { Wait-Process -Id $OldPid -Timeout 20 -ErrorAction SilentlyContinue } catch {}",
+    "",
+    "$waitDeadline = (Get-Date).AddSeconds(6)",
+    "while ((Get-Date) -lt $waitDeadline) {",
+    "  if ((Get-InstallDirProcesses).Count -eq 0) { break }",
+    "  Start-Sleep -Milliseconds 250",
+    "}",
+    "$lingering = Get-InstallDirProcesses",
+    "if ($lingering.Count -gt 0) {",
+    "  Write-Log ('stopping lingering processes: ' + (($lingering | ForEach-Object { \"$($_.Name):$($_.Id)\" }) -join ', '))",
+    "  foreach ($p in $lingering) {",
+    "    try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}",
+    "  }",
+    "  $killDeadline = (Get-Date).AddSeconds(4)",
+    "  while ((Get-Date) -lt $killDeadline) {",
+    "    if ((Get-InstallDirProcesses).Count -eq 0) { break }",
+    "    Start-Sleep -Milliseconds 250",
+    "  }",
+    "}",
+    "Start-Sleep -Milliseconds 300",
+    "",
+    "$scopeArg = Get-InstallScope $InstallDirArg",
+    "$commonArgs = \"--updated $scopeArg /D=$InstallDirArg\"",
+    "$silentArgs = \"/S $commonArgs\"",
+    "Write-Log \"running silent installer args=$silentArgs\"",
+    "",
+    "$silentOk = $false",
+    "try {",
+    "  $proc = Start-Process -FilePath $Installer -ArgumentList $silentArgs -WorkingDirectory $TempDir -Wait -PassThru -ErrorAction Stop",
+    "  $exitCode = if ($null -ne $proc) { $proc.ExitCode } else { -1 }",
+    "  $afterStamp = Get-ExeStamp $TargetExe",
+    "  Write-Log \"silent installer exitCode=$exitCode after=$afterStamp\"",
+    "  if ($exitCode -eq 0 -and $afterStamp -and $afterStamp -ne $beforeStamp) {",
+    "    $silentOk = $true",
+    "  }",
+    "} catch {",
+    "  Write-Log \"silent installer threw: $($_.Exception.Message)\"",
+    "}",
+    "",
+    "if ($silentOk) {",
+    "  $launched = Launch-App $TargetExe",
+    "  Write-Log \"relaunch target=$TargetExe launched=$launched\"",
+    "} else {",
+    "  Write-Log \"falling back to interactive installer args=$commonArgs\"",
+    "  $interactiveOk = $false",
+    "  try {",
+    "    $uiProc = Start-Process -FilePath $Installer -ArgumentList $commonArgs -WorkingDirectory $TempDir -Wait -PassThru -ErrorAction Stop",
+    "    $uiExit = if ($null -ne $uiProc) { $uiProc.ExitCode } else { -1 }",
+    "    $afterUiStamp = Get-ExeStamp $TargetExe",
+    "    Write-Log \"interactive installer exitCode=$uiExit after=$afterUiStamp\"",
+    "    $interactiveOk = ($uiExit -eq 0 -and $afterUiStamp -and $afterUiStamp -ne $beforeStamp)",
+    "  } catch {",
+    "    Write-Log \"interactive installer threw: $($_.Exception.Message)\"",
+    "  }",
+    "  if (-not $interactiveOk) {",
+    "    $launched = Launch-App $TargetExe",
+    "    Write-Log \"fallback relaunch target=$TargetExe launched=$launched\"",
+    "  }",
+    "}",
+    "",
+    "try { Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}",
+    "",
+  ].join("\r\n");
+}

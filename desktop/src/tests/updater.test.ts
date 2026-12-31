@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
+  buildWindowsUpdateScript,
+  buildWindowsUpdateSpawnArgs,
   cleanReleaseNotesBody,
   compareSemver,
   detectInstallSupport,
@@ -13,6 +15,8 @@ import {
   parseSemver,
   parseSha256Sums,
   resolveMacAppBundlePath,
+  resolveWindowsPowerShell,
+  resolveWindowsUpdateLogPath,
   selectPlatformAsset,
   ZenoUpdater,
   type GithubReleaseAsset,
@@ -266,5 +270,41 @@ describe("desktop updater", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("builds a self-contained Windows PowerShell update helper with scope, /D=, logging, and fallback", () => {
+    assert.equal(
+      resolveWindowsPowerShell({ SystemRoot: "C:\\Windows" }, (p) => p === "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    assert.equal(resolveWindowsPowerShell({ SystemRoot: "C:\\Windows" }, () => false), "powershell.exe");
+    assert.equal(
+      resolveWindowsUpdateLogPath({ LOCALAPPDATA: "C:\\Users\\user\\AppData\\Local" }),
+      "C:\\Users\\user\\AppData\\Local\\Zeno\\update-install.log",
+    );
+    assert.equal(
+      resolveWindowsUpdateLogPath({ TEMP: "C:\\Temp" }),
+      "C:\\Temp\\zeno-update-install.log",
+    );
+
+    const args = buildWindowsUpdateSpawnArgs({
+      scriptPath: "C:\\Temp\\zeno-update-1\\apply-update.ps1",
+      oldPid: 4242,
+      installerPath: "C:\\Temp\\zeno-update-1\\Zeno-0.11.4-win-x64.exe",
+      targetExe: "D:\\Apps\\Zeno\\Zeno.exe",
+      workDir: "C:\\Temp\\zeno-update-1\\",
+      logPath: "C:\\Users\\user\\AppData\\Local\\Zeno\\update-install.log",
+    });
+    assert.equal(args[args.indexOf("-WorkDir") + 1], "C:\\Temp\\zeno-update-1");
+    assert.equal(args[args.indexOf("-LogPath") + 1], "C:\\Users\\user\\AppData\\Local\\Zeno\\update-install.log");
+
+    const script = buildWindowsUpdateScript();
+    assert.equal(/[^\x00-\x7f]/.test(script), false, "script must stay pure ASCII for Windows PowerShell 5.1");
+    assert.match(script, /Set-Location -LiteralPath \$TempDir/);
+    assert.match(script, /Get-CimInstance -ClassName Win32_Process/);
+    assert.match(script, /\$commonArgs = "--updated \$scopeArg \/D=\$InstallDirArg"/);
+    assert.match(script, /\$silentArgs = "\/S \$commonArgs"/);
+    assert.match(script, /-WorkingDirectory \$TempDir -Wait -PassThru/);
+    assert.match(script, /falling back to interactive installer/);
   });
 });

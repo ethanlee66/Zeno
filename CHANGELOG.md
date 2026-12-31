@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **Windows restart-and-install updates no longer fail silently**: the desktop update helper now runs from `%TEMP%` instead of holding a working-directory lock on the install folder, waits for all lingering processes under the install directory to exit, preserves the current install scope (`/allusers` or `/currentuser`) and install path (`/D=`), logs to `%LOCALAPPDATA%\Zeno\update-install.log`, and falls back to the interactive installer if silent installation does not complete. The Windows NSIS installer also handles upgrades installed on a different drive than `%TEMP%`.
+
 ## [0.11.3] - 2026-12-30
 
 ### Added

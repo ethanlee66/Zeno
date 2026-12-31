@@ -1,10 +1,12 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type SpawnOptions } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
+  buildWindowsUpdateScript,
+  buildWindowsUpdateSpawnArgs,
   cleanReleaseNotesBody,
   compareSemver,
   detectInstallSupport,
@@ -12,6 +14,8 @@ import {
   isVersionSkipped,
   parseSemver,
   parseSha256Sums,
+  resolveWindowsPowerShell,
+  resolveWindowsUpdateLogPath,
   selectPlatformAsset,
   type GithubReleaseAsset,
   type GithubReleasePayload,
@@ -24,6 +28,24 @@ export * from "./updaterRules";
 const execFileAsync = promisify(execFile);
 const STARTUP_CHECK_DELAY_MS = 8_000;
 const PERIODIC_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
+
+function spawnDetached(command: string, args: string[], options: SpawnOptions): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, options);
+    let settled = false;
+    child.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+    child.once("spawn", () => {
+      if (settled) return;
+      settled = true;
+      child.unref();
+      resolve();
+    });
+  });
+}
 
 export interface ZenoUpdaterOptions {
   currentVersion: string;
@@ -470,7 +492,11 @@ export class ZenoUpdater {
           "exit 1",
           "",
         ].join("\n"), { mode: 0o755 });
-        spawn("/bin/sh", [scriptPath, String(process.pid), payloadPath, targetPath, workDir], { detached: true, stdio: "ignore" }).unref();
+        await spawnDetached("/bin/sh", [scriptPath, String(process.pid), payloadPath, targetPath, workDir], {
+          cwd: os.tmpdir(),
+          detached: true,
+          stdio: "ignore",
+        });
       } else if (this.opts.platform === "linux") {
         const scriptPath = path.join(workDir, "apply-update.sh");
         fs.writeFileSync(scriptPath, [
@@ -484,22 +510,30 @@ export class ZenoUpdater {
           'rm -f "$NEW_TMP"; exit 1',
           "",
         ].join("\n"), { mode: 0o755 });
-        spawn("/bin/sh", [scriptPath, String(process.pid), payloadPath, targetPath, workDir], { detached: true, stdio: "ignore" }).unref();
+        await spawnDetached("/bin/sh", [scriptPath, String(process.pid), payloadPath, targetPath, workDir], {
+          cwd: os.tmpdir(),
+          detached: true,
+          stdio: "ignore",
+        });
       } else if (this.opts.platform === "win32") {
         const scriptPath = path.join(workDir, "apply-update.ps1");
-        fs.writeFileSync(scriptPath, [
-          "param([int]$OldPid, [string]$Installer, [string]$TargetExe, [string]$WorkDir)",
-          "try { Wait-Process -Id $OldPid -Timeout 20 -ErrorAction SilentlyContinue } catch {}",
-          "Start-Sleep -Milliseconds 400",
-          "Start-Process -FilePath $Installer -ArgumentList '/S' -Wait",
-          "if (Test-Path -LiteralPath $TargetExe) { Start-Process -FilePath $TargetExe }",
-          "try { Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}",
-          "",
-        ].join("\r\n"), "utf-8");
-        spawn("powershell.exe", [
-          "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
-          "-File", scriptPath, "-OldPid", String(process.pid), "-Installer", payloadPath, "-TargetExe", targetPath, "-WorkDir", workDir,
-        ], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+        fs.writeFileSync(scriptPath, buildWindowsUpdateScript(), "utf-8");
+        const powershellPath = resolveWindowsPowerShell(this.opts.env);
+        const logPath = resolveWindowsUpdateLogPath(this.opts.env, os.tmpdir());
+        const args = buildWindowsUpdateSpawnArgs({
+          scriptPath,
+          oldPid: process.pid,
+          installerPath: payloadPath,
+          targetExe: targetPath,
+          workDir,
+          logPath,
+        });
+        await spawnDetached(powershellPath, args, {
+          cwd: os.tmpdir(),
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
       } else {
         throw new Error(`Unsupported platform: ${this.opts.platform}`);
       }
