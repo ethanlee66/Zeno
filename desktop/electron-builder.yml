@@ -52,6 +52,7 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   deleteAppDataOnUninstall: false
+  include: build/installer.nsh
 linux:
   icon: build/icon.png
   category: Utility
