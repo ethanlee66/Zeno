@@ -83,7 +83,7 @@ fn steer(root: &Path, body: &Value, queued: Option<&QueueItem>) -> Result<Http> 
         return steer_refusal(409, "pending_permission", "当前回复正在等你审批工具调用，消息已改为排队");
     }
     let started = flags.steer().started_iso.clone();
-    let drafted = !started.is_empty() && !crate::data::outbox::created_since(root, &started).is_empty();
+    let drafted = !started.is_empty() && !crate::data::outbox::created_in_chat(root, &sid, &started).is_empty();
     let mut slot = flags.steer();
     if slot.approval_locked || drafted {
         return steer_refusal(409, "has_pending_approval", "当前回复已生成待你确认的卡片或草稿，消息已改为排队，避免被当作确认");
@@ -158,7 +158,7 @@ pub(crate) fn run_needs_owner(root: &Path, session_id: &str) -> bool {
     if run_log(session_id).is_some_and(|l| { let o = l.outcome(); o.draft || o.choice }) { return true; }
     let Some(flags) = active_run(session_id) else { return false };
     let (locked, started) = { let slot = flags.steer(); (slot.approval_locked, slot.started_iso.clone()) };
-    locked || (!started.is_empty() && !crate::data::outbox::created_since(root, &started).is_empty())
+    locked || (!started.is_empty() && !crate::data::outbox::created_in_chat(root, session_id, &started).is_empty())
 }
 
 /// Stops the session's run for a queued message the owner wants sent now; `false` when none is running. The queue

@@ -358,7 +358,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
             tc.status = status.into();
             if tc.summary.is_empty() { tc.summary = fallback.into(); }
         }
-        st.drafts_created = crate::data::outbox::created_since(root, &ctx.now_iso);
+        st.drafts_created = crate::data::outbox::created_in_chat(root, &ctx.session_id, &ctx.now_iso);
         for draft in &st.drafts_created { emit("draft", json!(draft)); }
         return Ok(());
     }
@@ -489,7 +489,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         tc.status = status.into();
         if tc.summary.is_empty() { tc.summary = fallback.into(); }
     }
-    st.drafts_created = crate::data::outbox::created_since(root, &ctx.now_iso);
+    st.drafts_created = crate::data::outbox::created_in_chat(root, &ctx.session_id, &ctx.now_iso);
     for draft in &st.drafts_created { emit("draft", json!(draft)); }
     Ok(())
 }

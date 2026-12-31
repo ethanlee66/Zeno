@@ -341,7 +341,8 @@ fn draft_reply(api: &Api, args: &Value) -> Result<Value> {
     let input = crate::data::outbox::NewDraft {
         domain, channel: s(&args["channel"]), to: s(&args["to"]), text: String::new(),
         intent: opt_str(args, "intent").or_else(|| opt_str(args, "text")).unwrap_or_default(),
-        todo_id: opt_str(args, "todo_id"), source_ids: str_vec(args, "source_ids"), ..Default::default()
+        todo_id: opt_str(args, "todo_id"), source_ids: str_vec(args, "source_ids"),
+        chat_session: view_session(api).filter(|_| is_chat_run(api)).map(str::to_string), ..Default::default()
     };
     Ok(match crate::work::draft_compose::compose(&api.root, input, &s(&args["style"]), call_scope(api)?.bound.is_some()) {
         Ok(d) => json!({"ok": true, "id": d.id, "domain": d.domain, "status": d.status, "text": d.text, "note": "已按主人的语气拟稿并存入草稿箱，未发送。`text` 是最终正文；须由主人在控制台复制后亲自发送。"}),

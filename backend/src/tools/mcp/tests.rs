@@ -398,6 +398,18 @@ fn calendar_and_draft_reply_respect_run_domain_binding() {
     let stored = crate::data::outbox::list(root.path(), Some("work"), None).unwrap();
     let leg = stored.iter().find(|d| d.id == s(&out["id"])).unwrap();
     assert_eq!((&out["ok"], &out["text"], leg.intent.as_str(), leg.text.as_str()), (&json!(true), &json!("好的，周五见"), "主会话写的原文", "好的，周五见"));
+
+    // A chat's draft names the chat, so only that reply shows it; a background run's names none.
+    let chat_of = |api: &mut Api| {
+        let id = s(&call(api, "zeno_draft_reply", draft("work"))["id"]);
+        crate::data::outbox::list(root.path(), Some("work"), None).unwrap().into_iter().find(|d| d.id == id).unwrap().chat_session
+    };
+    assert_eq!(chat_of(&mut api), None);
+    api.mcp_binding = Default::default();
+    for (actor, chat_env) in [("", true), ("chat", false)] {
+        api.mcp_actor = McpActor { actor: actor.into(), session: "s_chat01".into(), chat_env, ..Default::default() };
+        assert_eq!(chat_of(&mut api).as_deref(), Some("s_chat01"), "{actor:?}");
+    }
 }
 
 #[test]

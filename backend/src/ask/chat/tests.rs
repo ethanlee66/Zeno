@@ -965,12 +965,15 @@ fn system_context_history_window_and_prompt_drafts() {
     assert!(win[0].0 == "user" && win.iter().map(|(_, c)| c.chars().count()).sum::<usize>() <= HISTORY_MAX_CHARS);
     assert_eq!(history_window(&[record("user", &"问".repeat(5000)), record("assistant", &"答".repeat(5000))], 8, HISTORY_MIN_CHARS, HISTORY_MSG_MAX_CHARS).len(), 2);
 
-    for (id, at) in [("od_00000000000000aa", "2000-01-01T00:00:00+00:00"), ("od_00000000000000bb", "2999-01-01T00:00:00+00:00")] {
-        util::write_json(&r.join("state/outbox/personal").join(format!("{id}.json")), &json!(crate::data::outbox::Draft { id: id.into(), domain: "personal".into(), channel: "wechat".into(), to: "朋友".into(), text: "周六见".into(), intent: String::new(), todo_id: None, source_ids: vec![], status: "draft".into(), created_at: at.into(), updated_at: at.into(), voice: None, unvoiced: false })).unwrap();
+    // Only what this chat wrote during the turn is its own: not its older drafts, nor what a to-do card or another chat
+    // writes meanwhile.
+    let (past, during) = ("2000-01-01T00:00:00+00:00", "2999-01-01T00:00:00+00:00");
+    for (id, at, chat) in [("od_00000000000000aa", past, Some("s_drafts01")), ("od_00000000000000bb", during, Some("s_drafts01")), ("od_00000000000000cc", during, None), ("od_00000000000000dd", during, Some("s_drafts02"))] {
+        util::write_json(&r.join("state/outbox/personal").join(format!("{id}.json")), &json!(crate::data::outbox::Draft { id: id.into(), domain: "personal".into(), channel: "wechat".into(), to: "朋友".into(), text: "周六见".into(), intent: String::new(), todo_id: None, source_ids: vec![], chat_session: chat.map(str::to_string), status: "draft".into(), created_at: at.into(), updated_at: at.into(), voice: None, unvoiced: false })).unwrap();
     }
     let (fake, log) = write_logging_stub(r, "ok");
     write_brain(r, json!({"mode": "local_cli", "provider": "claude", "binary": fake}));
-    let evs = collect_stream(r, json!({"domain": "personal", "message": "周三的发布和咖啡怎么安排"}));
+    let evs = collect_stream(r, json!({"session_id": "s_drafts01", "domain": "personal", "message": "周三的发布和咖啡怎么安排"}));
     let prompt = fs::read_to_string(&log).unwrap();
     // Focused desktop turns are scoped like external ones: another domain's facts never reach the prompt.
     assert!(prompt.contains("先结论后建议") && !prompt.contains("发布窗口在周三晚上") && prompt.contains("- [all] 不喝咖啡，只喝茶") && prompt.find("## 你的能力与工具").unwrap() < prompt.find("## 与本轮相关的记忆").unwrap());
@@ -1019,6 +1022,16 @@ fn steer_refusals_follow_the_run_state() {
     assert!(code == 200 && pipe.undelivered() == vec![s(&doc["steer_id"])]);
     for _ in 0..3 { assert_eq!(steer(r, "s_rules01", "x").0, 200); }
     assert_eq!(steer(r, "s_rules01", "x").1["code"], "steer_limit");
+
+    // A draft of this reply waits for the owner; one a to-do card wrote meanwhile has nothing to do with it.
+    run.flags.steer().accepted.clear();
+    run.flags.steer().started_iso = iso_now();
+    let draft = |chat: Option<&str>| crate::data::outbox::create(r, crate::data::outbox::NewDraft { domain: "personal".into(), channel: "other".into(), to: "王五".into(), text: "您好".into(), chat_session: chat.map(str::to_string), ..Default::default() }).unwrap();
+    draft(None);
+    assert!(steer(r, "s_rules01", "x").0 == 200 && !run_needs_owner(r, "s_rules01"));
+    let own = draft(Some("s_rules01"));
+    assert!(steer(r, "s_rules01", "x").1["code"] == "has_pending_approval" && run_needs_owner(r, "s_rules01"));
+    fs::remove_file(r.join(format!("state/outbox/personal/{}.json", own.id))).unwrap();
 
     // A tool approval waiting on the owner blocks steering (a steered "好" must not read as that approval).
     run.flags.steer().accepted.clear();

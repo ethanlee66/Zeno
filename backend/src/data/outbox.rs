@@ -32,6 +32,8 @@ pub struct Draft {
     #[serde(default)] pub intent: String,
     #[serde(default)] pub todo_id: Option<String>,
     #[serde(default)] pub source_ids: Vec<String>,
+    /// The Ask Zeno chat whose reply wrote it; none for the drafts of to-do cards, task sessions and background runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub chat_session: Option<String>,
     pub status: String,
     pub created_at: String,
     pub updated_at: String,
@@ -44,7 +46,7 @@ pub struct Draft {
 #[derive(Clone, Debug, Default)]
 pub struct NewDraft {
     pub domain: String, pub channel: String, pub to: String, pub text: String,
-    pub intent: String, pub todo_id: Option<String>, pub source_ids: Vec<String>,
+    pub intent: String, pub todo_id: Option<String>, pub source_ids: Vec<String>, pub chat_session: Option<String>,
     pub voice: Option<VoiceInfo>, pub unvoiced: bool,
 }
 
@@ -212,7 +214,7 @@ pub fn create_unnoted(root: &Path, input: NewDraft) -> Result<Draft> {
     let now = util::iso_now();
     let draft = Draft {
         id: format!("od_{}", &crate::data::mcp_binding::new_run_token()?[..16]),
-        domain: domain.clone(), channel, to, text, intent, todo_id, source_ids,
+        domain: domain.clone(), channel, to, text, intent, todo_id, source_ids, chat_session: input.chat_session,
         status: "draft".into(), created_at: now.clone(), updated_at: now, voice: input.voice, unvoiced: input.unvoiced,
     };
     util::write_typed(&draft_path(root, &draft.domain, &draft.id), &draft)?;
@@ -252,7 +254,7 @@ pub fn resolve_for_todo(root: &Path, input: NewDraft) -> Result<NewDraft> {
         source_ids.push(sid);
     }
     if source_ids.len() > MAX_SOURCE_IDS { return Err(format!("source_ids 最多 {MAX_SOURCE_IDS} 项")); }
-    Ok(NewDraft { domain, channel, to, text, intent, todo_id: Some(todo_id), source_ids, voice: input.voice, unvoiced: input.unvoiced })
+    Ok(NewDraft { domain, channel, to, text, intent, todo_id: Some(todo_id), source_ids, chat_session: input.chat_session, voice: input.voice, unvoiced: input.unvoiced })
 }
 
 /// Creates or updates in place the active (`status == "draft"`) reply draft bound to `(input.domain, input.todo_id)`.
@@ -356,10 +358,12 @@ pub fn update_text(root: &Path, id: &str, text: &str) -> Result<Draft> {
     Ok(updated)
 }
 
-pub fn created_since(root: &Path, since_iso: &str) -> Vec<Draft> {
+/// Drafts the chat `session` wrote since `since_iso`, oldest first. Other chats, to-do cards and task sessions write
+/// theirs at the same time, so the time alone does not tell whose a draft is.
+pub fn created_in_chat(root: &Path, session: &str, since_iso: &str) -> Vec<Draft> {
     let Some(since) = parse_time(since_iso) else { return vec![]; };
     let mut out: Vec<Draft> = load_all(root).unwrap_or_default().into_iter()
-        .filter(|d| parse_time(&d.created_at).is_some_and(|t| t >= since)).collect();
+        .filter(|d| d.chat_session.as_deref() == Some(session) && parse_time(&d.created_at).is_some_and(|t| t >= since)).collect();
     out.sort_by(|a, b| time_key(a).cmp(&time_key(b)));
     out
 }
@@ -441,7 +445,7 @@ mod tests {
         let before = util::iso_now();
         let a = create(r, input("job", "明天下午三点可以")).unwrap();
         assert!(valid_id(&a.id) && a.domain == "work" && a.to == "张三" && a.source_ids == ["wx3:1"] && a.status == "draft");
-        let b = create(r, input("personal", "好的")).unwrap();
+        let b = create(r, NewDraft { chat_session: Some("s_1".into()), ..input("personal", "好的") }).unwrap();
         assert_eq!((list(r, None, None).unwrap().len(), list(r, Some("work"), None).unwrap()), (2, vec![a.clone()]));
         assert!(list(r, Some("work"), Some("copied")).unwrap().is_empty() && list(r, Some("nope"), None).is_err() && list(r, None, Some("sent")).is_err());
         assert_eq!(update_status(r, &a.id, "copied").unwrap().status, "copied");
@@ -449,7 +453,9 @@ mod tests {
         assert_eq!(update_text(r, &b.id, "改成：周六见").unwrap().text, "改成：周六见");
         update_status(r, &b.id, "discarded").unwrap();
         assert!(update_text(r, &b.id, "again").is_err());
-        assert!(created_since(r, &before).len() == 2 && created_since(r, "2999-01-01T00:00:00+08:00").is_empty() && created_since(r, "garbage").is_empty());
+        let in_chat = |sid: &str, since: &str| created_in_chat(r, sid, since).into_iter().map(|d| d.id).collect::<Vec<_>>();
+        assert_eq!(in_chat("s_1", &before), [b.id.as_str()], "a draft written elsewhere at the same time is not this chat's");
+        for (sid, since) in [("s_2", before.as_str()), ("", &before), ("s_1", "2999-01-01T00:00:00+08:00"), ("s_1", "garbage")] { assert!(in_chat(sid, since).is_empty(), "{sid} {since}"); }
         assert_eq!((update_api(r, &json!({"id": a.id, "status": "draft", "text": "x"})).unwrap().0, update_api(r, &json!({"id": "od_0000000000000000", "status": "draft"})).unwrap().0), (400, 404));
         assert_eq!(list_api(r, "work", "").unwrap().1["items"].as_array().unwrap().len(), 1);
         for bad in [
@@ -468,7 +474,7 @@ mod tests {
         for i in 0..KEEP_PER_DOMAIN + 5 {
             let d = Draft {
                 id: format!("od_{i:016x}"), domain: "work".into(), channel: "other".into(),
-                to: "x".into(), text: "y".into(), intent: String::new(), todo_id: None, source_ids: vec![],
+                to: "x".into(), text: "y".into(), intent: String::new(), todo_id: None, source_ids: vec![], chat_session: None,
                 status: if i < 5 { "draft" } else { "copied" }.into(),
                 created_at: if i < 5 { open_at.clone() } else { old.clone() }, updated_at: old.clone(), voice: None, unvoiced: false,
             };
