@@ -22,7 +22,7 @@ import { updateGlobalShortcut } from "./shortcut";
 import { createZenoTray, type TrayController } from "./tray";
 import { createTrayPanel, type TrayPanel } from "./trayPanel";
 import { UpdatePrompter } from "./updatePrompt";
-import { ZenoUpdater, isLocalBuild } from "./updater";
+import { ZenoUpdater, confirmMacUpdate, isLocalBuild } from "./updater";
 import { currentLocale, t, type Locale } from "./i18n";
 import { parseDesktopTheme, resolveWindowThemeVisuals, type DesktopTheme } from "./theme";
 import type { DesktopSettingsPatch, WindowControlAction } from "../preload/index";
@@ -794,6 +794,7 @@ async function bootstrap(): Promise<void> {
   try { openedAsHidden ||= Boolean(app.getLoginItemSettings().wasOpenedAtLogin); } catch { /* unsupported */ }
   if (openedAsHidden) { if (process.platform === "darwin") app.dock?.hide(); }
   else createMainWindow(false);
+  if (!isQuitting) confirmMacUpdate();
 }
 
 if (gotSingleInstanceLock) {

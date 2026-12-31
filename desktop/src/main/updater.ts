@@ -14,6 +14,7 @@ import {
   isVersionSkipped,
   parseSemver,
   parseSha256Sums,
+  resolveMacAppBundlePath,
   resolveWindowsPowerShell,
   resolveWindowsUpdateLogPath,
   selectPlatformAsset,
@@ -28,6 +29,19 @@ export * from "./updaterRules";
 const execFileAsync = promisify(execFile);
 const STARTUP_CHECK_DELAY_MS = 8_000;
 const PERIODIC_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
+
+/** Only the instance that acquired the lock and finished bootstrap can release the backup. */
+export function confirmMacUpdate(): void {
+  if (process.platform !== "darwin") return;
+  const arg = process.argv.find((value) => /^--zeno-update=\.zeno-update\.[a-zA-Z0-9]{6}$/.test(value));
+  if (!arg) return;
+  const bundle = resolveMacAppBundlePath(process.execPath);
+  if (!bundle) return;
+  const directory = arg.slice("--zeno-update=".length);
+  try {
+    fs.writeFileSync(path.join(path.dirname(bundle), directory, "ready"), "", { flag: "wx" });
+  } catch { /* The helper keeps the backup if it cannot confirm startup. */ }
+}
 
 function spawnDetached(command: string, args: string[], options: SpawnOptions): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -477,26 +491,20 @@ export class ZenoUpdater {
     try {
       if (this.opts.platform === "darwin") {
         const scriptPath = path.join(workDir, "apply-update.sh");
-        fs.writeFileSync(scriptPath, [
-          "#!/bin/sh",
-          'OLD_PID="$1"; STAGED_APP="$2"; TARGET_APP="$3"; WORK_DIR="$4"; LOG_FILE="$WORK_DIR/install.log"',
-          'i=0; while kill -0 "$OLD_PID" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done',
-          'NEW_TMP="${TARGET_APP}.new.$$"; BAK_TMP="${TARGET_APP}.bak.$$"; rm -rf "$NEW_TMP" "$BAK_TMP"',
-          'if ditto "$STAGED_APP" "$NEW_TMP" >>"$LOG_FILE" 2>&1; then',
-          '  xattr -cr "$NEW_TMP" >/dev/null 2>&1 || true',
-          '  if [ -e "$TARGET_APP" ]; then mv "$TARGET_APP" "$BAK_TMP" >>"$LOG_FILE" 2>&1 || { rm -rf "$NEW_TMP"; exit 1; }; fi',
-          '  if mv "$NEW_TMP" "$TARGET_APP" >>"$LOG_FILE" 2>&1; then',
-          '    rm -rf "$BAK_TMP" "$WORK_DIR"; open "$TARGET_APP" >/dev/null 2>&1 & exit 0',
-          '  else [ -e "$BAK_TMP" ] && mv "$BAK_TMP" "$TARGET_APP" >/dev/null 2>&1; rm -rf "$NEW_TMP"; exit 1; fi',
-          "fi",
-          "exit 1",
-          "",
-        ].join("\n"), { mode: 0o755 });
-        await spawnDetached("/bin/sh", [scriptPath, String(process.pid), payloadPath, targetPath, workDir], {
-          cwd: os.tmpdir(),
-          detached: true,
-          stdio: "ignore",
-        });
+        const script = fs.readFileSync(path.join(__dirname, "../../scripts/apply-mac-update.sh"));
+        fs.writeFileSync(scriptPath, script, { mode: 0o700 });
+        const logDir = path.join(os.homedir(), "Library", "Logs", "Zeno");
+        fs.mkdirSync(logDir, { recursive: true });
+        const log = fs.openSync(path.join(logDir, "update-install.log"), "a", 0o600);
+        try {
+          await spawnDetached("/bin/sh", [scriptPath, String(process.pid), payloadPath, targetPath], {
+            cwd: os.tmpdir(),
+            detached: true,
+            stdio: ["ignore", log, log],
+          });
+        } finally {
+          fs.closeSync(log);
+        }
       } else if (this.opts.platform === "linux") {
         const scriptPath = path.join(workDir, "apply-update.sh");
         fs.writeFileSync(scriptPath, [
