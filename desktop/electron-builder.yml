@@ -11,6 +11,7 @@ electronLanguages:
 files:
   - dist/main/**/*
   - dist/preload/**/*
+  - scripts/apply-mac-update.sh
   - package.json
 extraResources:
   - from: build
