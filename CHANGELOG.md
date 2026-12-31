@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **Tighter message triage filtering**: Zeno's triage prompts now explicitly filter out everyday small talk in private chats, casual whereabouts or status updates (such as telling someone where you are headed later), and already-answered messages that need no follow-up, while keeping actionable commitments, concrete appointments, deadlines, and unresolved direct requests.
+
 ### Fixed
 
 - **macOS updates recover from failed restarts**. Zeno waits for the previous process to exit, keeps a backup until the new app finishes starting, and reopens the previous version if installation fails or the new app exits during startup. Installation details are available in `~/Library/Logs/Zeno/update-install.log`.
