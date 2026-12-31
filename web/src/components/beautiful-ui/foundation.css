@@ -16,7 +16,8 @@
   --ease-link: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.beautiful-ui {
+/* On the root, not on .beautiful-ui: a component outside that container would lose every colour (borders turn black). */
+:root {
   --page: var(--surface-subtle); --canvas: var(--surface-shell); --surface: var(--surface-card); --inset: var(--surface-pill); --field: var(--surface-pill);
   --hover: var(--surface-pill-hover); --hover-2: rgb(23 23 26 / 0.05);
   --ink: var(--ink-primary); --ink-2: var(--ink-secondary); --ink-3: var(--ink-muted);
@@ -31,10 +32,9 @@
   --shadow-raised: 0 0 0 1px var(--line), 0 4px 16px rgb(15 15 20 / 0.08);
   --shadow-overlay: 0 0 0 1px var(--line), 0 10px 30px rgb(15 15 20 / 0.12);
   --shadow-inset-field: inset 0 1px 2px rgb(15 15 20 / 0.05);
-  min-width: 0; line-height: 1.5; color: var(--ink);
 }
 
-:root[data-theme="dark"] .beautiful-ui {
+:root[data-theme="dark"] {
   --hover-2: rgb(255 255 255 / 0.07);
   --green-tint: rgb(74 222 128 / 0.14);
   --orange-tint: rgb(251 191 36 / 0.14);
@@ -46,6 +46,8 @@
   --shadow-overlay: 0 0 0 1px var(--line-strong), 0 12px 32px rgb(0 0 0 / 0.58);
   --shadow-inset-field: inset 0 1px 2px rgb(0 0 0 / 0.28);
 }
+
+.beautiful-ui { min-width: 0; line-height: 1.5; color: var(--ink); }
 
 @layer base {
   .beautiful-ui :where(*) { border-style: solid; border-width: 0; }

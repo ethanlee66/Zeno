@@ -34,6 +34,13 @@ const STRICT_RULES = [
   },
 ];
 
+const ROOT_COLOR_RULE = {
+  id: "root-color-tokens",
+  title: "Color utility whose variable is not declared on :root",
+  max: 0,
+  fix: "Declare the variable in a plain `:root { }` block. Scoped to a container class, border-*/text-*/bg-* lose their color in every component outside it (borders turn black).",
+};
+
 // Ratchet ceilings: counts may only decrease, never increase.
 // When cleaning legacy sites, lower the corresponding `max` here in the same PR.
 const RATCHET_RULES = [
@@ -67,16 +74,40 @@ const RATCHET_RULES = [
   },
 ];
 
-function walk(dir, out = []) {
+function walk(dir, extension, out = []) {
   for (const name of readdirSync(dir).sort()) {
     const p = join(dir, name);
     if (statSync(p).isDirectory()) {
-      walk(p, out);
-    } else if (/\.(tsx?|mts)$/.test(name) && !name.endsWith(".d.ts")) {
+      walk(p, extension, out);
+    } else if (extension.test(name) && !name.endsWith(".d.ts")) {
       out.push(p);
     }
   }
   return out;
+}
+
+// Every `--color-x: var(--y)` of a Tailwind @theme block needs `--y` in a plain :root block.
+function findUnrootedColors(cssFiles) {
+  const rooted = new Set();
+  const colors = [];
+  for (const file of cssFiles) {
+    // Blank out comments but keep the line breaks, so line numbers stay exact.
+    const css = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
+    for (const [, body] of css.matchAll(/(?<=^|[;}])\s*:root\s*\{([^}]*)\}/g)) {
+      for (const [, name] of body.matchAll(/(--[\w-]+)\s*:/g)) rooted.add(name);
+    }
+    for (const theme of css.matchAll(/@theme\b[^{]*\{[^}]*\}/g)) {
+      for (const color of theme[0].matchAll(/--color-[\w-]+\s*:\s*var\((--[\w-]+)[^;]*/g)) {
+        colors.push({
+          file: relative(root, file).replace(/\\/g, "/"),
+          line: css.slice(0, theme.index + color.index).split("\n").length,
+          variable: color[1],
+          snippet: color[0],
+        });
+      }
+    }
+  }
+  return colors.filter(({ variable }) => !rooted.has(variable));
 }
 
 // Strip // and /* */ comments while preserving string literals, escapes, and exact line numbers.
@@ -154,9 +185,10 @@ function scanFiles(files, rules) {
   return results;
 }
 
-const files = walk(src);
+const files = walk(src, /\.(tsx?|mts)$/);
 const allRules = [...STRICT_RULES, ...RATCHET_RULES];
 const hitsByRule = scanFiles(files, allRules);
+hitsByRule.set(ROOT_COLOR_RULE.id, findUnrootedColors(walk(src, /\.css$/)));
 const failures = [];
 
 function printGroup(heading, rules, isRatchet) {
@@ -182,7 +214,7 @@ function printGroup(heading, rules, isRatchet) {
 }
 
 console.log(`UI guardrails (web/src, ${files.length} files):\n`);
-printGroup("Strict (must be 0):", STRICT_RULES, false);
+printGroup("Strict (must be 0):", [...STRICT_RULES, ROOT_COLOR_RULE], false);
 console.log();
 printGroup("Ratchet (no net increase):", RATCHET_RULES, true);
 
