@@ -306,6 +306,35 @@ export const finishedCards = (s: Snapshot): Card[] =>
 export const listPaneWidth = (screenWidth: number): number =>
   Math.max(340, Math.min(420, Math.round(screenWidth * 0.44)));
 
+export interface PaneLayout {
+  /** Whether the list and detail pane are shown side-by-side. */
+  split: boolean;
+  /** Width of the list (`Under`): full screen unless a detail pane is open on a wide screen. */
+  listWidth: number;
+  /** Width of an open detail pane (`Pane`): remaining space when split, full screen otherwise. */
+  paneWidth: number;
+  /** Wide-screen horizontal offset for an open detail pane and the split divider. */
+  paneEdge: number;
+  /** Whether the list is visible and reachable beneath any open detail pane. */
+  listShown: boolean;
+  /** Whether the vertical split divider between list and detail is visible. */
+  showDivider: boolean;
+}
+
+/** Adaptive split/full layout for the master list and detail pane. Wide screens with no open detail expand the list to full width. */
+export function paneLayout(screenWidth: number, wide: boolean, hasDetail: boolean, full: boolean): PaneLayout {
+  const splitWidth = wide ? listPaneWidth(screenWidth) : screenWidth;
+  const split = wide && hasDetail && !full;
+  return {
+    split,
+    listWidth: wide && hasDetail ? splitWidth : screenWidth,
+    paneWidth: split ? screenWidth - splitWidth : screenWidth,
+    paneEdge: split ? splitWidth : 0,
+    listShown: !hasDetail || split,
+    showDivider: split,
+  };
+}
+
 export const findCard = (s: Snapshot, id: string): Card | null =>
   s.cards.find((c) => c.id === id) ?? null;
 

@@ -1,21 +1,20 @@
 import { StatusBar } from "expo-status-bar";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BackHandler, StyleSheet, View, useWindowDimensions } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
-import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
+import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withSpring, withTiming } from "react-native-reanimated";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import native, { type Attention, type LinkState } from "../modules/zeno-link/src/ZenoLink";
 import { useForeground, useInbox, useLock, type Inbox, type Lock } from "./hooks";
 import { MAIN } from "./logic/chat.ts";
 import { forgetDrafts } from "./logic/drafts.ts";
-import { defaultHomeTarget, failureKey, failureStamp, isLoneFailure } from "./logic/home.ts";
-import { findCard, listPaneWidth } from "./logic/model.ts";
-import { defaultTodoTarget, type TodoSegment } from "./logic/todos.ts";
+import { failureKey, failureStamp, isLoneFailure } from "./logic/home.ts";
+import { findCard, paneLayout } from "./logic/model.ts";
+import type { TodoSegment } from "./logic/todos.ts";
 import { isAskRoute, isAutoOpenStack, isSpreadFull, wideAutoOpenRoute, type AskRoute } from "./logic/topics.ts";
 import type { TodoStore } from "./logic/todoStore.ts";
-import { getLocale, setLocale, t } from "./i18n";
-import { Mark } from "./Mark";
+import { getLocale, setLocale } from "./i18n";
 import { SETTLE } from "./motion";
 import { Spread, spreadPage } from "./Spread";
 import { routeKey, type Desk, type Nav, type Route } from "./nav";
@@ -41,8 +40,8 @@ import { forgetChats, warmChat } from "./useChat";
 import { forgetChildren } from "./useChild";
 import { forgetTasks } from "./useTaskSession";
 import { forgetEngines } from "./useEngines";
-import { useTodoLoads, useTodoState, useTodoStore } from "./useTodos";
-import { Button, Txt, styles } from "./ui";
+import { useTodoLoads, useTodoStore } from "./useTodos";
+import { styles } from "./ui";
 
 const WIDE = 640;
 const isPaired = (s: LinkState) => s.connection !== "off" && s.connection !== "revoked";
@@ -162,8 +161,8 @@ function Main({
   const c = useTheme();
   const { width } = useWindowDimensions();
   const wide = width >= WIDE;
-  const listWidth = wide ? listPaneWidth(width) : width;
   const top = stack.at(-1);
+  const hasDetail = stack.length > 0;
   // Tracks whether the single open detail pane was auto-selected in split view so folding back returns to the list
   // and Spread never auto-covers the list without discarding screens the owner explicitly opened.
   const [autoKey, setAutoKeyState] = useState<string | null>(null);
@@ -182,7 +181,7 @@ function Main({
   const [spreads, setSpreads] = useState(() => ({ talk: native.getSpread("talk"), todo: native.getSpread("todo") }));
   const page = spreadPage(stack, inbox.data);
   const full = isSpreadFull(page, spreads, autoOpen);
-  const listShown = !top || (wide && !full);
+  const layout = paneLayout(width, wide, hasDetail, full);
   const room = useMemo(() => {
     if (!wide || !page) return null;
     const set = (on: boolean) => {
@@ -193,11 +192,28 @@ function Main({
     return { on: full, set };
   }, [wide, page, full, setAutoKey]);
   // The pane has its new width at once and slides to its new place, so its text is laid out only once.
-  const edge = useSharedValue(full ? 0 : listWidth);
+  // Snap the edge when opening from full-width, unfolding, or switching root routes so entering panes fade into place
+  // instead of flying across; spring smoothly when toggling Spread or resizing while the same root route stays open.
+  const rootKey = stack[0] ? routeKey(stack[0]) : null;
+  const edge = useSharedValue(layout.paneEdge);
+  const prevEdgeMode = useRef({ wide, rootKey });
+  useLayoutEffect(() => {
+    if (wide && rootKey !== null) {
+      const animate = prevEdgeMode.current.wide && prevEdgeMode.current.rootKey === rootKey;
+      edge.value = animate ? withSpring(layout.paneEdge, SETTLE) : layout.paneEdge;
+    }
+    prevEdgeMode.current = { wide, rootKey };
+  }, [wide, rootKey, layout.paneEdge, edge]);
+  const dividerOpacity = useSharedValue(layout.showDivider ? 1 : 0);
   useEffect(() => {
-    edge.value = withSpring(full ? 0 : listWidth, SETTLE);
-  }, [full, listWidth, edge]);
-  const beside = useAnimatedStyle(() => ({ transform: [{ translateX: edge.value }] }));
+    dividerOpacity.value = withTiming(layout.showDivider ? 1 : 0, {
+      duration: layout.showDivider ? 180 : 140,
+    });
+  }, [layout.showDivider, dividerOpacity]);
+  const beside = useAnimatedStyle(() => ({
+    opacity: dividerOpacity.value,
+    transform: [{ translateX: edge.value }],
+  }));
   const { panes, gone } = usePanes(stack);
 
   useEffect(() => {
@@ -205,7 +221,6 @@ function Main({
     userDismissed.current = false;
   }, [externalNavSeq, setAutoKey]);
 
-  const todoState = useTodoState(todos);
   const todoOnly = useOnly(todos, inbox.data?.workspaces);
   const seenTopics = useSeenTopics();
   const topics = seenTopics ?? inbox.data?.topics ?? null;
@@ -213,18 +228,6 @@ function Main({
     () => wideAutoOpenRoute(wide, tab, lastChatRoute, topics),
     [wide, tab, lastChatRoute, topics],
   );
-  // Whether the active list has any selectable item, so the wide empty pane asks the user to pick one instead of saying empty.
-  const hasListItem = useMemo(() => {
-    if (!wide) return false;
-    if (tab === "chat") return true;
-    if (tab === "waiting") {
-      if (!inbox.data) return false;
-      return defaultHomeTarget({ inbox: inbox.data, todos: todoState.data, dismissed: todoState.dismissed }, Date.now()) !== null;
-    }
-    return todoState.data
-      ? defaultTodoTarget(todoState.data, todoSegment, todoOnly, Date.now(), todoState.dismissed) !== null
-      : false;
-  }, [wide, tab, inbox.data, todoState.data, todoSegment, todoOnly, todoState.dismissed]);
 
   useEffect(() => {
     if (wasWide.current && !wide && isAutoOpen()) {
@@ -314,7 +317,6 @@ function Main({
     () => ({ inbox, todos, nav, canApprove, canSend, opened, markOpened }),
     [inbox, todos, nav, canApprove, canSend, opened, markOpened],
   );
-  const paneWidth = wide && !full ? width - listWidth : width;
   const openFromList = (r: Route) => {
     setAutoKey(null);
     userDismissed.current = false;
@@ -326,11 +328,18 @@ function Main({
     userDismissed.current = false;
     if (wide) {
       const root = stackRef.current[0];
-      if (isAutoOpen() || (next === "chat" && !isAskRoute(root))) {
+      if (next === "chat") {
+        if (isAskRoute(root)) {
+          onLastChatRoute(root);
+        } else {
+          // Open the Ask Zeno detail in the same commit to avoid a transient full-width frame when switching from another detail.
+          const target = wideAutoOpenRoute(wide, next, lastChatRoute, topics);
+          setAutoKey(target ? routeKey(target) : null);
+          setStack(() => (target ? [target] : []));
+        }
+      } else if (isAutoOpen()) {
         setAutoKey(null);
         setStack(() => []);
-      } else if (next === "chat" && isAskRoute(root)) {
-        onLastChatRoute(root);
       }
     }
     onTab(next);
@@ -347,8 +356,8 @@ function Main({
   return (
     <View style={[styles.fill, local.clip, { backgroundColor: c.shell }]}>
       <Under
-        active={listShown}
-        width={listWidth}
+        active={layout.listShown}
+        width={layout.listWidth}
         over={wide ? null : (panes[0]?.at ?? null)}
         dim={c.dim}
       >
@@ -359,29 +368,11 @@ function Main({
           onTab={handleTab}
           todoSegment={todoSegment}
           onTodoSegment={handleTodoSegment}
-          covered={!listShown}
+          covered={!layout.listShown}
           selected={wide && stack[0] ? routeKey(stack[0]) : null}
           onOpen={openFromList}
         />
       </Under>
-      {wide && !top && (
-        <View style={[local.empty, { left: listWidth }]}>
-          <Mark size={72} happy />
-          <Txt tone="inkMuted" style={styles.centerText}>
-            {hasListItem ? t.home.pick : t.home.emptyDetail}
-          </Txt>
-          <Button
-            compact
-            kind="soft"
-            label={t.chat.title}
-            onPress={() => {
-              onTab("chat");
-              onLastChatRoute({ kind: "chat", id: MAIN });
-              openFromList({ kind: "chat", id: MAIN });
-            }}
-          />
-        </View>
-      )}
       {panes.map(({ route, open, at, over }) => (
         <Pane
           key={routeKey(route)}
@@ -389,7 +380,7 @@ function Main({
           active={route === top}
           wide={wide}
           edge={edge}
-          width={paneWidth}
+          width={layout.paneWidth}
           at={at}
           over={over}
           dim={c.dim}
@@ -401,7 +392,7 @@ function Main({
           </Spread>
         </Pane>
       ))}
-      {wide && (
+      {wide && (layout.showDivider || panes.length > 0) && (
         <Animated.View pointerEvents="none" style={[local.divider, { backgroundColor: c.line }, beside]} />
       )}
     </View>
@@ -543,15 +534,5 @@ export function App(): ReactNode {
 
 const local = StyleSheet.create({
   clip: { overflow: "hidden" },
-  empty: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    right: 0,
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 32,
-    gap: 16,
-  },
   divider: { position: "absolute", left: 0, top: 0, bottom: 0, width: StyleSheet.hairlineWidth },
 });

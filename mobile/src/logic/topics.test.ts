@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MAIN, parseTopics } from "./chat.ts";
+import { listPaneWidth, paneLayout } from "./model.ts";
 import {
   askTabStatus,
   defaultTopicTarget,
@@ -145,4 +146,51 @@ test("isAutoOpenStack and isSpreadFull keep auto-opened split panes from coverin
   assert.equal(isSpreadFull("todo", spreads, false), true);
   assert.equal(isSpreadFull("talk", { talk: false, todo: true }, false), false);
   assert.equal(isSpreadFull(null, spreads, false), false);
+});
+
+test("wide screen lifecycle: waiting/todos stay full width until selected, Ask Zeno auto-splits and expands if dismissed", () => {
+  const screenWidth = 749;
+  const splitWidth = listPaneWidth(screenWidth);
+  const topics = parseTopics([{ id: "main", is_main: true }]);
+
+  // 1. Entering Waiting or To-dos on wide screen does not auto-open and expands the list full width.
+  for (const tab of ["waiting", "todos"] as const) {
+    const auto = wideAutoOpenRoute(true, tab, null, topics);
+    assert.equal(auto, null);
+    const full = isSpreadFull(null, { talk: true, todo: true }, false);
+    const layout = paneLayout(screenWidth, true, false, full);
+    assert.equal(layout.listWidth, screenWidth);
+    assert.equal(layout.showDivider, false);
+    assert.equal(layout.split, false);
+  }
+
+  // 2. Selecting a todo switches to split view; toggling Spread expands the detail; closing returns to full width.
+  const openSplit = paneLayout(screenWidth, true, true, isSpreadFull("todo", { talk: false, todo: false }, false));
+  assert.equal(openSplit.split, true);
+  assert.equal(openSplit.listWidth, splitWidth);
+  assert.equal(openSplit.paneWidth, screenWidth - splitWidth);
+  assert.equal(openSplit.showDivider, true);
+
+  const openSpread = paneLayout(screenWidth, true, true, isSpreadFull("todo", { talk: false, todo: true }, false));
+  assert.equal(openSpread.split, false);
+  assert.equal(openSpread.paneWidth, screenWidth);
+  assert.equal(openSpread.paneEdge, 0);
+  assert.equal(openSpread.showDivider, false);
+
+  const afterClose = paneLayout(screenWidth, true, false, false);
+  assert.equal(afterClose.listWidth, screenWidth);
+  assert.equal(afterClose.showDivider, false);
+
+  // 3. Ask Zeno auto-opens in split view (even with persisted Spread), and expands to full width if manually closed.
+  const askAuto = wideAutoOpenRoute(true, "chat", null, topics);
+  assert.deepEqual(askAuto, { kind: "chat", id: MAIN });
+  const askAutoOpen = isAutoOpenStack(["chat:main"], "chat:main");
+  const askSplit = paneLayout(screenWidth, true, true, isSpreadFull("talk", { talk: true, todo: false }, askAutoOpen));
+  assert.equal(askSplit.split, true);
+  assert.equal(askSplit.listWidth, splitWidth);
+  assert.equal(askSplit.showDivider, true);
+
+  const askDismissed = paneLayout(screenWidth, true, false, false);
+  assert.equal(askDismissed.listWidth, screenWidth);
+  assert.equal(askDismissed.showDivider, false);
 });
