@@ -278,8 +278,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         std::fs::create_dir_all(script.parent().unwrap()).unwrap();
         std::fs::write(&script, "console.log('ok')\n").unwrap();
         let fake_node = bin_dir.join(if cfg!(windows) { "node.exe" } else { "node" });
-        std::fs::write(&fake_node, "#!/bin/sh\n").unwrap();
-        crate::base::platform::set_executable(&fake_node);
+        crate::base::testkit::write_fake_program(&fake_node, "#!/bin/sh\n");
         let shim = bin_dir.join("wecom-cli.cmd");
         std::fs::write(&shim, "\"%_prog%\" \"%dp0%\\node_modules\\@wecom\\cli\\dist\\cli.js\" %*\r\n").unwrap();
 
