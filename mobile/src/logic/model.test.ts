@@ -13,6 +13,7 @@ import {
   isLongRich,
   isPlanReady,
   listPaneWidth,
+  paneLayout,
   parseCard,
   plainLine,
   parseLocale,
@@ -288,6 +289,74 @@ test("split-pane list width adapts cleanly across narrow and wide foldables", ()
   assert.equal(listPaneWidth(640), 340);
   assert.equal(listPaneWidth(840), 370);
   assert.equal(listPaneWidth(1200), 420);
+});
+
+test("paneLayout expands list to full width on wide screens when no detail is open and switches cleanly to split/spread", () => {
+  // Wide foldable (~749dp) with nothing selected: full-width list, no divider.
+  assert.deepEqual(paneLayout(749, true, false, false), {
+    split: false,
+    listWidth: 749,
+    paneWidth: 749,
+    paneEdge: 0,
+    listShown: true,
+    showDivider: false,
+  });
+
+  // Wide foldable after tapping a todo/card (or auto-opening Ask Zeno): split view with divider.
+  assert.deepEqual(paneLayout(749, true, true, false), {
+    split: true,
+    listWidth: 340,
+    paneWidth: 409,
+    paneEdge: 340,
+    listShown: true,
+    showDivider: true,
+  });
+
+  // Wide tablet (840dp) with Spread full screen enabled: detail covers screen, list keeps splitWidth underneath, divider hidden.
+  assert.deepEqual(paneLayout(840, true, true, true), {
+    split: false,
+    listWidth: 370,
+    paneWidth: 840,
+    paneEdge: 0,
+    listShown: false,
+    showDivider: false,
+  });
+
+  // Closing the detail pane from split or spread restores full-width list with no divider.
+  assert.deepEqual(paneLayout(840, true, false, false), {
+    split: false,
+    listWidth: 840,
+    paneWidth: 840,
+    paneEdge: 0,
+    listShown: true,
+    showDivider: false,
+  });
+
+  // Narrow screen (folded phone): single-pane behavior unchanged regardless of detail or spread flags.
+  assert.deepEqual(paneLayout(390, false, false, false), {
+    split: false,
+    listWidth: 390,
+    paneWidth: 390,
+    paneEdge: 0,
+    listShown: true,
+    showDivider: false,
+  });
+  assert.deepEqual(paneLayout(390, false, true, false), {
+    split: false,
+    listWidth: 390,
+    paneWidth: 390,
+    paneEdge: 0,
+    listShown: false,
+    showDivider: false,
+  });
+  assert.deepEqual(paneLayout(390, false, true, true), {
+    split: false,
+    listWidth: 390,
+    paneWidth: 390,
+    paneEdge: 0,
+    listShown: false,
+    showDivider: false,
+  });
 });
 
 test("legacy design_ready cards that failed or were cancelled never wait for approval and move to finished", () => {

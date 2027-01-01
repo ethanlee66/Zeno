@@ -66,9 +66,9 @@ export function parseChildPage(body: Json): ChildPage | null {
 /** What still goes on by itself, for topics and single instructions alike. */
 export const isUnderway = (state: string): boolean => ["waiting", "queued", "sending", "running"].includes(state);
 const isOver = (c: Child): boolean => c.state === "completed" || c.state === "stopped";
-/** What is over and was looked at steps back; everything else stays in view. */
-export function foldChildren(children: readonly Child[]): { shown: Child[]; done: Child[] } {
-  const isDone = (c: Child) => isOver(c) && !c.unseen;
+/** What is over and was looked at steps back; everything else (and any currently open child) stays in view. */
+export function foldChildren(children: readonly Child[], keepId?: string | null): { shown: Child[]; done: Child[] } {
+  const isDone = (c: Child) => isOver(c) && !c.unseen && c.id !== keepId;
   return { shown: children.filter((c) => !isDone(c)), done: children.filter(isDone) };
 }
 

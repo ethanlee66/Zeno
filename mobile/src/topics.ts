@@ -10,6 +10,9 @@ import { t } from "./i18n";
 let seen: Topic[] | null = null;
 /** Changes when the phone is unpaired; an answer from before is dropped. */
 let life = 0;
+/** Request-start timestamp of the newest topic list accepted into `seen`. */
+let syncedAt = 0;
+let inFlight: Promise<boolean> | null = null;
 const listeners = new Set<() => void>();
 const tell = () => listeners.forEach((l) => l());
 const subscribe = (l: () => void) => {
@@ -19,22 +22,39 @@ const subscribe = (l: () => void) => {
   };
 };
 export const seenTopics = (): Topic[] | null => seen;
+export const useSeenTopics = (): Topic[] | null => useSyncExternalStore(subscribe, seenTopics);
 export const forgetTopics = (): void => {
   life++;
+  syncedAt = 0;
+  inFlight = null;
   seen = null;
   tell();
 };
-/** False without an answer. */
-export async function readTopics(): Promise<boolean> {
-  const now = life;
-  const next = await loadTopics();
-  if (!next || now !== life) return false;
+export function syncTopics(next: Topic[], at = Date.now()): void {
+  if (at < syncedAt) return;
+  syncedAt = at;
   // An unchanged list stays the same object, so nothing is drawn again.
   if (JSON.stringify(next) !== JSON.stringify(seen)) {
     seen = next;
     tell();
   }
-  return true;
+}
+/** False without an answer. Concurrent callers share one in-flight request. */
+export async function readTopics(): Promise<boolean> {
+  if (inFlight) return inFlight;
+  const now = life;
+  const startedAt = Date.now();
+  const pending = loadTopics()
+    .then((next) => {
+      if (!next || now !== life) return false;
+      syncTopics(next, startedAt);
+      return true;
+    })
+    .finally(() => {
+      if (inFlight === pending) inFlight = null;
+    });
+  inFlight = pending;
+  return pending;
 }
 
 export const findChild = (topics: Topic[] | null, is: (c: Child) => boolean): Child | null =>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import Animated, { FadeInDown, useAnimatedStyle } from "react-native-reanimated";
@@ -13,7 +13,7 @@ import type { Desk, Route } from "../../nav";
 import { BAR, TopBar } from "../../Screen";
 import { SpreadButton } from "../../Spread";
 import { useTheme } from "../../theme";
-import { IconButton, Link, Note, Press, Txt, styles } from "../../ui";
+import { Link, Note, Press, Txt, styles } from "../../ui";
 import { useTopics } from "../../topics";
 import { useChat } from "../../useChat";
 import { WorkspaceTag } from "../Home";
@@ -128,6 +128,14 @@ export function ChatScreen({
   }, [made, reload, readTopics]);
 
   const isMain = route.id === MAIN;
+  const listedRef = useRef(false);
+  listedRef.current = topics?.some((x) => x.id === route.id) ?? false;
+  const hasRun = state.run !== null;
+  // Refresh the topic list once a freshly created chat starts or finishes its first turn.
+  useEffect(() => {
+    if (!active || isMain || listedRef.current) return;
+    if (hasRun || state.messages.length > 0) void readTopics();
+  }, [active, isMain, hasRun, state.messages.length, readTopics]);
   const canAnswer = canSend && !state.run;
   const openQuestion = useMemo(() => (canAnswer ? latestQuestion(shown) : null), [canAnswer, shown]);
   const questions = useQuestions(
@@ -144,18 +152,12 @@ export function ChatScreen({
   const onDecided = useCallback(() => void readTopics(), [readTopics]);
   const onSend = canSend && !state.run ? chat.send : null;
   const again = (q: Message | null) => (onSend && q ? () => onSend(q.text, q.files) : undefined);
-  const openTopics = () => nav.push({ kind: "topics" });
   const bar = (
     <TopBar
       title={isMain ? t.chat.title : state.title || t.chat.newTopic}
       below={!isMain && inbox.data && state.domain !== "all" && <WorkspaceTag data={inbox.data} id={state.domain} />}
       onBack={nav.back}
-      right={
-        <>
-          <SpreadButton />
-          {isMain && <IconButton name="topics" label={t.chat.topics} onPress={openTopics} />}
-        </>
-      }
+      right={<SpreadButton />}
     />
   );
   let input = plans.open ? (

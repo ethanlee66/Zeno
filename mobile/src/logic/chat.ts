@@ -87,11 +87,16 @@ export interface Topic {
   id: string;
   title: string;
   domain: string;
+  isMain: boolean;
+  pinned: boolean;
   updatedAt: number;
+  /** Last activity timestamp (`active_at`, falling back to `updated_at`). */
+  activeAt: number;
   running: boolean;
   pendingPermission: boolean;
   pendingQuestion: boolean;
   needsOwner: boolean;
+  queueCount: number;
   /** The topics Zeno opened from this one, in that order. */
   children: Child[];
 }
@@ -288,21 +293,28 @@ export function parseTopics(raw: unknown): Topic[] {
     .map(obj)
     .filter((s) => str(s.id))
     .map((s) => {
+      const id = str(s.id);
+      const updatedAt = time(s.updated_at);
+      const activeAt = time(s.active_at) || updatedAt;
       const pendingPermission = s.pending_permission === true;
       const pendingQuestion = s.pending_question === true;
       return {
-        id: str(s.id),
+        id,
         title: str(s.title).trim(),
         domain: str(s.domain) || "all",
-        updatedAt: time(s.updated_at),
+        isMain: s.is_main === true || id === MAIN,
+        pinned: s.pinned === true,
+        updatedAt,
+        activeAt,
         running: s.running === true,
         pendingPermission,
         pendingQuestion,
         needsOwner: pendingPermission || pendingQuestion,
+        queueCount: count(s.queue_count),
         children: parseChildren(s.children),
       };
     })
-    .sort((a, b) => Number(b.id === MAIN) - Number(a.id === MAIN) || b.updatedAt - a.updatedAt);
+    .sort((a, b) => Number(b.isMain) - Number(a.isMain) || b.activeAt - a.activeAt);
 }
 
 /** The line of a chat has the files themselves, the one of a task names them beside its inputs. */

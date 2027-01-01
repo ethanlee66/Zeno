@@ -10,7 +10,6 @@ export type Route =
   | { kind: "permission"; id: string }
   /** `domain`: only for a topic that is not on the computer yet. */
   | { kind: "chat"; id: string; domain?: string }
-  | { kind: "topics" }
   | { kind: "todo"; id: string; domain: string }
   | { kind: "todoList"; which: "snoozed" | "done" }
   | { kind: "taskHistory" }

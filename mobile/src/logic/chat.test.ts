@@ -164,22 +164,31 @@ test("a key heard here is not used for the message that replaced it", () => {
   assert.deepEqual(validKeys(known, session("b", "t2"), session("b", "t2")), known);
 });
 
-test("topics: the main chat first, then the newest", () => {
+test("topics: the main chat first, then newest by active_at with pinned and queue metadata", () => {
   const topics = parseTopics([
-    { id: "s_1", updated_at: "2026-12-01T00:00:00Z", pending_question: true },
-    { id: "main", updated_at: "2026-11-01T00:00:00Z", running: true },
+    {
+      id: "s_1",
+      updated_at: "2026-12-01T00:00:00Z",
+      active_at: "2026-12-03T00:00:00Z",
+      pending_question: true,
+      pinned: true,
+      queue_count: 2,
+    },
+    { id: "main", is_main: true, updated_at: "2026-11-01T00:00:00Z", running: true },
     { id: "s_2", updated_at: "2026-12-02T00:00:00Z", pending_permission: true },
     {},
   ]);
-  assert.deepEqual(topics.map((x) => x.id), ["main", "s_2", "s_1"]);
+  assert.deepEqual(topics.map((x) => x.id), ["main", "s_1", "s_2"]);
   assert.deepEqual(
-    topics.map((x) => [x.running, x.pendingPermission, x.pendingQuestion, x.needsOwner]),
+    topics.map((x) => [x.isMain, x.pinned, x.queueCount, x.running, x.pendingPermission, x.pendingQuestion, x.needsOwner]),
     [
-      [true, false, false, false],
-      [false, true, false, true],
-      [false, false, true, true],
+      [true, false, 0, true, false, false, false],
+      [false, true, 2, false, false, true, true],
+      [false, false, 0, false, true, false, true],
     ],
   );
+  assert.equal(topics[1]?.activeAt, Date.parse("2026-12-03T00:00:00Z"));
+  assert.equal(topics[2]?.activeAt, Date.parse("2026-12-02T00:00:00Z"));
   assert.deepEqual(topics.map((x) => x.children), [[], [], []]);
   const [parent] = parseTopics([{ id: "s_3", children: [{ id: "c1", parent_chat: "s_3" }] }]);
   assert.deepEqual(parent?.children.map((c) => [c.id, c.parent]), [["c1", "s_3"]]);

@@ -1,4 +1,4 @@
-import { createContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Keyboard, StyleSheet } from "react-native";
 import { GestureDetector, usePanGesture, type PanGesture } from "react-native-gesture-handler";
 import Animated, {
@@ -101,6 +101,20 @@ export function Pane({
   useEffect(() => {
     latest.current = { onGone, onBack };
   });
+  // Keep a leaving wide pane at its pre-close width and horizontal offset so closing from split or spread
+  // fades out in place while the list beneath expands to full width.
+  const keptWidth = useRef(width);
+  if (open || !wide) keptWidth.current = width;
+  const paneWidth = open || !wide ? width : keptWidth.current;
+  const frozenEdge = useSharedValue<number | null>(null);
+  useLayoutEffect(() => {
+    if (open) {
+      frozenEdge.value = null;
+    } else if (frozenEdge.value === null) {
+      frozenEdge.value = edge.value;
+    }
+  }, [open, edge, frozenEdge]);
+
   const leave = () => latest.current.onGone();
   const goBack = () => latest.current.onBack();
   const hideKeyboard = () => Keyboard.dismiss();
@@ -118,7 +132,7 @@ export function Pane({
     failOffsetY: [-14, 14],
     failOffsetX: -10,
     // The right part belongs to what is on the screen, e.g. a selection being dragged.
-    hitSlop: { left: 0, width: width * 0.7 },
+    hitSlop: { left: 0, width: paneWidth * 0.7 },
     onActivate: () => {
       "worklet";
       from.value = at.value;
@@ -126,12 +140,12 @@ export function Pane({
     },
     onUpdate: (e) => {
       "worklet";
-      at.value = Math.min(1, Math.max(0, from.value + e.translationX / width));
+      at.value = Math.min(1, Math.max(0, from.value + e.translationX / paneWidth));
     },
     onDeactivate: (e) => {
       "worklet";
       const isLeaving = !e.canceled && (e.velocityX > FAST || (at.value > FAR && e.velocityX > -FAST));
-      at.value = withSpring(isLeaving ? 1 : 0, { ...SETTLE, velocity: e.velocityX / width });
+      at.value = withSpring(isLeaving ? 1 : 0, { ...SETTLE, velocity: e.velocityX / paneWidth });
       if (isLeaving) scheduleOnRN(goBack);
     },
   });
@@ -145,21 +159,24 @@ export function Pane({
   });
 
   const place = useAnimatedStyle(() => {
-    if (wide) return { opacity: 1 - at.value, transform: [{ translateX: edge.value + at.value * 28 }] };
+    if (wide) {
+      const x = frozenEdge.value ?? edge.value;
+      return { opacity: 1 - at.value, transform: [{ translateX: x + at.value * 28 }] };
+    }
     const aside = over ? (1 - over.value) * -PARALLAX : 0;
     return {
       opacity: 1,
-      transform: [{ translateX: (at.value + aside) * width }],
+      transform: [{ translateX: (at.value + aside) * paneWidth }],
       // Square while it stands: the phone has its own corners.
       borderRadius: at.value > 0.002 ? CORNER : 0,
     };
   });
   return (
-    <Animated.View {...reachable(active)} style={[local.pane, local.clip, { left: 0, width }, place]}>
+    <Animated.View {...reachable(active)} style={[local.pane, local.clip, { left: 0, width: paneWidth }, place]}>
       <GestureDetector gesture={pan}>
         <Animated.View style={StyleSheet.absoluteFill} collapsable={false}>
           <SwipeBack value={pan}>
-            <PaneWidth value={width}>
+            <PaneWidth value={paneWidth}>
               <Resting value={!active}>{children}</Resting>
             </PaneWidth>
           </SwipeBack>
@@ -193,7 +210,7 @@ export function Under({
     transform: [{ translateX: over ? (1 - over.value) * -PARALLAX * width : 0 }],
   }));
   return (
-    <Animated.View {...reachable(active)} style={[local.pane, { left: 0, width }, place]}>
+    <Animated.View {...reachable(active)} style={[local.pane, local.clip, { left: 0, width }, place]}>
       {children}
       <Dim over={over} color={dim} />
     </Animated.View>

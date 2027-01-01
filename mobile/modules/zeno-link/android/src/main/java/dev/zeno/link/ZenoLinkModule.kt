@@ -95,6 +95,8 @@ class ZenoLinkModule : Module() {
     Function("rememberHiddenAt") { at: Double? -> PhoneUi.rememberHiddenAt(context, at?.toLong()) }
     Function("getDismissedHandoffs") { PhoneUi.dismissedHandoffs(context) }
     Function("rememberDismissedHandoffs") { entries: Map<String, String> -> PhoneUi.rememberDismissedHandoffs(context, entries) }
+    Function("getPinnedItems") { PhoneUi.pinnedItems(context) }
+    Function("rememberPinnedItems") { entries: Map<String, String> -> PhoneUi.rememberPinnedItems(context, entries) }
     Function("haptic") { kind: String -> appContext.currentActivity?.let { PhoneUi.haptic(it, kind) } }
     Function("followBack") { on: Boolean -> backSwipe.follow(on) }
     Function("copyText") { text: String -> PhoneUi.copy(context, text) }

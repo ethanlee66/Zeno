@@ -18,6 +18,8 @@ internal object PhoneUi {
   private const val HIDDEN_AT = "hidden_at"
   private const val DISMISSED = "dismissed_handoffs"
   private const val MAX_DISMISSED = 200
+  private const val PINNED = "pinned_items"
+  private const val MAX_PINNED = 100
   private fun prefs(context: Context) = context.getSharedPreferences("zeno_ui", Context.MODE_PRIVATE)
 
   /** The logo last seen on the computer, so the app opens with it and its colour before there is a connection. */
@@ -64,6 +66,36 @@ internal object PhoneUi {
       if (k.isNotEmpty() && v.isNotEmpty()) json.put(k, v)
     }
     prefs(context).edit { putString(DISMISSED, json.toString()) }
+  }
+
+  /** Home items pinned locally on this phone: stores only `itemKey -> pinnedAtMs`, never titles or text. */
+  fun pinnedItems(context: Context): Map<String, String> {
+    val raw = prefs(context).getString(PINNED, null) ?: return emptyMap()
+    return try {
+      val json = JSONObject(raw)
+      buildMap {
+        val keys = json.keys()
+        while (keys.hasNext()) {
+          val k = keys.next()
+          val v = json.optString(k, "")
+          if (k.isNotEmpty() && v.isNotEmpty()) put(k, v)
+        }
+      }
+    } catch (_: Exception) {
+      emptyMap()
+    }
+  }
+
+  fun rememberPinnedItems(context: Context, entries: Map<String, String>) {
+    val trimmed = entries.entries
+      .filter { (k, v) -> k.isNotEmpty() && v.isNotEmpty() }
+      .sortedBy { (_, v) -> v.toLongOrNull() ?: 0L }
+      .takeLast(MAX_PINNED)
+    val json = JSONObject()
+    for ((k, v) in trimmed) {
+      json.put(k, v)
+    }
+    prefs(context).edit { putString(PINNED, json.toString()) }
   }
 
   /** Follows the phone's own setting for touch feedback and needs no permission. */
