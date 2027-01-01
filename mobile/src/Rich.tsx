@@ -1,10 +1,22 @@
-import { memo, useContext, useMemo, type ReactNode } from "react";
+import { memo, useContext, useMemo, useRef, type ReactNode } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { GestureDetector, useNativeGesture } from "react-native-gesture-handler";
 import { t } from "./i18n";
 import { inline, siteOf, type Piece } from "./logic/inline.ts";
 import { sameImages, shownLine, withPictures, type ReplyImages, type Shots } from "./logic/replyImages.ts";
-import { columnWidths, parseRich, type Block, type Table } from "./logic/rich.ts";
+import {
+  measureColumnWidths,
+  parseRichIncremental,
+  reuseRowPieces,
+  sameNumbers,
+  sameStrings,
+  type Align,
+  type Block,
+  type ColumnWidthsState,
+  type RichParseState,
+  type RowPiecesState,
+  type Table,
+} from "./logic/rich.ts";
 import { ReplyPictures } from "./screens/files/Pictures";
 import { useTheme } from "./theme";
 import { SwipeBack } from "./Panes";
@@ -65,26 +77,48 @@ function Sideways({ children }: { children: ReactNode }) {
 }
 
 const JUSTIFY = { left: "flex-start", center: "center", right: "flex-end" } as const;
-function TableView({ table, selectable, exact }: { table: Table } & Look) {
+
+interface TableRowProps {
+  cells: readonly string[];
+  widths: readonly number[];
+  align: readonly Align[];
+  head: boolean;
+  selectable?: boolean;
+  exact?: boolean;
+}
+
+const sameTableRow = (a: TableRowProps, b: TableRowProps): boolean =>
+  a.head === b.head &&
+  a.selectable === b.selectable &&
+  a.exact === b.exact &&
+  sameStrings(a.cells, b.cells) &&
+  sameNumbers(a.widths, b.widths) &&
+  sameStrings(a.align, b.align);
+
+const TableRow = memo(function TableRow({ cells, widths, align, head, selectable, exact }: TableRowProps): ReactNode {
   const c = useTheme();
-  const widths = useMemo(() => columnWidths(table), [table]);
-  const row = (cells: string[], key: number, head: boolean) => (
+  const cacheRef = useRef<RowPiecesState | undefined>(undefined);
+  const parsed = useMemo(() => {
+    const next = reuseRowPieces(cells, Boolean(exact), cacheRef.current);
+    cacheRef.current = next;
+    return next.pieces;
+  }, [cells, exact]);
+  return (
     <View
-      key={key}
       style={[
         local.tableRow,
         head ? { backgroundColor: c.pill } : { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line },
       ]}
     >
-      {cells.map((cell, i) => {
+      {cells.map((_, i) => {
         const width = widths[i] ?? 0;
-        const align = table.align[i] ?? "left";
+        const cellAlign = align[i] ?? "left";
         return (
           <View
             key={i}
             style={[
               local.cell,
-              { alignItems: JUSTIFY[align], flexGrow: width },
+              { alignItems: JUSTIFY[cellAlign], flexGrow: width },
               exact ? local.fitted : { width },
             ]}
           >
@@ -93,19 +127,31 @@ function TableView({ table, selectable, exact }: { table: Table } & Look) {
               medium={head}
               tone={head ? "inkSoft" : "ink"}
               selectable={selectable}
-              style={[styles.digits, { textAlign: align }]}
+              style={[styles.digits, { textAlign: cellAlign }]}
             >
-              <Pieces pieces={inline(cell, exact)} />
+              <Pieces pieces={parsed[i]!} />
             </Txt>
           </View>
         );
       })}
     </View>
   );
+}, sameTableRow);
+
+function TableView({ table, selectable, exact }: { table: Table } & Look) {
+  const c = useTheme();
+  const widthsRef = useRef<ColumnWidthsState | undefined>(undefined);
+  const widths = useMemo(() => {
+    const next = measureColumnWidths(table, widthsRef.current);
+    widthsRef.current = next;
+    return next.widths;
+  }, [table]);
   const body = (
     <View style={local.grow}>
-      {row(table.head, -1, true)}
-      {table.rows.map((cells, i) => row(cells, i, false))}
+      <TableRow cells={table.head} widths={widths} align={table.align} head selectable={selectable} exact={exact} />
+      {table.rows.map((cells, i) => (
+        <TableRow key={i} cells={cells} widths={widths} align={table.align} head={false} selectable={selectable} exact={exact} />
+      ))}
     </View>
   );
   return (
@@ -141,11 +187,9 @@ function equalBlock(a: Shown, b: Shown): boolean {
     case "table": {
       const bb = b as Table;
       if (a.head.length !== bb.head.length || a.rows.length !== bb.rows.length || a.align.length !== bb.align.length) return false;
-      for (let i = 0; i < a.head.length; i++) if (a.head[i] !== bb.head[i] || a.align[i] !== bb.align[i]) return false;
-      for (let r = 0; r < a.rows.length; r++) {
-        const ar = a.rows[r]!, br = bb.rows[r]!;
-        if (ar.length !== br.length) return false;
-        for (let c = 0; c < ar.length; c++) if (ar[c] !== br[c]) return false;
+      if (!sameStrings(a.head, bb.head) || !sameStrings(a.align, bb.align)) return false;
+      for (let r = a.rows.length - 1; r >= 0; r--) {
+        if (!sameStrings(a.rows[r]!, bb.rows[r]!)) return false;
       }
       return true;
     }
@@ -243,9 +287,83 @@ const BlockView = memo(function BlockView({ block: b, first, quoted, selectable,
 /** Only these are drawn again when more is known about the pictures. */
 const HOLDS_PICTURES = new Set<Shown["kind"]>(["pictures", "item", "quote", "quoted"]);
 
+interface PicturesState {
+  stored: ReplyImages;
+  blocks: readonly Block[];
+  shown: Shown[];
+  outEnd: number[];
+  /** Length of `shown[outEnd[i] - 1].images` right after `blocks[i]`, or 0 when that tail is not a picture group. */
+  outImgs: number[];
+}
+
+function applyPicturesIncremental(
+  blocks: readonly Block[],
+  stored: ReplyImages,
+  prev?: PicturesState,
+): PicturesState {
+  let common = 0;
+  if (prev && sameImages(prev.stored, stored)) {
+    const limit = Math.min(prev.blocks.length, blocks.length);
+    while (common < limit && prev.blocks[common] === blocks[common]) common++;
+  }
+  const prefixOutLen = common > 0 && prev ? prev.outEnd[common - 1]! : 0;
+  const shown: Shown[] = common > 0 && prev ? prev.shown.slice(0, prefixOutLen) : [];
+  const outEnd: number[] = common > 0 && prev ? prev.outEnd.slice(0, common) : [];
+  const outImgs: number[] = common > 0 && prev ? prev.outImgs.slice(0, common) : [];
+  let ownedLastPictures = false;
+
+  if (common > 0 && prev) {
+    const last = shown.at(-1);
+    const expectedImgs = outImgs[common - 1]!;
+    if (last?.kind === "pictures" && last.images.length !== expectedImgs) {
+      shown[shown.length - 1] = { kind: "pictures", images: last.images.slice(0, expectedImgs) };
+      ownedLastPictures = true;
+    }
+  }
+
+  for (let i = common; i < blocks.length; i++) {
+    const block = blocks[i]!;
+    if (block.kind !== "text" || !block.text.includes("](")) {
+      shown.push(block);
+      ownedLastPictures = false;
+      outEnd.push(shown.length);
+      outImgs.push(0);
+      continue;
+    }
+    const piece = withPictures([block], stored);
+    for (const item of piece) {
+      const last = shown.at(-1);
+      if (item.kind === "pictures" && last?.kind === "pictures") {
+        if (ownedLastPictures) {
+          last.images.push(...item.images);
+        } else {
+          shown[shown.length - 1] = { kind: "pictures", images: [...last.images, ...item.images] };
+          ownedLastPictures = true;
+        }
+      } else {
+        shown.push(item);
+        ownedLastPictures = item.kind === "pictures";
+      }
+    }
+    const tail = shown.at(-1);
+    outEnd.push(shown.length);
+    outImgs.push(tail?.kind === "pictures" ? tail.images.length : 0);
+  }
+  return { stored, blocks, shown, outEnd, outImgs };
+}
+
 function Blocks({ blocks, images, ...look }: { blocks: Block[] } & Look) {
   const stored = look.exact ? undefined : images;
-  const shown = useMemo(() => (stored ? withPictures(blocks, stored) : blocks), [blocks, stored]);
+  const picRef = useRef<PicturesState | undefined>(undefined);
+  const shown = useMemo(() => {
+    if (!stored) {
+      picRef.current = undefined;
+      return blocks;
+    }
+    const next = applyPicturesIncremental(blocks, stored, picRef.current);
+    picRef.current = next;
+    return next.shown;
+  }, [blocks, stored]);
   return (
     <View style={local.blocks}>
       {shown.map((b, i) => (
@@ -255,10 +373,19 @@ function Blocks({ blocks, images, ...look }: { blocks: Block[] } & Look) {
   );
 }
 
-export function Rich({ text, ...look }: { text: string } & Omit<Look, "quoted">): ReactNode {
-  const blocks = useMemo(() => parseRich(text), [text]);
+type RichProps = { text: string } & Omit<Look, "quoted">;
+const sameRich = (a: RichProps, b: RichProps): boolean =>
+  a.text === b.text && a.selectable === b.selectable && a.exact === b.exact && sameImages(a.images, b.images);
+
+export const Rich = memo(function Rich({ text, ...look }: RichProps): ReactNode {
+  const parseRef = useRef<RichParseState | undefined>(undefined);
+  const blocks = useMemo(() => {
+    const next = parseRichIncremental(text, parseRef.current);
+    parseRef.current = next;
+    return next.blocks;
+  }, [text]);
   return <Blocks blocks={blocks} {...look} />;
-}
+}, sameRich);
 
 /** Shows the first lines until opened. `closed` is decided from the text by the caller, never from its height. */
 export function Fold({

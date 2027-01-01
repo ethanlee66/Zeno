@@ -1,4 +1,4 @@
-import { Children, Component, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { Children, Component, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Keyboard,
   StyleSheet,
@@ -139,20 +139,33 @@ function Earlier({ state, onPress }: { state?: "loading" | "failed"; onPress: ()
 }
 
 /** Rows of a conversation, oldest first. `jump`: a new value goes to the end, e.g. when the owner has sent something.
- *  `onEarlier`: loads rows that are not here yet; `earlier` tells how that goes. `end`: the height of the input. */
+ *  `onEarlier`: loads rows that are not here yet; `earlier` tells how that goes. `end`: the height of the input.
+ *  Pass `total` and `render` instead of `children` when many rows are loaded so only the visible tail is built. */
+export type ThreadProps = {
+  jump?: string;
+  onEarlier?: () => void;
+  earlier?: "loading" | "failed";
+  end: number;
+} & (
+  | { children: ReactNode; total?: never; render?: never }
+  | {
+      /** Total rows available; only the trailing `limit` rows are built via `render`. */
+      total: number;
+      /** Builds the visible trailing window `[start, total)` in order. */
+      render: (start: number, total: number) => ReactNode;
+      children?: never;
+    }
+);
+
 export function Thread({
   jump,
   onEarlier,
   earlier: loads,
   end,
   children,
-}: {
-  jump?: string;
-  onEarlier?: () => void;
-  earlier?: "loading" | "failed";
-  end: number;
-  children: ReactNode;
-}): ReactNode {
+  total,
+  render,
+}: ThreadProps): ReactNode {
   const c = useTheme();
   const insets = useSafeAreaInsets();
   const follow = useFollow();
@@ -164,10 +177,21 @@ export function Thread({
     // `follow` is new on every render; only a new `jump` moves the page.
   }, [jump]);
   const [limit, setLimit] = useState(PAGE);
-  const rows = Children.toArray(children);
-  const hidden = rows.length > limit;
+  const count = render ? Math.max(0, total) : 0;
+  const start = render ? Math.max(0, count - limit) : 0;
+  const windowed = useMemo(() => (render ? render(start, count) : null), [render, start, count]);
+  let hidden: boolean;
+  let visible: ReactNode;
+  if (render) {
+    hidden = start > 0;
+    visible = windowed;
+  } else {
+    const rows = Children.toArray(children);
+    hidden = rows.length > limit;
+    visible = rows.slice(-limit);
+  }
   const earlier = () => {
-    setLimit(limit + PAGE);
+    setLimit((n) => n + PAGE);
     if (!hidden) onEarlier?.();
   };
   return (
@@ -194,7 +218,7 @@ export function Thread({
             <Earlier state={hidden ? undefined : loads} onPress={earlier} />
           </View>
         )}
-        {rows.slice(-limit)}
+        {visible}
       </KeyboardChatScrollView>
       {follow.away && (
         <KeyboardStickyView offset={{ closed: 0, opened: insets.bottom }} style={[local.toEnd, { bottom: end + 10 }]}>
