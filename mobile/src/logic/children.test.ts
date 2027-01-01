@@ -34,20 +34,22 @@ test("child threads are read, odd ones left out", () => {
 });
 
 test("only what is over and was looked at is folded", () => {
-  const { shown, done } = foldChildren(
-    parseChildren([
-      child("live", "running"),
-      child("queued", "queued"),
-      child("plan", "needs_owner"),
-      child("news", "completed", { unseen: true }),
-      child("read", "completed"),
-      child("broken", "failed"),
-      child("halted", "stopped"),
-      child("later", "new_state"),
-    ]),
-  );
+  const all = parseChildren([
+    child("live", "running"),
+    child("queued", "queued"),
+    child("plan", "needs_owner"),
+    child("news", "completed", { unseen: true }),
+    child("read", "completed"),
+    child("broken", "failed"),
+    child("halted", "stopped"),
+    child("later", "new_state"),
+  ]);
+  const { shown, done } = foldChildren(all);
   assert.deepEqual(shown.map((c) => c.id), ["live", "queued", "plan", "news", "broken", "later"]);
   assert.deepEqual(done.map((c) => c.id), ["read", "halted"]);
+  const kept = foldChildren(all, "read");
+  assert.deepEqual(kept.shown.map((c) => c.id), ["live", "queued", "plan", "news", "read", "broken", "later"]);
+  assert.deepEqual(kept.done.map((c) => c.id), ["halted"]);
 });
 
 test("a plan waits only where there is a session with it", () => {

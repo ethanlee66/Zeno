@@ -12,6 +12,7 @@ import { forgetDrafts } from "./logic/drafts.ts";
 import { defaultHomeTarget, failureKey, failureStamp, isLoneFailure } from "./logic/home.ts";
 import { findCard, listPaneWidth } from "./logic/model.ts";
 import { defaultTodoTarget, type TodoSegment } from "./logic/todos.ts";
+import { defaultTopicTarget, isAskRoute, type AskRoute } from "./logic/topics.ts";
 import type { TodoStore } from "./logic/todoStore.ts";
 import { getLocale, setLocale, t } from "./i18n";
 import { Mark } from "./Mark";
@@ -23,7 +24,6 @@ import { CardScreen } from "./screens/CardScreen";
 import { ChildScreen } from "./screens/session/ChildScreen";
 import { ChatScreen } from "./screens/chat/ChatScreen";
 import { forgetHtmlPages } from "./screens/chat/HtmlViewCard";
-import { TopicsScreen } from "./screens/chat/TopicsScreen";
 import { Home, type HomeTab } from "./screens/Home";
 import { TaskHistoryScreen } from "./screens/home/TaskHistoryScreen";
 import { LockScreen } from "./screens/LockScreen";
@@ -36,7 +36,7 @@ import { useOnly } from "./screens/todos/WorkspaceFilter";
 import { StatusScreen } from "./screens/Status";
 import { SheetHost } from "./Sheet";
 import { LocaleContext, LogoContext, useTheme } from "./theme";
-import { forgetTopics } from "./topics";
+import { forgetTopics, syncTopics, useSeenTopics } from "./topics";
 import { forgetChats, warmChat } from "./useChat";
 import { forgetChildren } from "./useChild";
 import { forgetTasks } from "./useTaskSession";
@@ -72,8 +72,6 @@ function Shown({ route, desk, link, active }: { route: Route; desk: Desk; link: 
       return <PermissionScreen route={route} desk={desk} />;
     case "chat":
       return <ChatScreen route={route} desk={desk} active={active} online={link.connection === "online"} />;
-    case "topics":
-      return <TopicsScreen desk={desk} active={active} />;
     case "todo":
       return <TodoScreen route={route} desk={desk} active={active} />;
     case "todoList":
@@ -94,6 +92,8 @@ interface MainProps {
   onTab: (tab: HomeTab) => void;
   todoSegment: TodoSegment;
   onTodoSegment: (segment: TodoSegment) => void;
+  lastChatRoute: AskRoute;
+  onLastChatRoute: (route: AskRoute) => void;
   stack: Route[];
   setStack: (next: (s: Route[]) => Route[]) => void;
   externalNavSeq: number;
@@ -119,12 +119,16 @@ function Paired({
   useTodoLoads(todos, online, !lock.open || needsTodos);
   const logo = inbox.data?.logo ?? null;
   const locale = inbox.data?.locale ?? null;
+  const inboxTopics = inbox.data?.topics;
   useEffect(() => {
     if (logo) onLogo(logo);
   }, [logo, onLogo]);
   useEffect(() => {
     if (locale) onLocale(locale);
   }, [locale, onLocale]);
+  useEffect(() => {
+    if (inboxTopics) syncTopics(inboxTopics);
+  }, [inboxTopics]);
   useEffect(() => {
     if (online) void warmChat(MAIN);
   }, [online]);
@@ -146,6 +150,8 @@ function Main({
   onTab,
   todoSegment,
   onTodoSegment,
+  lastChatRoute,
+  onLastChatRoute,
   stack,
   setStack,
   externalNavSeq,
@@ -197,8 +203,11 @@ function Main({
 
   const todoState = useTodoState(todos);
   const todoOnly = useOnly(todos, inbox.data?.workspaces);
+  const seenTopics = useSeenTopics();
+  const topics = seenTopics ?? inbox.data?.topics ?? null;
   const defaultRoute = useMemo<Route | null>(() => {
     if (!wide) return null;
+    if (tab === "chat") return defaultTopicTarget(lastChatRoute, topics);
     if (tab === "waiting") {
       // Without the to-dos, something less urgent would open and stay.
       if (!inbox.data || (!todoState.data && !todoState.failed)) return null;
@@ -207,7 +216,7 @@ function Main({
     return todoState.data
       ? defaultTodoTarget(todoState.data, todoSegment, todoOnly, Date.now(), todoState.dismissed)
       : null;
-  }, [wide, tab, inbox.data, todoState.data, todoState.failed, todoSegment, todoOnly, todoState.dismissed]);
+  }, [wide, tab, lastChatRoute, topics, inbox.data, todoState.data, todoState.failed, todoSegment, todoOnly, todoState.dismissed]);
 
   useEffect(() => {
     if (wasWide.current && !wide && isAutoOpen()) {
@@ -301,14 +310,20 @@ function Main({
   const openFromList = (r: Route) => {
     autoKey.current = null;
     userDismissed.current = false;
+    if (tab === "chat" && isAskRoute(r)) onLastChatRoute(r);
     setStack((s) => (s[0] && routeKey(s[0]) === routeKey(r) ? s.slice(0, 1) : [r]));
   };
   const handleTab = (next: HomeTab) => {
     if (next === tab) return;
     userDismissed.current = false;
-    if (wide && isAutoOpen()) {
-      autoKey.current = null;
-      setStack(() => []);
+    if (wide) {
+      const root = stackRef.current[0];
+      if (isAutoOpen() || (next === "chat" && !isAskRoute(root))) {
+        autoKey.current = null;
+        setStack(() => []);
+      } else if (next === "chat" && isAskRoute(root)) {
+        onLastChatRoute(root);
+      }
     }
     onTab(next);
   };
@@ -351,7 +366,11 @@ function Main({
             compact
             kind="soft"
             label={t.chat.title}
-            onPress={() => openFromList({ kind: "chat", id: MAIN })}
+            onPress={() => {
+              onTab("chat");
+              onLastChatRoute({ kind: "chat", id: MAIN });
+              openFromList({ kind: "chat", id: MAIN });
+            }}
           />
         </View>
       )}
@@ -392,6 +411,7 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [tab, setTab] = useState<HomeTab>("waiting");
   const [todoSegment, setTodoSegment] = useState<TodoSegment>("open");
+  const [lastChatRoute, setLastChatRoute] = useState<AskRoute>({ kind: "chat", id: MAIN });
   const todos = useTodoStore();
   const wasPaired = useRef(paired);
   const follow = useCallback((next: LinkState) => {
@@ -403,6 +423,7 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
       setOpened(new Set());
       setTab("waiting");
       setTodoSegment("open");
+      setLastChatRoute({ kind: "chat", id: MAIN });
       todos.reset();
       forgetChats();
       forgetTasks();
@@ -434,6 +455,10 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
     if (!tapped) return;
     const route = routeOf(tapped);
     setExternalNavSeq((n) => n + 1);
+    if (route && isAskRoute(route)) {
+      setTab("chat");
+      setLastChatRoute(route);
+    }
     setStack(route ? [route] : []);
   }, [ready]);
   useEffect(() => {
@@ -456,6 +481,8 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
         onTab={setTab}
         todoSegment={todoSegment}
         onTodoSegment={setTodoSegment}
+        lastChatRoute={lastChatRoute}
+        onLastChatRoute={setLastChatRoute}
         stack={stack}
         setStack={setStack}
         externalNavSeq={externalNavSeq}

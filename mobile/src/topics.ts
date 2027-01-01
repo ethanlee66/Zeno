@@ -19,21 +19,25 @@ const subscribe = (l: () => void) => {
   };
 };
 export const seenTopics = (): Topic[] | null => seen;
+export const useSeenTopics = (): Topic[] | null => useSyncExternalStore(subscribe, seenTopics);
 export const forgetTopics = (): void => {
   life++;
   seen = null;
   tell();
 };
-/** False without an answer. */
-export async function readTopics(): Promise<boolean> {
-  const now = life;
-  const next = await loadTopics();
-  if (!next || now !== life) return false;
+export function syncTopics(next: Topic[]): void {
   // An unchanged list stays the same object, so nothing is drawn again.
   if (JSON.stringify(next) !== JSON.stringify(seen)) {
     seen = next;
     tell();
   }
+}
+/** False without an answer. */
+export async function readTopics(): Promise<boolean> {
+  const now = life;
+  const next = await loadTopics();
+  if (!next || now !== life) return false;
+  syncTopics(next);
   return true;
 }
 

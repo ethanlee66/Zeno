@@ -5,22 +5,22 @@ import type { LinkState } from "../../modules/zeno-link/src/ZenoLink";
 import { useNow } from "../hooks";
 import { t } from "../i18n";
 import { Icon } from "../Icons";
-import { MAIN } from "../logic/chat.ts";
 import { homeView } from "../logic/home.ts";
+import { askTabStatus, tabIndex } from "../logic/topics.ts";
 import type { TodoSegment } from "../logic/todos.ts";
 import { Resting, SETTLE } from "../motion";
 import type { Desk, Route } from "../nav";
 import { useTheme } from "../theme";
+import { useSeenTopics } from "../topics";
 import { Dot, Press, Txt, styles } from "../ui";
 import { useTodoState } from "../useTodos";
+import { AskTab } from "./chat/AskTab";
 import { Dock, type HomeTab } from "./home/Dock";
 import { WaitingTab } from "./home/WaitingTab";
 import { TodoTab } from "./todos/TodoTab";
 
 export { WorkspaceTag } from "./home/WorkspaceTag";
 export type { HomeTab };
-
-const CHAT = `chat:${MAIN}`;
 
 /** The computer and whether it can be reached; in words only when it can't. */
 function Computer({ link, onPress }: { link: LinkState; onPress: () => void }) {
@@ -61,7 +61,7 @@ function Page({ index, at, children }: { index: number; at: SharedValue<number>;
   return <Animated.View style={[StyleSheet.absoluteFill, look]}>{children}</Animated.View>;
 }
 
-/** Both lists stay in place, so each keeps where it was scrolled to. */
+/** All three lists stay in place, so each keeps where it was scrolled to. */
 export function Home({
   desk,
   link,
@@ -86,8 +86,12 @@ export function Home({
   const { data } = desk.inbox;
   const now = useNow(30_000);
   const { data: todos, dismissed } = useTodoState(desk.todos);
+  const seenTopics = useSeenTopics();
+  const topics = seenTopics ?? data?.topics ?? null;
   const waiting = useMemo(() => (data ? homeView({ inbox: data, todos, dismissed }, now).waiting : 0), [data, todos, dismissed, now]);
-  const index = tab === "todos" ? 1 : 0;
+  const askStatus = useMemo(() => askTabStatus(topics), [topics]);
+  const chatDot = askStatus.attention > 0 ? null : askStatus.unseen > 0 ? "live" : askStatus.running > 0 ? "brand" : null;
+  const index = tabIndex(tab);
   const at = useSharedValue(index);
   useEffect(() => {
     at.value = withSpring(index, SETTLE);
@@ -118,13 +122,24 @@ export function Home({
           </Resting>
         </Page>
       </View>
+      <View
+        style={StyleSheet.absoluteFill}
+        pointerEvents={index === 2 ? "auto" : "none"}
+        importantForAccessibility={index === 2 ? "auto" : "no-hide-descendants"}
+      >
+        <Page index={2} at={at}>
+          <Resting value={covered || index !== 2}>
+            <AskTab {...common} desk={desk} active={!covered && index === 2} />
+          </Resting>
+        </Page>
+      </View>
       <Dock
         tab={tab}
         at={at}
         waiting={waiting}
-        chatOpen={selected === CHAT}
+        chatAttention={askStatus.attention}
+        chatDot={chatDot}
         onTab={onTab}
-        onChat={() => onOpen({ kind: "chat", id: MAIN })}
       />
     </View>
   );

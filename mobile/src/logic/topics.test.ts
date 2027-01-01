@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { MAIN, parseTopics } from "./chat.ts";
+import {
+  askTabStatus,
+  defaultTopicTarget,
+  formatTopicTime,
+  groupTopics,
+  HOME_TABS,
+  isAskRoute,
+  splitTopics,
+  tabAt,
+  tabIndex,
+} from "./topics.ts";
+
+const localMs = (y: number, m: number, d: number, hh = 12, mm = 0) => new Date(y, m - 1, d, hh, mm).getTime();
+const NOW = localMs(2026, 12, 24, 15, 30);
+
+test("three dock tabs map cleanly between names and clamped indices", () => {
+  assert.deepEqual(HOME_TABS, ["waiting", "todos", "chat"]);
+  assert.deepEqual(HOME_TABS.map(tabIndex), [0, 1, 2]);
+  assert.equal(tabAt(-1), "waiting");
+  assert.equal(tabAt(0.2), "waiting");
+  assert.equal(tabAt(1.4), "todos");
+  assert.equal(tabAt(1.6), "chat");
+  assert.equal(tabAt(5), "chat");
+});
+
+test("splitTopics always provides a main session even when absent or without children", () => {
+  const fromNull = splitTopics(null);
+  assert.equal(fromNull.main.id, MAIN);
+  assert.equal(fromNull.main.isMain, true);
+  assert.deepEqual(fromNull.parallels, []);
+
+  const withoutMain = splitTopics(parseTopics([{ id: "s_1", title: "Alpha", updated_at: "2026-12-24T10:00:00Z" }]));
+  assert.equal(withoutMain.main.id, MAIN);
+  assert.deepEqual(withoutMain.parallels.map((x) => x.id), ["s_1"]);
+
+  const withMain = splitTopics(
+    parseTopics([
+      { id: "main", is_main: true, running: true, updated_at: "2026-12-24T11:00:00Z" },
+      { id: "s_2", title: "Beta", updated_at: "2026-12-24T10:00:00Z" },
+    ]),
+  );
+  assert.equal(withMain.main.running, true);
+  assert.deepEqual(withMain.parallels.map((x) => x.id), ["s_2"]);
+});
+
+test("groupTopics separates pinned topics first, then buckets the rest by calendar day", () => {
+  const items = [
+    { id: "p_old", pinned: true, activeAt: localMs(2025, 1, 10, 9, 0) },
+    { id: "t_future", activeAt: localMs(2026, 12, 25, 8, 0) },
+    { id: "t_today", activeAt: localMs(2026, 12, 24, 9, 5) },
+    { id: "t_yest", activeAt: localMs(2026, 12, 23, 23, 50) },
+    { id: "t_week", activeAt: localMs(2026, 12, 18, 12, 0) },
+    { id: "t_earlier", activeAt: localMs(2026, 12, 17, 12, 0) },
+    { id: "t_missing", activeAt: 0 },
+  ];
+  const grouped = groupTopics(items, NOW);
+  assert.deepEqual(
+    grouped.map(({ group, items: rows }) => [group, rows.map((r) => r.id)]),
+    [
+      ["pinned", ["p_old"]],
+      ["today", ["t_future", "t_today"]],
+      ["yesterday", ["t_yest"]],
+      ["week", ["t_week"]],
+      ["earlier", ["t_earlier", "t_missing"]],
+    ],
+  );
+  assert.deepEqual(groupTopics([], NOW), []);
+});
+
+test("formatTopicTime shows HH:MM for today/yesterday, MM-DD within a year, and YYYY older", () => {
+  assert.equal(formatTopicTime(localMs(2026, 12, 24, 9, 5), NOW, "today"), "09:05");
+  assert.equal(formatTopicTime(localMs(2026, 12, 23, 21, 7), NOW, "yesterday"), "21:07");
+  assert.equal(formatTopicTime(localMs(2026, 12, 23, 21, 7), NOW, "pinned"), "12-23");
+  assert.equal(formatTopicTime(localMs(2026, 12, 18, 8, 0), NOW, "week"), "12-18");
+  assert.equal(formatTopicTime(localMs(2025, 11, 1, 8, 0), NOW, "earlier"), "2025");
+  assert.equal(formatTopicTime(0, NOW, "earlier"), "");
+});
+
+test("defaultTopicTarget remembers the last thread or existing child and falls back to main", () => {
+  const topics = parseTopics([
+    {
+      id: "main",
+      is_main: true,
+      children: [{ id: "c_live", parent_chat: "main", state: "running" }],
+    },
+  ]);
+  assert.deepEqual(defaultTopicTarget(null, topics), { kind: "chat", id: MAIN });
+  assert.deepEqual(defaultTopicTarget({ kind: "chat", id: "s_draft" }, topics), { kind: "chat", id: "s_draft" });
+  assert.deepEqual(defaultTopicTarget({ kind: "child", id: "c_live" }, topics), { kind: "child", id: "c_live" });
+  assert.deepEqual(defaultTopicTarget({ kind: "child", id: "c_gone" }, topics), { kind: "chat", id: MAIN });
+  assert.deepEqual(defaultTopicTarget({ kind: "child", id: "c_any" }, null), { kind: "child", id: "c_any" });
+  assert.equal(isAskRoute({ kind: "chat", id: "main" }), true);
+  assert.equal(isAskRoute({ kind: "child", id: "c_1" }), true);
+  assert.equal(isAskRoute({ kind: "todo" }), false);
+});
+
+test("askTabStatus summarizes attention, running and unseen counts across topics and children", () => {
+  assert.deepEqual(askTabStatus(null), { attention: 0, running: 0, unseen: 0 });
+  const topics = parseTopics([
+    {
+      id: "main",
+      running: true,
+      children: [
+        { id: "c1", parent_chat: "main", state: "needs_owner" },
+        { id: "c2", parent_chat: "main", state: "queued" },
+        { id: "c3", parent_chat: "main", state: "completed", unseen: true },
+        { id: "c4", parent_chat: "main", state: "completed", unseen: false },
+      ],
+    },
+    { id: "s_1", pending_permission: true },
+    { id: "s_2", pending_question: true },
+  ]);
+  assert.deepEqual(askTabStatus(topics), { attention: 3, running: 2, unseen: 1 });
+});

@@ -13,15 +13,19 @@ import { scheduleOnRN } from "react-native-worklets";
 import native from "../../../modules/zeno-link/src/ZenoLink";
 import { t } from "../../i18n";
 import { Icon } from "../../Icons";
+import { HOME_TABS, tabAt, tabIndex, type HomeTab } from "../../logic/topics.ts";
 import { POP, SETTLE } from "../../motion";
 import { Edge } from "../../Screen";
 import { useTheme } from "../../theme";
-import { Press, Txt, styles } from "../../ui";
+import { Txt, styles } from "../../ui";
 
-/** What is waiting for a decision, and the to-dos. */
-export type HomeTab = "waiting" | "todos";
-const TABS: readonly HomeTab[] = ["waiting", "todos"];
-const ICONS: Record<HomeTab, ComponentProps<typeof Icon>["name"]> = { waiting: "inbox", todos: "todos" };
+export type { HomeTab };
+const ICONS: Record<HomeTab, ComponentProps<typeof Icon>["name"]> = {
+  waiting: "inbox",
+  todos: "todos",
+  chat: "chat",
+};
+const MAX_INDEX = HOME_TABS.length - 1;
 
 const HEIGHT = 54;
 const PAD = 4;
@@ -51,6 +55,7 @@ function Tab({
   at,
   label,
   count,
+  dot,
   selected,
   onPress,
 }: {
@@ -58,11 +63,12 @@ function Tab({
   at: SharedValue<number>;
   label: string;
   count: number;
+  dot?: "live" | "brand" | null;
   selected: boolean;
   onPress: () => void;
 }) {
   const c = useTheme();
-  const index = TABS.indexOf(id);
+  const index = tabIndex(id);
   // Both looks lie on top of each other, so the colour follows the finger as well.
   const lit = useAnimatedStyle(() => ({ opacity: Math.max(0, 1 - Math.abs(at.value - index)) }));
   const face = (color: string) => (
@@ -85,26 +91,29 @@ function Tab({
         <View style={local.face}>{face(c.inkMuted)}</View>
         <Animated.View style={[StyleSheet.absoluteFill, local.face, lit]}>{face(c.brandInk)}</Animated.View>
         <Badge count={count} />
+        {!count && dot && (
+          <View style={[local.dot, { backgroundColor: dot === "live" ? c.live : c.brand, borderColor: c.float }]} />
+        )}
       </View>
     </Pressable>
   );
 }
 
-/** Where to go, and the way to ask Zeno. The marker can be pulled from one to the other. `at`: 0 for the first tab, 1 for the second. */
+/** Where to go: Needs you, To-dos, Ask Zeno. The marker can be pulled across all three tabs (`at`: 0..2). */
 export function Dock({
   tab,
   at,
   waiting,
-  chatOpen,
+  chatAttention,
+  chatDot,
   onTab,
-  onChat,
 }: {
   tab: HomeTab;
   at: SharedValue<number>;
   waiting: number;
-  chatOpen: boolean;
+  chatAttention: number;
+  chatDot: "live" | "brand" | null;
   onTab: (tab: HomeTab) => void;
-  onChat: () => void;
 }): ReactNode {
   const c = useTheme();
   const insets = useSafeAreaInsets();
@@ -112,7 +121,7 @@ export function Dock({
   const from = useSharedValue(0);
   const held = useSharedValue(0);
   const step = () => native.haptic("step");
-  const choose = (index: number) => onTab(TABS[index] ?? "waiting");
+  const choose = (index: number) => onTab(tabAt(index));
   useAnimatedReaction(
     () => Math.round(at.value),
     (now, before) => {
@@ -128,11 +137,13 @@ export function Dock({
     },
     onUpdate: (e) => {
       "worklet";
-      if (width.value > 0) at.value = Math.min(1.06, Math.max(-0.06, from.value + e.translationX / width.value));
+      if (width.value > 0) {
+        at.value = Math.min(MAX_INDEX + 0.06, Math.max(-0.06, from.value + e.translationX / width.value));
+      }
     },
     onDeactivate: (e) => {
       "worklet";
-      const aim = Math.min(1, Math.max(0, Math.round(at.value + e.velocityX / 2400)));
+      const aim = Math.min(MAX_INDEX, Math.max(0, Math.round(at.value + e.velocityX / 2400)));
       at.value = withSpring(aim, SETTLE);
       held.value = withSpring(0, POP);
       scheduleOnRN(choose, aim);
@@ -142,6 +153,11 @@ export function Dock({
     width: width.value,
     transform: [{ translateX: at.value * width.value }, { scale: 1 + held.value * 0.05 }],
   }));
+  const labels: Record<HomeTab, string> = {
+    waiting: t.home.title,
+    todos: t.todos.title,
+    chat: t.chat.title,
+  };
   return (
     <>
       <View style={local.fade} pointerEvents="none">
@@ -155,17 +171,18 @@ export function Dock({
                 accessibilityRole="tablist"
                 style={local.tabs}
                 onLayout={(e) => {
-                  width.value = (e.nativeEvent.layout.width - PAD * 2) / TABS.length;
+                  width.value = (e.nativeEvent.layout.width - PAD * 2) / HOME_TABS.length;
                 }}
               >
                 <Animated.View style={[local.marker, { backgroundColor: c.well }, marker]} />
-                {TABS.map((id) => (
+                {HOME_TABS.map((id) => (
                   <Tab
                     key={id}
                     id={id}
                     at={at}
-                    label={id === "waiting" ? t.home.title : t.todos.title}
-                    count={id === "waiting" ? waiting : 0}
+                    label={labels[id]}
+                    count={id === "waiting" ? waiting : id === "chat" ? chatAttention : 0}
+                    dot={id === "chat" ? chatDot : null}
                     selected={tab === id}
                     onPress={() => {
                       if (id !== tab) native.haptic("step");
@@ -177,28 +194,15 @@ export function Dock({
             </View>
           </Animated.View>
         </GestureDetector>
-        <Press onPress={onChat} label={t.chat.title} selected={chatOpen}>
-          {(pressed) => (
-            <View
-              style={[
-                local.bar,
-                local.chat,
-                { backgroundColor: pressed ? c.held : c.float, borderColor: c.floatLine, boxShadow: c.floatShadow },
-              ]}
-            >
-              <Icon name="chat" size={23} color={chatOpen ? c.brandInk : c.ink} />
-            </View>
-          )}
-        </Press>
       </View>
     </>
   );
 }
 
 const local = StyleSheet.create({
-  wrap: { position: "absolute", left: 16, right: 16, flexDirection: "row", justifyContent: "space-between", gap: 12 },
+  wrap: { position: "absolute", left: 16, right: 16, flexDirection: "row", justifyContent: "center" },
   fade: { position: "absolute", left: 0, right: 0, bottom: 0 },
-  tabsWrap: { flex: 1, maxWidth: 232 },
+  tabsWrap: { flex: 1, maxWidth: 320 },
   bar: { height: HEIGHT, borderRadius: HEIGHT / 2, borderWidth: StyleSheet.hairlineWidth },
   tabs: { flex: 1, flexDirection: "row", padding: PAD },
   marker: { position: "absolute", left: PAD, top: PAD, bottom: PAD, borderRadius: HEIGHT / 2 },
@@ -218,5 +222,14 @@ const local = StyleSheet.create({
     justifyContent: "center",
   },
   badgeText: { fontSize: 12, lineHeight: 16 },
-  chat: { width: HEIGHT, alignItems: "center", justifyContent: "center" },
+  dot: {
+    position: "absolute",
+    top: -1,
+    left: "50%",
+    marginLeft: 8,
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    borderWidth: 1.5,
+  },
 });

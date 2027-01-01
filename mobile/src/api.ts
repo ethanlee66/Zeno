@@ -103,7 +103,7 @@ export async function loadSnapshot(
   return {
     cards: parseCards(cardsReply.body.proposals),
     permissions: parsePermissions(permissionsReply.body.permissions, startedAt),
-    topics: topicsReply?.status === 200 ? parseTopics(topicsReply.body.sessions) : (before.topics ?? []),
+    topics: topicsReply?.status === 200 ? parseTopics(topicsReply.body.sessions) : before.topics,
     workspaces:
       workspacesReply?.status === 200 ? parseWorkspaces(workspacesReply.body.domains) : before.workspaces,
     logo: looksReply?.status === 200 ? parseLogo(looksReply.body) : before.logo,
