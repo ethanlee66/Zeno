@@ -4,12 +4,19 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.11.4] - 2027-01-01
+
+### Added
+
+- **Ask Zeno dock tab and pinned inbox sections on the phone**: Ask Zeno moves from a floating shortcut to a third bottom dock tab with desktop-aligned pinned and day-grouped threads, nested child topics, and live status indicators. The **Waiting** tab now organizes items into Pinned, Active, Working, Snoozed, and Settled sections with local Android pin persistence, and wide screens keep Waiting and To-dos full width until an item is selected.
+
 ### Changed
 
 - **Tighter message triage filtering**: Zeno's triage prompts now explicitly filter out everyday small talk in private chats, casual whereabouts or status updates (such as telling someone where you are headed later), and already-answered messages that need no follow-up, while keeping actionable commitments, concrete appointments, deadlines, and unresolved direct requests.
 
 ### Fixed
 
+- **Windows CLI shims, Antigravity runner, and WeCom flow**: npm and pnpm `.cmd` shims on Windows now resolve directly to Node to avoid `cmd.exe` quoting issues on JSON arguments, alongside hardened Antigravity CLI/model handling and end-to-end WeCom sync, stream, and setup fixes.
 - **macOS updates recover from failed restarts**. Zeno waits for the previous process to exit, keeps a backup until the new app finishes starting, and reopens the previous version if installation fails or the new app exits during startup. Installation details are available in `~/Library/Logs/Zeno/update-install.log`.
 - **Windows restart-and-install updates no longer fail silently**: the desktop update helper now runs from `%TEMP%` instead of holding a working-directory lock on the install folder, waits for all lingering processes under the install directory to exit, preserves the current install scope (`/allusers` or `/currentuser`) and install path (`/D=`), logs to `%LOCALAPPDATA%\Zeno\update-install.log`, and falls back to the interactive installer if silent installation does not complete. The Windows NSIS installer also handles upgrades installed on a different drive than `%TEMP%`.
 - **Ask Zeno shows only its own reply drafts**: a draft that a to-do or another thread wrote while a reply was running appeared under that reply. It also kept you from adding a message to the running reply.
