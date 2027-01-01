@@ -5,9 +5,9 @@ import Animated, { FadeInDown, useAnimatedStyle } from "react-native-reanimated"
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Bones } from "../../Bones";
 import { t } from "../../i18n";
-import { MAIN, type Message } from "../../logic/chat.ts";
+import { MAIN, type Message, type Run } from "../../logic/chat.ts";
 import { isUnderway, type Child } from "../../logic/children.ts";
-import { answersOf, latestQuestion } from "../../logic/choice.ts";
+import { latestQuestion, type Asked } from "../../logic/choice.ts";
 import { Mark } from "../../Mark";
 import type { Desk, Route } from "../../nav";
 import { BAR, TopBar } from "../../Screen";
@@ -31,19 +31,83 @@ type Line =
   | { key: string; adding: string }
   | { key: string; message: Message; answer: string | null; question: Message | null; last: boolean };
 
-function linesOf(messages: Message[], adding: string[]): Line[] {
-  const answers = answersOf(messages);
-  const lines = messages.map((message, i): Line => {
-    const before = messages[i - 1];
-    return {
-      key: message.key,
-      message,
-      answer: answers[i] ?? null,
-      question: before?.role === "user" ? before : null,
-      last: i === messages.length - 1,
-    };
-  });
-  return [...lines, ...adding.map((text, i) => ({ key: `adding${i}`, adding: text }))];
+function messageCount(older: readonly Message[], messages: readonly Message[], run: Run | null): number {
+  return older.length + messages.length + (run ? 2 : 0);
+}
+
+function messageAt(
+  older: readonly Message[],
+  messages: readonly Message[],
+  run: Run | null,
+  index: number,
+): Message | undefined {
+  if (index < 0) return undefined;
+  if (index < older.length) return older[index];
+  const mid = index - older.length;
+  if (mid < messages.length) return messages[mid];
+  if (!run) return undefined;
+  const tail = mid - messages.length;
+  if (tail === 0) return run.user;
+  if (tail === 1) return run.reply;
+  return undefined;
+}
+
+/** Builds only the visible trailing window `[start, total)` while keeping exact `question`, `answer`, `last`, and `key`. */
+export function visibleLinesOf(
+  older: readonly Message[],
+  messages: readonly Message[],
+  run: Run | null,
+  adding: readonly string[],
+  start: number,
+): Line[] {
+  const totalMessages = messageCount(older, messages, run);
+  const totalRows = totalMessages + adding.length;
+  const rowStart = Math.max(0, Math.min(start, totalRows));
+  const msgStart = Math.min(rowStart, totalMessages);
+  const visibleMessages = totalMessages - msgStart;
+
+  const lines: Line[] = new Array(totalRows - rowStart);
+  let out = 0;
+
+  if (visibleMessages > 0) {
+    // `answersOf` depends only on later messages; since the visible window is always a suffix
+    // reaching the newest message, scanning backwards over `[msgStart, totalMessages)` is exact.
+    const answers = new Array<string | null>(visibleMessages);
+    let next: string | null = null;
+    for (let i = totalMessages - 1; i >= msgStart; i--) {
+      const m = messageAt(older, messages, run, i)!;
+      answers[i - msgStart] = next;
+      if (m.role === "user") next = m.text;
+    }
+    let before = msgStart > 0 ? messageAt(older, messages, run, msgStart - 1) : undefined;
+    for (let i = msgStart; i < totalMessages; i++) {
+      const m = messageAt(older, messages, run, i)!;
+      lines[out++] = {
+        key: m.key,
+        message: m,
+        answer: answers[i - msgStart] ?? null,
+        question: before?.role === "user" ? before : null,
+        last: i === totalMessages - 1,
+      };
+      before = m;
+    }
+  }
+
+  const addStart = Math.max(0, rowStart - totalMessages);
+  for (let i = addStart; i < adding.length; i++) {
+    lines[out++] = { key: `adding${i}`, adding: adding[i]! };
+  }
+  return lines;
+}
+
+/** Same result as `latestQuestion([...older, ...messages])` without copying the full history. */
+export function latestQuestionIn(older: readonly Message[], messages: readonly Message[]): Asked | null {
+  const recent = latestQuestion(messages);
+  if (recent || !older.length) return recent;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "user") return null;
+  }
+  return latestQuestion(older);
 }
 
 const NO_CHILDREN: Child[] = [];
@@ -105,11 +169,8 @@ export function ChatScreen({
   const chat = useChat(route.id, route.domain ?? "all", online, active);
   const { state } = chat;
   const adder = useAddFiles(chat.tray, chat.files);
-  const shown = useMemo(
-    () => [...state.older, ...state.messages, ...(state.run ? [state.run.user, state.run.reply] : [])],
-    [state.older, state.messages, state.run],
-  );
-  const lines = useMemo(() => linesOf(shown, state.adding), [shown, state.adding]);
+  const totalMessages = messageCount(state.older, state.messages, state.run);
+  const totalRows = totalMessages + state.adding.length;
 
   const [hasLive, setHasLive] = useState(false);
   // What Zeno makes or asks for has its own screen, which reads the list.
@@ -137,7 +198,10 @@ export function ChatScreen({
     if (hasRun || state.messages.length > 0) void readTopics();
   }, [active, isMain, hasRun, state.messages.length, readTopics]);
   const canAnswer = canSend && !state.run;
-  const openQuestion = useMemo(() => (canAnswer ? latestQuestion(shown) : null), [canAnswer, shown]);
+  const openQuestion = useMemo(
+    () => (canAnswer ? latestQuestionIn(state.older, state.messages) : null),
+    [canAnswer, state.older, state.messages],
+  );
   const questions = useQuestions(
     openQuestion,
     !chat.tray.canSend,
@@ -151,7 +215,55 @@ export function ChatScreen({
   const plans = useChatPlans(children, writing, !state.run && !asked && state.loaded === true);
   const onDecided = useCallback(() => void readTopics(), [readTopics]);
   const onSend = canSend && !state.run ? chat.send : null;
-  const again = (q: Message | null) => (onSend && q ? () => onSend(q.text, q.files) : undefined);
+  const lastQuestion = useMemo(() => {
+    const before = totalMessages >= 2 ? messageAt(state.older, state.messages, state.run, totalMessages - 2) : undefined;
+    return before?.role === "user" ? before : null;
+  }, [state.older, state.messages, state.run, totalMessages]);
+  const lastAgain = useMemo(
+    () => (onSend && lastQuestion ? () => onSend(lastQuestion.text, lastQuestion.files) : undefined),
+    [onSend, lastQuestion],
+  );
+  const askingKey = questions !== null ? (openQuestion?.key ?? null) : null;
+  const renderRows = useCallback(
+    (start: number) =>
+      visibleLinesOf(state.older, state.messages, state.run, state.adding, start).map((line) =>
+        "adding" in line ? (
+          <Adding key={line.key} text={line.adding} />
+        ) : (
+          <MessageView
+            key={line.key}
+            message={line.message}
+            answer={line.answer}
+            question={line.question?.text ?? null}
+            session={route.id}
+            canEdit={canSend}
+            onPickReply={canSend ? chat.pickReply : undefined}
+            data={inbox.data}
+            topics={line.message.helpers.length ? children : undefined}
+            asking={askingKey !== null && line.key === askingKey}
+            onOpen={nav.push}
+            onSend={line.last ? onSend : null}
+            onAgain={line.last ? lastAgain : undefined}
+            fresh={line.message.key === state.run?.user.key}
+          />
+        ),
+      ),
+    [
+      state.older,
+      state.messages,
+      state.run,
+      state.adding,
+      route.id,
+      canSend,
+      chat.pickReply,
+      inbox.data,
+      children,
+      askingKey,
+      nav.push,
+      onSend,
+      lastAgain,
+    ],
+  );
   const bar = (
     <TopBar
       title={isMain ? t.chat.title : state.title || t.chat.newTopic}
@@ -210,40 +322,20 @@ export function ChatScreen({
   // Not around a plan: dictating a change to that one must not put the next one aside.
   if (!plans.open) input = <Dictating value={setDictating}>{input}</Dictating>;
   const thread = (end: number) => {
-    if (!lines.length && state.loaded === null) return <ThreadBones />;
+    if (!totalRows && state.loaded === null) return <ThreadBones />;
     // The page is there from the start, so it knows about a keyboard that is up before the first message.
     return (
       <>
         <Thread
+          key={route.id}
           end={end}
           jump={state.run?.user.key}
           onEarlier={state.earlier === "none" ? undefined : chat.loadEarlier}
           earlier={state.earlier === "loading" || state.earlier === "failed" ? state.earlier : undefined}
-        >
-          {lines.map((line) =>
-            "adding" in line ? (
-              <Adding key={line.key} text={line.adding} />
-            ) : (
-              <MessageView
-                key={line.key}
-                message={line.message}
-                answer={line.answer}
-                question={line.question?.text ?? null}
-                session={route.id}
-                canEdit={canSend}
-                onPickReply={canSend ? chat.pickReply : undefined}
-                data={inbox.data}
-                topics={line.message.helpers.length ? children : undefined}
-                asking={questions !== null && line.key === openQuestion?.key}
-                onOpen={nav.push}
-                onSend={line.last ? onSend : null}
-                onAgain={line.last ? again(line.question) : undefined}
-                fresh={line.message.key === state.run?.user.key}
-              />
-            ),
-          )}
-        </Thread>
-        {!lines.length && state.loaded && <Blank end={end} onIdea={onSend} />}
+          total={totalRows}
+          render={renderRows}
+        />
+        {!totalRows && state.loaded && <Blank end={end} onIdea={onSend} />}
       </>
     );
   };

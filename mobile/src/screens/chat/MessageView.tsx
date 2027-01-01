@@ -74,9 +74,11 @@ function Bubble({
   );
 }
 /** Sent into a reply that is being written, not taken in yet. */
-export const Adding = ({ hint = t.chat.adding, ...said }: ComponentProps<typeof Bubble>): ReactNode => (
-  <Bubble {...said} hint={hint} />
-);
+export const Adding = ({ hint, ...said }: ComponentProps<typeof Bubble>): ReactNode => {
+  // Subscribe to theme/locale context so cached row elements re-evaluate `t.chat.adding` on locale change.
+  useTheme();
+  return <Bubble {...said} hint={hint === undefined ? t.chat.adding : hint} />;
+};
 
 function StepMark({ step }: { step: Step }) {
   const c = useTheme();
@@ -253,7 +255,7 @@ function StepRow({ step }: { step: Step }) {
 }
 
 /** What Zeno did for the reply: one live checklist (if any) + one summary/live line, expandable per step. */
-function Steps({ steps, running, failed }: { steps: Step[]; running: boolean; failed: boolean }) {
+const Steps = memo(function Steps({ steps, running, failed }: { steps: Step[]; running: boolean; failed: boolean }) {
   const c = useTheme();
   const plan = useMemo(() => latestPlan(steps, running), [steps, running]);
   const shown = useMemo(() => visibleSteps(steps, Boolean(plan)), [steps, plan]);
@@ -302,7 +304,7 @@ function Steps({ steps, running, failed }: { steps: Step[]; running: boolean; fa
       )}
     </View>
   );
-}
+});
 
 /** Something that was made during the reply and has a screen of its own. */
 function Made({ title, state, waiting, onPress }: { title: string; state: string; waiting: boolean; onPress: () => void }) {
