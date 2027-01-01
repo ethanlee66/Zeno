@@ -26,7 +26,7 @@ use std::{
 const ROW_DOC: &str = "msg:";
 /// Channels of [`query_history`].
 pub fn channels() -> Vec<&'static str> {
-    ["all", "wechat", "feishu"].into_iter().chain(chat_rows::KINDS.iter().map(|k| k.kind)).chain(["todo", "main_chat", "chat", "memory", "notes"]).collect()
+    ["all", "wechat", "feishu", "wecom"].into_iter().chain(chat_rows::KINDS.iter().map(|k| k.kind)).chain(["todo", "main_chat", "chat", "memory", "notes"]).collect()
 }
 
 const NOTES_SCAN_COOLDOWN_SECS: u64 = 15;
@@ -232,6 +232,16 @@ fn parse_structured_rows(
                 ts: util::first_str(&item, &["create_time", "received_at"]).unwrap_or("").into(),
                 body: mask_full(&content), direction: msg_direction(&item), chat_id: String::new(), own_text: own_text(&item, &content), chat_type: String::new(),
             }),
+            "wecom" => {
+                if s(&item["source_tag"]) == "event" { return None; }
+                Some(DocRow {
+                    doc_id: if mid.is_empty() { format!("wecom:{domain}:{rel}:{idx}") } else { format!("wecom:{domain}:{mid}") },
+                    domain: domain.into(), channel: "wecom".into(), title: s(&item["chat_name"]), sender: s(&item["sender"]),
+                    ts: util::first_str(&item, &["received_at", "create_time"]).unwrap_or("").into(),
+                    body: mask_full(&content), direction: msg_direction(&item), chat_id: s(&item["chat_id"]), own_text: own_text(&item, &content),
+                    chat_type: s(&item["chat_type"]),
+                })
+            }
             // Emoji codes alone say nothing about the owner's tone.
             _ => chat_rows::of_kind(kind).filter(|_| !mid.is_empty()).map(|k| DocRow {
                 doc_id: format!("{ROW_DOC}{domain}:{mid}"), domain: domain.into(), channel: k.kind.into(), title: s(&item["chat_name"]), sender: s(&item["sender"]),
@@ -406,6 +416,7 @@ fn collect_candidate_files(root: &Path, reg: &crate::base::config::Domains) -> V
     push_dir_files(&mut out, root.join("inbox/wechat"), "", "wechat", |n, _| n.starts_with("processed-") && n.ends_with(".jsonl"));
     for d in &reg.domains {
         push_dir_files(&mut out, root.join(&d.inbox).join("feishu"), &d.id, "feishu", |n, _| n.ends_with(".jsonl"));
+        push_dir_files(&mut out, root.join(&d.inbox).join("wecom"), &d.id, "wecom", |n, _| n.starts_with("events-") && n.ends_with(".jsonl"));
         for k in chat_rows::KINDS {
             for dir in chat_rows::dirs(root, &d.inbox, k) { out.extend(chat_rows::day_files(&dir, None).into_iter().map(|p| (p, d.id.clone(), k.kind.to_string()))); }
         }
@@ -463,7 +474,7 @@ fn sync_index_on(root: &Path, conn: &mut Connection, force_notes: bool) -> Resul
             .and_then(|stem| util::first(r"(\d{4}-\d{2}(?:-\d{2})?)", stem).map(|m| m.groups[1].clone()))
             .unwrap_or_default();
         let rows = match kind.as_str() {
-            k if matches!(k, "wechat" | "feishu") || chat_rows::of_kind(k).is_some() => parse_structured_rows(root, &path, k, &domain, &reg),
+            k if matches!(k, "wechat" | "feishu" | "wecom") || chat_rows::of_kind(k).is_some() => parse_structured_rows(root, &path, k, &domain, &reg),
             other => parse_markdown_chunks(root, &path, &domain, other, &ts_hint),
         };
         dirty.push(Dirty { path: rel, mtime, size, rows, append: false });
@@ -595,7 +606,11 @@ pub fn lookup_source_id(root: &Path, source_id: &str) -> Result<Vec<IndexedMessa
     if sid.is_empty() { return Ok(vec![]); }
     with_db(root, |conn| {
         let suffix = format!(":{sid}");
-        let (channel, prefix) = chat_rows::of_id(sid).map_or(("feishu", "feishu:"), |k| (k.kind, ROW_DOC));
+        let (channel, prefix) = if sid.starts_with("wecom:") {
+            ("wecom", "wecom:")
+        } else {
+            chat_rows::of_id(sid).map_or(("feishu", "feishu:"), |k| (k.kind, ROW_DOC))
+        };
         let sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM docs WHERE doc_id = ?1 \
              UNION \
@@ -636,7 +651,7 @@ pub fn recent_in_chat(root: &Path, domain: &str, chat: &str, limit: usize) -> Re
     if chat.is_empty() || domain.trim().is_empty() || domain == "all" { return Ok(vec![]); }
     with_db(root, |conn| {
         let kinds: String = chat_rows::KINDS.iter().map(|k| format!(", '{}'", k.kind)).collect();
-        let sql = format!("SELECT {MESSAGE_COLUMNS} FROM docs WHERE domain = ?1 AND channel IN ('wechat', 'feishu'{kinds}) AND (title = ?2 OR sender = ?2) ORDER BY ts DESC LIMIT ?3");
+        let sql = format!("SELECT {MESSAGE_COLUMNS} FROM docs WHERE domain = ?1 AND channel IN ('wechat', 'feishu', 'wecom'{kinds}) AND (title = ?2 OR sender = ?2) ORDER BY ts DESC LIMIT ?3");
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let mut rows = message_rows(&mut stmt, params![domain, chat, limit.clamp(1, 50) as i64])?;
         rows.reverse();
@@ -951,5 +966,40 @@ mod tests {
         assert!(hits[0].title.contains("Gateway Design") && hits[0].title.contains("#arch"));
         assert!(query_history(root.path(), &HistoryQuery { domain: "personal".into(), query: "canary".into(), channel: Some("notes".into()), limit: 10, ..Default::default() }).unwrap().is_empty());
         assert_eq!(query_history(root.path(), &HistoryQuery { domain: "personal".into(), query: "pour-over".into(), channel: Some("notes".into()), limit: 10, ..Default::default() }).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn wecom_realtime_events_are_indexed_searchable_and_isolated_by_domain() {
+        let root = work_root();
+        util::append_jsonl(&root.path().join("inbox/work/wecom/events-2026-12-31.jsonl"), &[
+            json!({
+                "id": "wecom:m_search_1", "chat_id": "wr_1", "chat_name": "企微发版群", "chat_type": "group",
+                "sender": "Alice", "direction": "in", "source_tag": "at_me",
+                "received_at": "2026-12-31T14:00:00+08:00", "content": "@Bot 确认 Windows 打包签名"
+            }),
+            json!({
+                "id": "wecom:evt:req_9", "chat_id": "dm:bob", "chat_name": "Bob", "chat_type": "p2p",
+                "sender": "Bob", "direction": "in", "source_tag": "event",
+                "received_at": "2026-12-31T14:05:00+08:00", "content": "[事件:enter_chat]"
+            }),
+        ]).unwrap();
+
+        let hits = query_history(root.path(), &HistoryQuery {
+            domain: "work".into(), query: "打包签名".into(), channel: Some("wecom".into()), limit: 10, ..Default::default()
+        }).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].domain.as_str(), hits[0].channel.as_str()), ("work", "wecom"));
+        // System event rows are excluded from search index.
+        assert!(query_history(root.path(), &HistoryQuery {
+            domain: "work".into(), query: "enter_chat".into(), channel: Some("wecom".into()), limit: 10, ..Default::default()
+        }).unwrap().is_empty());
+        // Domain wall holds.
+        assert!(query_history(root.path(), &HistoryQuery {
+            domain: "personal".into(), query: "打包签名".into(), channel: Some("wecom".into()), limit: 10, ..Default::default()
+        }).unwrap().is_empty());
+        // Direct lookup by source ID works.
+        let looked = lookup_source_id(root.path(), "wecom:m_search_1").unwrap();
+        assert_eq!(looked.len(), 1);
+        assert_eq!(looked[0].chat, "企微发版群");
     }
 }

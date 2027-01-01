@@ -13,7 +13,7 @@ use super::{
 use crate::{
     base::{events::redact, runtime, util::{self, Result, first_str, s}},
     data::{git_tools, records::runner::ManagedSessionMeta},
-    engines::brain::providers::{self, agy::{MODELS, efforts_of, extract_denied_actions, find_binary, launch_effort, normalize_selection, probe_cli_models, runner_cfg}, model_list::CliModel},
+    engines::brain::providers::{self, agy::{MODELS, efforts_of_probed, extract_denied_actions, find_binary, launch_effort, normalize_selection, probe_cli_models, runner_cfg}, model_list::CliModel},
 };
 use serde_json::{Value, json};
 use std::{
@@ -29,14 +29,20 @@ fn effort_option(values: Vec<String>) -> Option<ModelOptionDesc> {
     (!values.is_empty()).then(|| ModelOptionDesc { id: "effort".into(), label: "思考深度".into(), values, default })
 }
 
-fn push_model(list: &mut Vec<ModelEntry>, id: &str, label: Option<&str>, listed: &[CliModel]) {
+fn push_model(list: &mut Vec<ModelEntry>, id: &str, label: Option<&str>, listed: &[CliModel], efforts_probed: bool) {
     let clean = id.trim();
     if clean.is_empty() || !valid_model_token(clean) || list.iter().any(|m| m.id == clean) { return; }
-    list.push(ModelEntry { id: clean.into(), label: trim_opt(label).unwrap_or(clean).into(), option: effort_option(efforts_of(listed, clean)) });
+    list.push(ModelEntry { id: clean.into(), label: trim_opt(label).unwrap_or(clean).into(), option: effort_option(efforts_of_probed(listed, efforts_probed, clean)) });
 }
 
-fn discover_cli_models(root: &Path, bin: &Path) -> Vec<CliModel> {
-    if cfg!(test) { probe_cli_models(root, bin) } else { MODELS.discover(root, bin) }
+fn discover_cli_models(root: &Path, bin: &Path) -> (Vec<CliModel>, bool) {
+    if cfg!(test) {
+        let list = probe_cli_models(root, bin);
+        let probed = !list.is_empty();
+        (list, probed)
+    } else {
+        MODELS.discover_probed(root, bin)
+    }
 }
 
 /// Session-scoped `--settings` JSON: full access.
@@ -303,9 +309,20 @@ pub fn execute_turn(
             }
         }
     }
-    let out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
+    let mut out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
         runtime::run_controlled(root, &args, 0.0, Some(&cwd), Some(&stdin_payload), &env, strip_env, ctl)
     });
+    if out.code != 0
+        && out.code != runtime::CANCELLED_EXIT_CODE
+        && providers::agy::effort_unsupported_error(&out.stderr, &out.stdout)
+    {
+        let listed = MODELS.known(root, &bin);
+        if let Some(retry_args) = providers::agy::retry_args_without_unsupported_effort(&args, &listed) {
+            out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
+                runtime::run_controlled(root, &retry_args, 0.0, Some(&cwd), Some(&stdin_payload), &env, strip_env, ctl)
+            });
+        }
+    }
     if let Some((ws_mcp, had_dir)) = temp_mcp_cfg {
         runtime::unregister_cleanup_file(&ws_mcp);
         let _ = fs::remove_file(&ws_mcp);
@@ -425,12 +442,12 @@ impl TaskRunner for AgyRunner {
     fn list_models(&self, root: &Path) -> ModelCatalog {
         let bin = find_binary(root).ok();
         let available = bin.is_some();
-        let listed = bin.map(|b| discover_cli_models(root, &b)).unwrap_or_default();
+        let (listed, efforts_probed) = bin.map(|b| discover_cli_models(root, &b)).unwrap_or_default();
         let mut models = vec![];
         for item in runner_cfg(root)["models"].as_array().into_iter().flatten() {
-            push_model(&mut models, &normalize_selection(&s(item), "").0, None, &listed);
+            push_model(&mut models, &normalize_selection(&s(item), "").0, None, &listed, efforts_probed);
         }
-        for m in &listed { push_model(&mut models, &m.id, Some(&m.label), &listed); }
+        for m in &listed { push_model(&mut models, &m.id, Some(&m.label), &listed, efforts_probed); }
         if models.is_empty() {
             for (slug, lbl) in [
                 ("gemini-4-neon", "Gemini 4 Neon"),
@@ -440,10 +457,10 @@ impl TaskRunner for AgyRunner {
                 ("claude-opus-5-5", "Claude Opus 5.5"),
                 ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
             ] {
-                push_model(&mut models, slug, Some(lbl), &listed);
+                push_model(&mut models, slug, Some(lbl), &listed, efforts_probed);
             }
         }
-        if listed.is_empty() { for id in saved_default_models(root, "agy") { push_model(&mut models, &id, None, &listed); } }
+        if listed.is_empty() { for id in saved_default_models(root, "agy") { push_model(&mut models, &id, None, &listed, efforts_probed); } }
         ModelCatalog {
             available,
             default: None,
@@ -478,7 +495,7 @@ impl TaskRunner for AgyRunner {
 #[cfg(test)]
 mod model_tests {
     use super::*;
-    use crate::engines::brain::providers::agy::{lower_effort, parse_cli_models};
+    use crate::engines::brain::providers::agy::{efforts_of, lower_effort, parse_cli_models};
     use std::collections::BTreeMap;
 
     fn m(id: &str, label: &str, efforts: &[&str]) -> CliModel {

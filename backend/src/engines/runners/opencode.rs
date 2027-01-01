@@ -127,7 +127,9 @@ pub(crate) fn session_config(root: &Path, meta: &ManagedSessionMeta) -> Option<V
         cfg["mcp"] = json!({"zeno": {"type": "local", "command": cmd, "enabled": true}});
     }
     if let Some(dir) = meta.own_session_dir() {
-        cfg["permission"] = json!({"external_directory": {format!("{}/**", dir.display()): "allow"}});
+        let glob_dir = dir.to_string_lossy().replace('\\', "/");
+        let glob_dir = glob_dir.trim_end_matches('/');
+        cfg["permission"] = json!({"external_directory": {format!("{glob_dir}/**"): "allow"}});
     }
     cfg.as_object().is_some_and(|o| !o.is_empty()).then_some(cfg)
 }
@@ -194,11 +196,11 @@ pub fn execute_turn_with_env(
     let (mut extra_env, strip_env) = super::session_env_and_strip_for_meta(root, meta);
     if let Some(extra) = transient_env {
         for (k, v) in extra {
-            extra_env.insert(k.clone(), v.clone());
+            runtime::env_set(&mut extra_env, k.clone(), v.clone());
         }
     }
     if std::env::var_os("OPENCODE_CONFIG_CONTENT").is_none() && let Some(cfg) = session_config(root, meta) {
-        extra_env.insert("OPENCODE_CONFIG_CONTENT".into(), cfg.to_string());
+        runtime::env_set(&mut extra_env, "OPENCODE_CONFIG_CONTENT", cfg.to_string());
     }
     let out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
         runtime::run_controlled(root, &args, 0.0, Some(&cwd), None, &extra_env, strip_env, ctl)

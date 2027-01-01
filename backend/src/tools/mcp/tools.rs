@@ -834,7 +834,24 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
             "wecom" => {
                 let doc = util::read_json(&base.join("wecom_api.json"));
                 let (wc_todos, wc_approvals) = tracker.ingest_wecom(&col.config, &doc);
-                let (wc_events, wc_rem) = filter(array(&doc["events"]).to_vec(), "wecom");
+                let cutoff = chrono::Local::now().fixed_offset() - chrono::Duration::hours(hours as i64);
+                let mut by_id = indexmap::IndexMap::new();
+                for row in array(&doc["events"]).iter().filter(|r| {
+                    crate::base::events::parse_time(&r["received_at"]).is_none_or(|t| t >= cutoff)
+                }) {
+                    let id = s(&row["id"]);
+                    if !id.is_empty() { by_id.insert(id, row.clone()); }
+                }
+                // Live daily JSONL takes precedence over the older `wecom_api.json` snapshot.
+                for row in inbox_rows::wecom_rows(&api.root, &col.out_rel(), hours as i64) {
+                    let id = s(&row["id"]);
+                    if !id.is_empty() { by_id.insert(id, row); }
+                }
+                let mut merged: Vec<Value> = by_id.into_values().collect();
+                // Sort oldest-first so `overview::last` retains the newest events.
+                merged.sort_by_key(|r| s(&r["received_at"]));
+                let (wc_events, wc_rem) = filter(merged, "wecom");
+                rows_remaining += wc_rem;
                 collectors["wecom"] = json!({
                     "api_status": s(&doc["api_status"]), "stale": doc["stale"] == true, "errors": array(&doc["errors"]),
                     "warnings": array(&doc["warnings"]), "stream_enabled": doc["stream_enabled"] == true,

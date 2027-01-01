@@ -241,7 +241,7 @@ async function loadPlaywright() {
     path.join(REPO_ROOT, "desktop"),
   ];
   for (const cmd of ["npm", "pnpm"]) {
-    const res = spawnSync(cmd, ["root", "-g"], { encoding: "utf8", timeout: 3000 });
+    const res = spawnSync(IS_WIN ? `${cmd}.cmd` : cmd, ["root", "-g"], { encoding: "utf8", timeout: 3000, shell: IS_WIN });
     if (res.status === 0 && res.stdout.trim()) {
       searchBases.push(res.stdout.trim());
     }
@@ -331,6 +331,19 @@ async function runBrowserCheck(baseUrl, screenshotDir) {
   }
 }
 
+function killProcessTreeSync(child) {
+  if (!child || child.exitCode !== null) return;
+  if (IS_WIN && child.pid) {
+    spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    return;
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // ignore
+  }
+}
+
 async function stopChildProcess(child) {
   if (!child || child.exitCode !== null) return;
   await new Promise((resolve) => {
@@ -343,6 +356,11 @@ async function stopChildProcess(child) {
       }
     };
     child.once("exit", done);
+    if (IS_WIN && child.pid) {
+      spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+      const killTimer = setTimeout(done, 1500);
+      return;
+    }
     const killTimer = setTimeout(() => {
       if (child.exitCode === null) {
         try {
@@ -399,15 +417,9 @@ async function main() {
   const cleanupSync = () => {
     if (cleaned) return;
     cleaned = true;
-    if (child && child.exitCode === null) {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
-    }
+    killProcessTreeSync(child);
     try {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
     } catch {
       // ignore
     }
@@ -418,7 +430,7 @@ async function main() {
     cleaned = true;
     await stopChildProcess(child);
     try {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
     } catch {
       // ignore
     }
@@ -486,8 +498,9 @@ async function main() {
     assert(infoRes.json.demo === true, "Expected demo=true in /api/settings/info");
     const reportedRoot = typeof infoRes.json.data_root === "string" ? infoRes.json.data_root : "";
     const normalizedRoot = reportedRoot ? fs.realpathSync(reportedRoot) : "";
+    const cmp = (p) => (IS_WIN ? p.toLowerCase() : p);
     assert(
-      normalizedRoot.startsWith(realDemoTmp + path.sep),
+      cmp(normalizedRoot).startsWith(cmp(realDemoTmp + path.sep)),
       `Isolation violation: data_root (${reportedRoot}) is outside isolated temp dir (${realDemoTmp})`,
     );
     assert(infoRes.json.domains_count >= 3, `Expected >= 3 demo domains, got ${infoRes.json.domains_count}`);

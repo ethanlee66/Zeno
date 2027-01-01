@@ -100,8 +100,10 @@ pub fn open_local_file(body: &Value) -> Http {
     {
         use std::os::windows::process::CommandExt as _;
         // explorer opens with the default app, without a shell (`&` / `^` stay literal) or a console window. It splits
-        // its own command line on commas, so the path is always quoted by hand (Windows paths cannot contain `"`).
-        let quoted = format!("\"{}\"", resolved.display());
+        // its own command line on commas, so the path is always quoted by hand (Windows paths cannot contain `"`),
+        // and forward slashes are normalized to backslashes so `/select,"..."` resolves reliably.
+        let win_path = resolved.to_string_lossy().replace('/', "\\");
+        let quoted = format!("\"{win_path}\"");
         let arg = if reveal { format!("/select,{quoted}") } else { quoted };
         let res = Command::new("explorer").raw_arg(arg).spawn();
         match res {
@@ -173,7 +175,55 @@ pub fn pick_local_dir(body: &Value) -> Http {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let start = default_dir.as_deref().map(|p| p.to_string_lossy().replace('/', "\\")).unwrap_or_default();
+        let ps = std::env::var_os("SystemRoot")
+            .or_else(|| std::env::var_os("WINDIR"))
+            .map(|r| std::path::PathBuf::from(r).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| std::path::PathBuf::from("powershell.exe"));
+        let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = $env:ZENO_PICK_PROMPT
+if ($env:ZENO_PICK_DEFAULT -and (Test-Path -LiteralPath $env:ZENO_PICK_DEFAULT)) {
+  $dlg.SelectedPath = $env:ZENO_PICK_DEFAULT
+}
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$res = $dlg.ShowDialog($owner)
+$owner.Dispose()
+if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) {
+  [Console]::Out.Write($dlg.SelectedPath)
+  exit 0
+}
+exit 1
+"#;
+        let mut cmd = Command::new(ps);
+        cmd.args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+            .env("ZENO_PICK_PROMPT", &prompt)
+            .env("ZENO_PICK_DEFAULT", &start)
+            .stdin(Stdio::null());
+        crate::base::platform::configure_child(&mut cmd);
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let trimmed = if raw.len() > 3 { raw.trim_end_matches(['\\', '/']).to_string() } else { raw };
+                if trimmed.is_empty() { (200, json!({"ok": true, "canceled": true})) }
+                else { (200, json!({"ok": true, "canceled": false, "path": trimmed})) }
+            }
+            Ok(out) if out.status.code() == Some(1) => (200, json!({"ok": true, "canceled": true})),
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                crate::base::http::error(500, if err.is_empty() { "打开目录选择器失败".into() } else { format!("打开目录选择器失败：{err}") })
+            }
+            Err(e) => crate::base::http::error(500, format!("调用系统目录选择器失败：{e}")),
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let start = default_dir.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let try_zenity = || {

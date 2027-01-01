@@ -47,10 +47,12 @@ fn push_unique_model(models: &mut Vec<String>, id: &str) {
 
 fn discover_provider_models(root: &Path, p: &ProviderSpec, found: Option<&Path>, cfg: &BrainConfig) -> ProviderModels {
     let is_dynamic_cli = matches!(p.id, "agy" | "claude" | "codex");
-    let listed = if is_dynamic_cli {
-        found.map(|bin| model_cache::discover_provider(root, p.id, bin)).unwrap_or_default()
+    let (listed, efforts_probed) = if p.id == "agy" {
+        found.map(|bin| agy::MODELS.discover_probed(root, bin)).unwrap_or_default()
+    } else if is_dynamic_cli {
+        (found.map(|bin| model_cache::discover_provider(root, p.id, bin)).unwrap_or_default(), false)
     } else {
-        vec![]
+        (vec![], false)
     };
 
     let has_reported_efforts = listed.iter().any(|m| !m.efforts.is_empty());
@@ -67,7 +69,7 @@ fn discover_provider_models(root: &Path, p: &ProviderSpec, found: Option<&Path>,
             labels.entry(id.to_string()).or_insert_with(|| label.to_string());
         }
         if p.id == "agy" {
-            efforts.entry(id.to_string()).or_insert_with(|| filter_brain_efforts(&agy::efforts_of(&listed, id)));
+            efforts.entry(id.to_string()).or_insert_with(|| filter_brain_efforts(&agy::efforts_of_probed(&listed, efforts_probed, id)));
         } else if has_reported_efforts {
             efforts.entry(id.to_string()).or_insert_with(|| filter_brain_efforts(&m.efforts));
         }
@@ -90,7 +92,7 @@ fn discover_provider_models(root: &Path, p: &ProviderSpec, found: Option<&Path>,
             let saved = if p.id == "agy" { agy::normalize_selection(saved_raw, "").0 } else { saved_raw.to_string() };
             if !saved.is_empty() && !models.iter().any(|m| m == &saved) {
                 models.push(saved.clone());
-                if p.id == "agy" && agy::efforts_of(&listed, &saved).is_empty() {
+                if p.id == "agy" && agy::efforts_of_probed(&listed, efforts_probed, &saved).is_empty() {
                     efforts.insert(saved, vec![]);
                 }
             }

@@ -52,6 +52,20 @@ fn rand_bytes<const N: usize>() -> Result<[u8; N]> {
     Ok(b)
 }
 
+fn connect_any(host: &str, port: u16, addrs: &[std::net::SocketAddr], timeout: Duration) -> Result<TcpStream> {
+    if addrs.is_empty() {
+        return Err(format!("cannot resolve {host}"));
+    }
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(addr, timeout) {
+            Ok(tcp) => return Ok(tcp),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(format!("cannot connect to {host}:{port}: {}", last_err.unwrap()))
+}
+
 fn expected_accept(key: &str) -> String {
     let mut h = Sha1::new();
     h.update(key.as_bytes());
@@ -94,10 +108,11 @@ impl WsClient {
             _ => return Err("ws_url must use wss:// (ws:// is only allowed on loopback)".into()),
         };
         let port = parsed.port_or_known_default().ok_or("ws_url missing port")?;
-        let addr = (host, port).to_socket_addrs().map_err(|e| format!("cannot resolve {host}: {e}"))?.next()
-            .ok_or_else(|| format!("cannot resolve {host}"))?;
-        let tcp = TcpStream::connect_timeout(&addr, connect_timeout)
-            .map_err(|e| format!("cannot connect to {host}:{port}: {e}"))?;
+        let addrs: Vec<std::net::SocketAddr> = (host, port)
+            .to_socket_addrs()
+            .map_err(|e| format!("cannot resolve {host}: {e}"))?
+            .collect();
+        let tcp = connect_any(host, port, &addrs, connect_timeout)?;
         tcp.set_read_timeout(Some(connect_timeout)).and_then(|_| tcp.set_write_timeout(Some(connect_timeout)))
             .map_err(|e| e.to_string())?;
         // Clone the OS socket handle so we can lower the read timeout after TLS + HTTP Upgrade complete.
@@ -319,5 +334,15 @@ pub(crate) mod testing {
         };
         assert!(quiet > 0 && text == "one two", "{quiet} {text}");
         ws.send_close();
+    }
+
+    #[test]
+    fn connect_any_falls_back_to_next_address_when_first_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let good = listener.local_addr().unwrap();
+        // Bind and immediately drop a second port to obtain a refused loopback address as the first candidate.
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let tcp = connect_any("localhost", good.port(), &[closed, good], Duration::from_secs(2)).unwrap();
+        assert_eq!(tcp.peer_addr().unwrap(), good);
     }
 }

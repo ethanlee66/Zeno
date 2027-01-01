@@ -1279,3 +1279,39 @@ fn fetch_message_attachments_stages_mail_thread_into_session_inputs_and_enforces
     let blocked = call(&mut api, "zeno_fetch_message_attachments", json!({"domain": "work", "id": reply_id}));
     assert_eq!(blocked["ok"], false, "{blocked}");
 }
+
+#[test]
+fn get_inbox_merges_live_wecom_events_keeps_newest_and_reports_truncation() {
+    let root = root_work_personal();
+    let r = root.path();
+    wjson(r, "config/sources.json", json!({"version": 2, "wechat": {"enabled": false}, "connections": [
+        {"id": "work-wecom", "kind": "wecom", "workspace": "work", "enabled": true, "config": {"stream_enabled": true, "bot_id": "bot_1"}}
+    ]}));
+    let now = chrono::Local::now().fixed_offset();
+    let fmt = |d: chrono::DateTime<chrono::FixedOffset>| d.to_rfc3339();
+    let old_ts = fmt(now - chrono::Duration::hours(48));
+    let t1 = fmt(now - chrono::Duration::minutes(30));
+    let t2 = fmt(now - chrono::Duration::minutes(20));
+    let t3 = fmt(now - chrono::Duration::minutes(5));
+    // Snapshot only has an expired event and t1 (oldest); t2 & t3 exist only in the live daily JSONL.
+    wjson(r, "inbox/work/wecom/wecom_api.json", json!({
+        "api_status": "stream_only", "stream_enabled": true,
+        "events": [
+            {"id": "wecom:old", "chat_id": "wr_1", "sender": "A", "content": "过期消息", "received_at": old_ts},
+            {"id": "wecom:m1", "chat_id": "wr_1", "sender": "A", "content": "第一条", "received_at": t1},
+        ]
+    }));
+    let today = now.format("%Y-%m-%d").to_string();
+    crate::base::util::append_jsonl(&r.join(format!("inbox/work/wecom/events-{today}.jsonl")), &[
+        json!({"id": "wecom:m2", "chat_id": "wr_1", "sender": "B", "content": "第二条", "received_at": t2}),
+        json!({"id": "wecom:m3", "chat_id": "wr_1", "sender": "C", "content": "最新一条", "received_at": t3}),
+    ]).unwrap();
+
+    let mut api = Api::new(r);
+    let out = call(&mut api, "zeno_get_inbox", json!({"domain": "work", "hours": 24, "limit": 2}));
+    assert_eq!(out["ok"], true, "{out}");
+    let evts = out["collectors"]["wecom"]["events"].as_array().unwrap();
+    let ids: Vec<&str> = evts.iter().map(|e| e["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["wecom:m2", "wecom:m3"], "expired filtered out, live JSONL merged, newest retained: {out}");
+    assert_eq!((&out["collectors"]["wecom"]["events_remaining"], &out["remaining_count"], &out["truncated"]), (&json!(1), &json!(1), &json!(true)));
+}

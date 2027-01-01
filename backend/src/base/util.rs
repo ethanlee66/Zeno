@@ -534,11 +534,27 @@ pub fn first_text<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
 pub fn default_true() -> bool { true }
 pub fn home_dir() -> PathBuf { crate::base::platform::home_dir() }
 pub fn canonicalize<P: AsRef<Path>>(path: P) -> std::io::Result<PathBuf> { crate::base::platform::canonicalize(path.as_ref()) }
+pub(crate) fn expand_home_for(home: &Path, raw: &str, windows: bool) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        if windows {
+            let base = home.to_string_lossy();
+            let base = base.trim_end_matches(['\\', '/']);
+            let tail = rest.replace('/', "\\");
+            let tail = tail.trim_start_matches('\\');
+            return if tail.is_empty() {
+                PathBuf::from(home)
+            } else if base.is_empty() {
+                PathBuf::from(tail)
+            } else {
+                PathBuf::from(format!("{base}\\{tail}"))
+            };
+        }
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
+}
 pub fn expand_home(raw: &str) -> PathBuf {
-    raw.strip_prefix("~/")
-        .or_else(|| raw.strip_prefix("~\\"))
-        .map(|r| home_dir().join(r))
-        .unwrap_or_else(|| PathBuf::from(raw))
+    expand_home_for(&home_dir(), raw, cfg!(windows))
 }
 /// [`expand_home`] that also maps a bare `~` to the home directory.
 pub fn expand(path: &str) -> PathBuf {
@@ -800,5 +816,22 @@ mod tests {
         let long = format!("HEAD-START {} TAIL-END", "middle ".repeat(800));
         let out = clip_middle(&long, 4_000);
         assert!(out.chars().count() <= 4_000 && out.contains("HEAD-START") && out.contains("TAIL-END") && out.contains("\n…\n"));
+    }
+
+    #[test]
+    fn expand_home_normalizes_separators_on_windows() {
+        let win_home = Path::new(r"C:\ZenoHome");
+        assert_eq!(
+            expand_home_for(win_home, "~/AppData/Local/agy/bin", true),
+            PathBuf::from(r"C:\ZenoHome\AppData\Local\agy\bin")
+        );
+        assert_eq!(
+            expand_home_for(win_home, r"~\.config\wecom-profiles\work", true),
+            PathBuf::from(r"C:\ZenoHome\.config\wecom-profiles\work")
+        );
+        assert_eq!(
+            expand_home_for(Path::new("/srv/zeno-home"), "~/AppData/Local/agy/bin", false),
+            PathBuf::from("/srv/zeno-home/AppData/Local/agy/bin")
+        );
     }
 }

@@ -8,10 +8,18 @@ use crate::{base::{sources, websocket::{Frame, WsClient}}, data::todos::Todos, c
 use std::{path::PathBuf, time::Instant};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+/// If no server frame (pong, callback, or WS ping/pong) arrives within 3 heartbeat cycles, treat the TCP socket
+/// as half-open (common after Windows sleep/wake) and force a reconnect.
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(90);
 const READ_POLL_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn heartbeat_stale(last_rx: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last_rx) >= HEARTBEAT_TIMEOUT
+}
 
 #[derive(Clone)]
 pub(crate) struct Spec {
+    pub connection: String,
     pub domain: String,
     pub bot_id: String,
     pub ws_url: String,
@@ -26,6 +34,7 @@ pub(crate) fn specs(root: &Path) -> Result<Vec<Spec>> {
         let bot_id = s(&c.config["bot_id"]).trim().to_string();
         if bot_id.is_empty() { return None; }
         Some(Spec {
+            connection: c.connection.clone(),
             domain: c.domain.clone(),
             bot_id,
             ws_url: wecom_ws::ws_url(&c.config),
@@ -37,6 +46,7 @@ pub(crate) fn specs(root: &Path) -> Result<Vec<Spec>> {
 
 fn worker(root: &Path, spec: &Spec) {
     let mut backoff = 3u64;
+    let mut marked: Option<Instant> = None;
     while !runtime::cancelled() {
         let Some(secret) = git::token(root, &spec.config) else {
             log_warn(root, &format!("WeCom stream ({}): missing Bot Secret in Keychain/env; retrying in 60s", spec.domain));
@@ -63,7 +73,12 @@ fn worker(root: &Path, spec: &Spec) {
         log(root, &format!("WeCom stream ({}) subscribed (bot_id={})", spec.domain, util::clip(&spec.bot_id, 24)));
         let started = Instant::now();
         let mut last_ping = Instant::now();
+        let mut last_rx = Instant::now();
         while !runtime::cancelled() {
+            if heartbeat_stale(last_rx, Instant::now()) {
+                log_warn(root, &format!("WeCom stream ({}) heartbeat timed out (no server response for {}s); reconnecting", spec.domain, HEARTBEAT_TIMEOUT.as_secs()));
+                break;
+            }
             if last_ping.elapsed() >= HEARTBEAT_INTERVAL {
                 if let Err(e) = wecom_ws::send_heartbeat(&mut ws) {
                     log_warn(root, &format!("WeCom stream ({}) heartbeat failed: {}", spec.domain, redact(&e, 160)));
@@ -73,17 +88,27 @@ fn worker(root: &Path, spec: &Spec) {
             }
             match ws.read_frame() {
                 Ok(Frame::Timeout) => continue,
-                Ok(Frame::Ping(p)) => { let _ = ws.send_pong(&p); }
-                Ok(Frame::Pong(_)) => {}
+                Ok(Frame::Ping(p)) => { last_rx = Instant::now(); let _ = ws.send_pong(&p); }
+                Ok(Frame::Pong(_)) => { last_rx = Instant::now(); }
                 Ok(Frame::Close) => {
                     log_warn(root, &format!("WeCom stream ({}) closed by server", spec.domain));
                     break;
                 }
                 Ok(Frame::Text(text)) => {
+                    last_rx = Instant::now();
                     let Ok(raw) = serde_json::from_str::<Value>(text.trim()) else { continue };
                     let Some(record) = wecom_ws::normalize_callback(&raw) else { continue };
                     if let Err(e) = util::append_jsonl(&spec.out.join(format!("events-{}.jsonl", date())), std::slice::from_ref(&record)) {
                         log_error(root, &format!("WeCom event persistence failed: {}", redact(&e, 160)));
+                        continue;
+                    }
+                    if record["source_tag"] != "event"
+                        && marked.is_none_or(|t| t.elapsed().as_secs() >= tick::DIRTY_MARK_SECS as u64)
+                    {
+                        marked = Some(Instant::now());
+                        if let Err(e) = tick::mark_sync_dirty(root, &spec.connection) {
+                            log_warn(root, &format!("WeCom event not reported to triage: {}", redact(&e, 160)));
+                        }
                     }
                 }
                 Err(e) => {
@@ -121,6 +146,13 @@ mod tests {
         ]})).unwrap();
         let list = specs(root.path()).unwrap();
         assert_eq!(list.len(), 1);
-        assert_eq!((list[0].domain.as_str(), list[0].bot_id.as_str()), ("work", "bot_work"));
+        assert_eq!((list[0].connection.as_str(), list[0].domain.as_str(), list[0].bot_id.as_str()), ("work-wecom", "work", "bot_work"));
+    }
+
+    #[test]
+    fn heartbeat_watchdog_flags_silent_half_open_connections() {
+        let base = Instant::now();
+        assert!(!heartbeat_stale(base, base + Duration::from_secs(89)));
+        assert!(heartbeat_stale(base, base + Duration::from_secs(90)));
     }
 }

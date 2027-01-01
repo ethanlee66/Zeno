@@ -89,6 +89,12 @@ export function stageResources(opts = {}) {
   return { stageDir, outBin, outWeb, stagedBins };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const isMain = (argv1, metaUrl) => {
+  if (!argv1) return false;
+  const [a, b] = [path.resolve(argv1), fileURLToPath(metaUrl)];
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+};
+
+if (isMain(process.argv[1], import.meta.url)) {
   stageResources(parseArgs(process.argv.slice(2)));
 }

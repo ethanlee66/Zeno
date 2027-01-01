@@ -200,7 +200,7 @@ export function CollectorBlock({ type, domainId, connectionId, primary, testConn
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {type !== "mail" && (
-            <Button variant="secondary" size="xs" disabled={testing || (type === "feishu" && discovery != null && !discovery.lark_cli.installed) || (type === "wecom" && discovery != null && !discovery.wecom_cli?.installed)} onClick={() => void runTest()}>
+            <Button variant="secondary" size="xs" disabled={testing || (type === "feishu" && discovery != null && !discovery.lark_cli.installed) || (type === "wecom" && value.stream_enabled !== true && discovery != null && !discovery.wecom_cli?.installed)} onClick={() => void runTest()}>
               <PlugZap className={`h-3 w-3 ${testing ? "animate-pulse" : ""}`} />{testing ? tc.testing : tc.testConnection}
             </Button>
           )}

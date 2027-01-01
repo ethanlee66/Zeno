@@ -122,9 +122,10 @@ export function useSourceSetupCard({
     }
     if (target.kind === "wecom") {
       const streamOn = savedCfg?.stream_enabled === true;
+      const botId = typeof savedCfg?.bot_id === "string" ? savedCfg.bot_id.trim() : "";
       const prof = typeof savedCfg?.profile === "string" && savedCfg.profile.trim() ? savedCfg.profile.trim() : "default";
       const cliOk = Boolean(discovery.wecom_cli?.profiles.some((p) => p.name === prof && p.authenticated));
-      const kcOk = !streamOn || Boolean(keychainService && discovery.keychain?.[keychainService]);
+      const kcOk = !streamOn || (Boolean(botId) && Boolean(keychainService && discovery.keychain?.[keychainService]));
       return (cliOk || streamOn) && kcOk;
     }
     if (target.kind === "mail") {
@@ -266,7 +267,8 @@ export function useSourceSetupCard({
     clearPoll();
     const gen = pollGenRef.current;
     try {
-      const res = kind === "feishu" ? await startFeishuInit({ name: prof }) : await startWecomInit({ profile: prof });
+      const cfgDir = typeof savedCfg?.config_dir === "string" && savedCfg.config_dir.trim() ? savedCfg.config_dir.trim() : undefined;
+      const res = kind === "feishu" ? await startFeishuInit({ name: prof }) : await startWecomInit({ profile: prof, config_dir: cfgDir });
       if (!mountedRef.current || pollGenRef.current !== gen) return;
       if (res.verification_url) setAuthUrl(res.verification_url);
       if (res.done) {

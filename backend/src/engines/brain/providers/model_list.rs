@@ -21,9 +21,28 @@ pub(crate) struct CliModel {
 }
 
 /// The last good list, kept in memory and on disk (`at`: unix seconds).
+/// `efforts_probed`: true when this entry came from a probe that recorded per-model efforts (false for legacy cache files).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct CachedModels { binary: PathBuf, at: i64, models: Vec<CliModel> }
+struct CachedModels {
+    binary: PathBuf,
+    at: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    efforts_probed: bool,
+    models: Vec<CliModel>,
+}
+
+fn same_binary_path(a: &Path, b: &Path, windows: bool) -> bool {
+    if !windows { return a == b; }
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\");
+        let trimmed = if s.len() > 3 { s.trim_end_matches('\\') } else { s.as_str() };
+        trimmed.to_ascii_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+fn same_binary(a: &Path, b: &Path) -> bool { same_binary_path(a, b, cfg!(windows)) }
 
 struct ModelCache { good: Option<CachedModels>, failed: Option<(PathBuf, i64)> }
 
@@ -41,17 +60,26 @@ impl ModelCache {
     fn record(&mut self, bin: &Path, models: Vec<CliModel>, now: i64) -> Option<&CachedModels> {
         if models.is_empty() { self.failed = Some((bin.into(), now)); return None; }
         self.failed = None;
-        Some(self.good.insert(CachedModels { binary: bin.into(), at: now, models }))
+        Some(self.good.insert(CachedModels { binary: bin.into(), at: now, efforts_probed: true, models }))
     }
+    fn lookup_with_meta(&self, bin: &Path, now: i64) -> (Vec<CliModel>, bool, CacheStep) {
+        let good = self.good.as_ref().filter(|c| same_binary(&c.binary, bin));
+        let failed = self.failed.as_ref().filter(|(b, _)| same_binary(b, bin)).map(|(_, at)| *at);
+        (
+            good.map(|c| c.models.clone()).unwrap_or_default(),
+            good.is_some_and(|c| c.efforts_probed),
+            cache_step(good.map(|c| c.at), failed, now),
+        )
+    }
+    #[cfg(test)]
     fn lookup(&self, bin: &Path, now: i64) -> (Vec<CliModel>, CacheStep) {
-        let good = self.good.as_ref().filter(|c| c.binary == bin);
-        let failed = self.failed.as_ref().filter(|(b, _)| b == bin).map(|(_, at)| *at);
-        (good.map(|c| c.models.clone()).unwrap_or_default(), cache_step(good.map(|c| c.at), failed, now))
+        let (models, _, step) = self.lookup_with_meta(bin, now);
+        (models, step)
     }
 }
 
 fn read_disk(path: &Path, bin: &Path) -> Option<CachedModels> {
-    util::read_typed::<CachedModels>(path).ok().flatten().filter(|c| c.binary == bin && !c.models.is_empty())
+    util::read_typed::<CachedModels>(path).ok().flatten().filter(|c| same_binary(&c.binary, bin) && !c.models.is_empty())
 }
 
 pub(crate) fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -72,20 +100,38 @@ impl ModelList {
     }
 
     /// Unit tests share the process, so there only the root's own disk copy counts and nothing is ever probed.
-    fn lookup(&self, root: &Path, bin: &Path) -> (Vec<CliModel>, CacheStep) {
+    fn lookup_with_meta(&self, root: &Path, bin: &Path) -> (Vec<CliModel>, bool, CacheStep) {
         let disk = || read_disk(&root.join(self.file), bin);
-        if cfg!(test) { return (disk().map(|c| c.models).unwrap_or_default(), CacheStep::Use); }
+        if cfg!(test) {
+            let d = disk();
+            return (
+                d.as_ref().map(|c| c.models.clone()).unwrap_or_default(),
+                d.as_ref().is_some_and(|c| c.efforts_probed),
+                CacheStep::Use,
+            );
+        }
         let mut cache = locked(&self.cache);
-        if cache.good.as_ref().is_none_or(|c| c.binary != bin) && let Some(good) = disk() { cache.good = Some(good); }
-        cache.lookup(bin, now_secs())
+        if cache.good.as_ref().is_none_or(|c| !same_binary(&c.binary, bin)) && let Some(good) = disk() { cache.good = Some(good); }
+        cache.lookup_with_meta(bin, now_secs())
     }
 
     /// The last good list, without refreshing it; empty = unknown.
-    pub fn known(&self, root: &Path, bin: &Path) -> Vec<CliModel> { self.lookup(root, bin).0 }
+    pub fn known(&self, root: &Path, bin: &Path) -> Vec<CliModel> { self.lookup_with_meta(root, bin).0 }
+
+    /// The last good list plus whether per-model efforts were probed (vs a legacy cache without efforts).
+    pub fn known_probed(&self, root: &Path, bin: &Path) -> (Vec<CliModel>, bool) {
+        let (models, probed, _) = self.lookup_with_meta(root, bin);
+        (models, probed)
+    }
 
     /// The last good list (empty = unknown), refreshed in the background when due.
     pub fn discover(&'static self, root: &Path, bin: &Path) -> Vec<CliModel> {
-        let (models, step) = self.lookup(root, bin);
+        self.discover_probed(root, bin).0
+    }
+
+    /// Like [`Self::discover`], also returning whether per-model efforts were probed (vs a legacy cache).
+    pub fn discover_probed(&'static self, root: &Path, bin: &Path) -> (Vec<CliModel>, bool) {
+        let (models, probed, step) = self.lookup_with_meta(root, bin);
         if step == CacheStep::Refresh && !self.refreshing.swap(true, Ordering::SeqCst) {
             let (root, bin) = (root.to_path_buf(), bin.to_path_buf());
             std::thread::spawn(move || {
@@ -96,7 +142,7 @@ impl ModelList {
                 self.refreshing.store(false, Ordering::SeqCst);
             });
         }
-        models
+        (models, probed)
     }
 }
 
@@ -127,8 +173,21 @@ mod tests {
         let root = util::test_root();
         let file = root.path().join("state/runner_models/agy.json");
         util::write_typed(&file, &good).unwrap();
-        assert_eq!(util::read_json(&file), json!({"binary": "/x/agy", "at": old, "models": [{"id": "gemini-4-neon", "label": "Gemini Neon"}]}));
+        assert_eq!(util::read_json(&file), json!({"binary": "/x/agy", "at": old, "efforts_probed": true, "models": [{"id": "gemini-4-neon", "label": "Gemini Neon"}]}));
         assert_eq!(read_disk(&file, bin).unwrap().models, list);
         assert!(read_disk(&file, Path::new("/y/agy")).is_none());
+
+        // Legacy cache files without `efforts_probed` still load with `efforts_probed == false`.
+        util::write_json(&file, &json!({"binary": "/x/agy", "at": old, "models": [{"id": "gemini-4-neon", "label": "Gemini Neon"}]})).unwrap();
+        let legacy = read_disk(&file, bin).unwrap();
+        assert!(!legacy.efforts_probed && legacy.models == list);
+
+        // Windows path comparison ignores drive/directory case and mixed slash direction.
+        assert!(same_binary_path(
+            Path::new(r"C:\ZenoHome\AppData\Local/agy/bin\agy.exe"),
+            Path::new(r"c:\zenohome\appdata\local\agy\bin\agy.exe"),
+            true,
+        ));
+        assert!(!same_binary_path(Path::new("/x/agy"), Path::new("/X/agy"), false));
     }
 }

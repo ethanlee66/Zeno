@@ -34,7 +34,7 @@ pub fn profile_name(cfg: &Value) -> String {
 pub fn resolve_config_dir(cfg: &Value) -> Option<PathBuf> {
     let explicit = s(&cfg["config_dir"]).trim().to_string();
     if !explicit.is_empty() {
-        return Some(expand_tilde(&explicit));
+        return Some(util::expand(&explicit));
     }
     let profile = profile_name(cfg);
     if profile == "default" {
@@ -46,22 +46,29 @@ pub fn resolve_config_dir(cfg: &Value) -> Option<PathBuf> {
     }
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
-    if let Some(rest) = raw.strip_prefix("~/") {
-        util::home_dir().join(rest)
-    } else if raw == "~" {
-        util::home_dir()
-    } else {
-        PathBuf::from(raw)
-    }
-}
-
 pub fn cli_extra_env(cfg: &Value) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     if let Some(dir) = resolve_config_dir(cfg) {
         env.insert("WECOM_CLI_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
     }
     env
+}
+
+fn strip_ansi(text: &str) -> String {
+    if !text.contains('\x1b') { return text.to_string(); }
+    let mut clean = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for nc in chars.by_ref() {
+                if nc.is_ascii_alphabetic() { break; }
+            }
+            continue;
+        }
+        clean.push(c);
+    }
+    clean
 }
 
 /// Runs `wecom-cli` with profile isolation and parses JSON output (supports `{ok, data}`, `{errcode, ...}`, or raw JSON).
@@ -77,8 +84,10 @@ pub fn call_with_kind(root: &Path, cfg: &Value, args: &[String], timeout: u64) -
     if out.code == 127 {
         return Err(("cli_missing", "未检测到 wecom-cli（请先运行 npm install -g @wecom/cli）".into()));
     }
-    let combined_lower = format!("{}\n{}", out.stderr, out.stdout).to_lowercase();
-    for text in [out.stdout.trim(), out.stderr.trim()] {
+    let stdout = strip_ansi(&out.stdout);
+    let stderr = strip_ansi(&out.stderr);
+    let combined_lower = format!("{stderr}\n{stdout}").to_lowercase();
+    for text in [stdout.trim(), stderr.trim()] {
         if text.is_empty() { continue; }
         let Ok(v) = serde_json::from_str::<Value>(text) else { continue };
         if v["ok"] == true {
@@ -100,9 +109,9 @@ pub fn call_with_kind(root: &Path, cfg: &Value, args: &[String], timeout: u64) -
         }
     }
     if out.code == 0 {
-        return Ok(json!({"raw": out.stdout.trim()}));
+        return Ok(json!({"raw": stdout.trim()}));
     }
-    let msg = match (out.stderr.trim(), out.stdout.trim()) {
+    let msg = match (stderr.trim(), stdout.trim()) {
         ("", "") => format!("wecom-cli rc={}", out.code),
         ("", o) => util::clip(o, 220),
         (e, _) => util::clip(e, 220),
@@ -140,9 +149,11 @@ pub fn auth_status(root: &Path, cfg: &Value) -> AuthInfo {
     if show.code == 127 {
         return AuthInfo { installed: false, authenticated: false, bot_id: String::new(), status: "cli_missing".into() };
     }
+    let show_stdout = strip_ansi(&show.stdout);
+    let show_stderr = strip_ansi(&show.stderr);
     let mut bot_id = String::new();
     let mut decided: Option<bool> = None;
-    if let Ok(doc) = serde_json::from_str::<Value>(show.stdout.trim()) {
+    if let Ok(doc) = serde_json::from_str::<Value>(show_stdout.trim()) {
         bot_id = first_str(&[&doc["bot_id"], &doc["botId"], &doc["data"]["bot_id"], &doc["data"]["botId"]]);
         let st_v = first_str(&[&doc["status"], &doc["data"]["status"]]).to_lowercase();
         if st_v == "authorized" || doc["authorized"] == true {
@@ -151,7 +162,7 @@ pub fn auth_status(root: &Path, cfg: &Value) -> AuthInfo {
             decided = Some(false);
         }
     } else {
-        let combined = format!("{}\n{}", show.stdout, show.stderr);
+        let combined = format!("{show_stdout}\n{show_stderr}");
         for line in combined.lines() {
             let trimmed = line.trim();
             let low = trimmed.to_lowercase();
@@ -173,7 +184,8 @@ pub fn auth_status(root: &Path, cfg: &Value) -> AuthInfo {
         Some(false) => (false, "unauthorized".into()),
         None => {
             let st = runtime::run_with_env(root, &runtime::strings(&["wecom-cli", "auth", "show", "--status"]), 6.0, None, None, &extra, &[]);
-            let word = st.stdout.trim().lines().last().unwrap_or("").trim().to_lowercase();
+            let st_out = strip_ansi(&st.stdout);
+            let word = st_out.trim().lines().last().unwrap_or("").trim().to_lowercase();
             let ok = st.code == 0 && word == "authorized";
             (ok, if ok { "authorized".into() } else if !word.is_empty() { word } else { "unauthorized".into() })
         }
@@ -477,7 +489,35 @@ pub fn sync_with(
 
     // If every attempted CLI call failed with a structured auth / network / cli_missing error, report a hard error
     // with deduplicated error messages so health alerts surface cleanly on the first run.
+    // Exception: when AI Bot WebSocket streaming is enabled without `wecom-cli` installed, degrade to `stream_only`
+    // so stream-only users still ingest realtime events without perpetual `cli_missing` health alerts.
     if attempted_cli > 0 && succeeded_cli == 0 {
+        if stream_enabled && hard_kind == Some("cli_missing") {
+            let mut stream_warnings = warnings;
+            stream_warnings.push("未检测到 wecom-cli，当前仅同步智能机器人实时事件流".into());
+            let mut saved = super::obj(&cs.previous);
+            let now = util::iso_now();
+            super::merge_obj(&mut saved, json!({
+                "synced_at": now,
+                "last_ok_at": now,
+                "api_status": "stream_only",
+                "stale": false,
+                "errors": [],
+                "warnings": stream_warnings,
+                "profile": profile_name(cfg),
+                "stream_enabled": true,
+                "events": events,
+                "events_count": events.len(),
+            }));
+            util::write_json(&cs.path, &saved)?;
+            return Ok(json!({
+                "status": "ok",
+                "api_status": "stream_only",
+                "stream_enabled": true,
+                "events_count": events.len(),
+                "warnings": stream_warnings,
+            }));
+        }
         if let Some(kind) = hard_kind {
             let api_status = match kind {
                 "auth" => "auth_failed",
@@ -615,5 +655,27 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0], vec!["todo", "list"]);
         assert!(calls[1].last().unwrap().contains(r#""status_filter":["proceed"]"#));
+    }
+
+    #[test]
+    fn stream_only_wecom_without_cli_degrades_gracefully_instead_of_hard_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("wecom");
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        util::append_jsonl(&out.join(format!("events-{today}.jsonl")), &[json!({
+            "id": "wecom:m_stream", "chat_id": "wr_2", "chat_type": "group", "source_tag": "at_me",
+            "at_me": true, "sender": "bob", "content": "@Bot 检查发版"
+        })]).unwrap();
+        let cfg = json!({"enabled": true, "stream_enabled": true, "bot_id": "bot_1"});
+        let res = sync_with(tmp.path(), &cfg, &out, &|_, _| Err(("cli_missing", "未检测到 wecom-cli".into()))).unwrap();
+        assert_eq!((&res["status"], &res["api_status"], &res["events_count"]), (&json!("ok"), &json!("stream_only"), &json!(1)));
+        let saved = util::read_json(&out.join("wecom_api.json"));
+        assert_eq!((&saved["api_status"], &saved["events_count"]), (&json!("stream_only"), &json!(1)));
+
+        // Also ensure Windows backslash tilde paths expand cleanly via `util::expand`.
+        let win_cfg = resolve_config_dir(&json!({"config_dir": r"~\.config\wecom-custom"})).unwrap();
+        assert!(win_cfg.starts_with(util::home_dir()), "{win_cfg:?}");
+        assert_eq!(strip_ansi("\x1b[32mauthorized\x1b[0m"), "authorized");
+        assert_eq!(strip_ansi("\x1b[36m{\"ok\":true}\x1b[0m"), "{\"ok\":true}");
     }
 }

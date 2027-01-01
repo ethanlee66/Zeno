@@ -403,7 +403,9 @@ pub fn execute_turn_with_env(
 ) -> Result<TurnOutput> {
     let bin = find_binary(root)?;
     let (mut env, strip_env) = super::session_env_and_strip_for_meta(root, meta);
-    env.extend(transient_env.cloned().unwrap_or_default());
+    if let Some(extra) = transient_env {
+        for (k, v) in extra { runtime::env_set(&mut env, k.clone(), v.clone()); }
+    }
     if let Some(res) = try_execute_turn_app_server(root, &bin, meta, prompt, stdout_log, stderr_log, recorder, &env) {
         return Ok(res);
     }
