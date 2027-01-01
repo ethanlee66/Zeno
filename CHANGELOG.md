@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.11.5] - 2027-01-01
+
+### Changed
+
+- **Faster long chats and streaming replies on Android**: long Ask Zeno conversations now materialize only the visible trailing window (24 rows by default, expanding on demand) instead of rebuilding the entire history on every keystroke, reply chunk, or layout update, while preserving message keys, Q&A boundaries, steers, pagination, and scroll anchoring. Streaming replies with long Markdown bodies and large tables now reuse committed blocks, column widths, inline cell parses, and picture groups incrementally.
+
 ## [0.11.4] - 2027-01-01
 
 ### Added
