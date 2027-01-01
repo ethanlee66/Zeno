@@ -14,7 +14,6 @@ import type { Desk, Route } from "../nav";
 import { useTheme } from "../theme";
 import { useSeenTopics } from "../topics";
 import { Dot, Press, Txt, styles } from "../ui";
-import { usePinned } from "../usePins";
 import { useTodoState } from "../useTodos";
 import { AskTab } from "./chat/AskTab";
 import { Dock, type HomeTab } from "./home/Dock";
@@ -90,12 +89,11 @@ export function Home({
   const { data } = desk.inbox;
   const now = useNow(30_000);
   const { data: todos, dismissed } = useTodoState(desk.todos);
-  const pinned = usePinned(pins);
   const seenTopics = useSeenTopics();
   const topics = seenTopics ?? data?.topics ?? null;
   const waiting = useMemo(
-    () => (data ? homeView({ inbox: data, todos, dismissed, pinned }, now).waiting : 0),
-    [data, todos, dismissed, pinned, now],
+    () => (data ? homeView({ inbox: data, todos, dismissed }, now).waiting : 0),
+    [data, todos, dismissed, now],
   );
   const askStatus = useMemo(() => askTabStatus(topics), [topics]);
   const chatDot = askStatus.attention > 0 ? null : askStatus.unseen > 0 ? "live" : askStatus.running > 0 ? "brand" : null;

@@ -287,7 +287,7 @@ export function homeView({ inbox, todos, dismissed, pinned }: HomeData, now: num
             canPin: true,
             route: targetOf(item),
             topic: item.topic,
-            returnedAt: item.topic.updatedAt,
+            returnedAt: item.topic.activeAt || item.topic.updatedAt,
           };
         }
       }
@@ -322,7 +322,7 @@ export function homeView({ inbox, todos, dismissed, pinned }: HomeData, now: num
         canPin: true,
         route: { kind: "chat", id: topic.id },
         topic,
-        activeAt: topic.updatedAt,
+        activeAt: topic.activeAt || topic.updatedAt,
       };
     }),
     ...running.map((card): WorkingItem => {
@@ -478,18 +478,6 @@ export function homeKey(data: HomeData, now: number): string {
     ),
     String(v.settledTotal),
   ].join(" ");
-}
-
-/** What to open beside the list, when there is room for both. */
-export function defaultHomeTarget(data: HomeData, now: number): HomeTarget | null {
-  const view = homeView(data, now);
-  const urgentPermission = view.active.find((item) => item.kind === "permission");
-  if (urgentPermission) return urgentPermission.route;
-  if (view.pinned[0]) return view.pinned[0].route;
-  if (view.active[0]) return view.active[0].route;
-  if (view.working[0]) return view.working[0].route;
-  if (view.snoozed[0]) return view.snoozed[0].route;
-  return view.settled[0]?.route ?? null;
 }
 
 export interface HistoryFilter {

@@ -4,7 +4,6 @@ import { parseTopics } from "./chat.ts";
 import {
   cardPinKey,
   chatPinKey,
-  defaultHomeTarget,
   failureKey,
   failureStamp,
   historyOf,
@@ -243,30 +242,23 @@ test("homeKey changes when sections, order or pins change, not on cosmetic refre
   for (const d of changed) assert.notEqual(homeKey(d, NOW), key);
 });
 
-test("defaultHomeTarget prioritizes urgent permission, then pinned, active, working, snoozed, settled", () => {
-  const cards = [ended("done", at(10))];
-  const target = (inbox: Partial<Snapshot>, over: Partial<HomeData> = {}) => defaultHomeTarget(home(inbox, over), NOW);
-  const [choice] = parseTopics([{ id: "s_choice", updated_at: at(11), pending_question: true }]);
-  const [replying] = parseTopics([{ id: "main", updated_at: at(10), running: true }]);
-  const run = card("run", { session_active: true, updated_at: at(11) });
-  const snoozedTodos = todosOf({ later: null }, { later: { snooze: "2026-12-25T09:00:00Z", snoozed: true } });
-  const todos = todosOf({ a: done("p_a", at(9)) });
-  const permissions = parsePermissions([{ request_id: "perm", session_id: "s_perm", expires_in_seconds: 60 }], NOW);
-
-  assert.equal(target({}), null);
-  assert.deepEqual(target({ cards }), { kind: "card", id: "done" });
-  assert.deepEqual(target({ cards }, { todos: snoozedTodos }), { kind: "todo", id: "later", domain: "work" });
-  assert.deepEqual(target({ cards, topics: [replying!] }, { todos: snoozedTodos }), { kind: "chat", id: "main" });
-  assert.deepEqual(target({ cards: [...cards, run], topics: [replying!] }), { kind: "card", id: "run" });
-  assert.deepEqual(target({ cards: [...cards, run] }, { todos }), { kind: "todo", id: "a", domain: "work" });
-  assert.deepEqual(target({ cards, topics: [choice!, replying!] }, { todos }), { kind: "chat", id: "s_choice" });
+test("resumed running and pending-choice topics use activeAt rather than stale updatedAt", () => {
+  const topics = parseTopics([
+    { id: "main", updated_at: at(8), active_at: at(11), running: true },
+    { id: "s_old", updated_at: at(10), active_at: at(10), running: true },
+    { id: "s_choice", updated_at: at(7), active_at: at(11), pending_question: true },
+  ]);
+  const v = homeView(home({ topics }), NOW);
   assert.deepEqual(
-    target({ cards, topics: [choice!, replying!] }, { todos, pinned: { "chat:main": 1000 } }),
-    { kind: "chat", id: "main" },
+    v.working.map((item) => [item.key, item.activeAt]),
+    [
+      ["chat:main", Date.parse(at(11))],
+      ["chat:s_old", Date.parse(at(10))],
+    ],
   );
   assert.deepEqual(
-    target({ cards: [plan("plan")], permissions, topics: [choice!, replying!] }, { todos, pinned: { "chat:main": 1000 } }),
-    { kind: "permission", id: "perm" },
+    v.active.map((item) => [item.key, item.returnedAt]),
+    [["chat:s_choice", Date.parse(at(11))]],
   );
 });
 

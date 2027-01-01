@@ -122,6 +122,8 @@ function Paired({
   const logo = inbox.data?.logo ?? null;
   const locale = inbox.data?.locale ?? null;
   const inboxTopics = inbox.data?.topics;
+  const inboxStartedAt = useRef(0);
+  inboxStartedAt.current = inbox.data?.startedAt ?? 0;
   useEffect(() => {
     if (logo) onLogo(logo);
   }, [logo, onLogo]);
@@ -129,7 +131,7 @@ function Paired({
     if (locale) onLocale(locale);
   }, [locale, onLocale]);
   useEffect(() => {
-    if (inboxTopics) syncTopics(inboxTopics);
+    if (inboxTopics) syncTopics(inboxTopics, inboxStartedAt.current);
   }, [inboxTopics]);
   useEffect(() => {
     if (online) void warmChat(MAIN);

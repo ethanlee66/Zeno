@@ -719,13 +719,19 @@ export function WaitingTab({
 
         {data && view?.hasHistory && (
           <Animated.View layout={MOVE} style={local.group}>
-            <CollapsibleLabel
-              title={t.home.settled}
-              count={view.settledTotal}
-              open={settledOpen}
-              onToggle={() => setSettledOpen((v) => !v)}
-              action={<More label={t.home.allHistory} onPress={() => onOpen({ kind: "taskHistory" })} />}
-            />
+            {view.settled.length > 0 ? (
+              <CollapsibleLabel
+                title={t.home.settled}
+                count={view.settledTotal}
+                open={settledOpen}
+                onToggle={() => setSettledOpen((v) => !v)}
+                action={<More label={t.home.allHistory} onPress={() => onOpen({ kind: "taskHistory" })} />}
+              />
+            ) : (
+              <Label action={<More label={t.home.allHistory} onPress={() => onOpen({ kind: "taskHistory" })} />}>
+                {t.home.settled}
+              </Label>
+            )}
             {settledOpen && view.settled.length > 0 && (
               <Card>
                 {view.settled.map((item, i) => (

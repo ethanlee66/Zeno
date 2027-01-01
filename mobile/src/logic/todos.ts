@@ -266,24 +266,6 @@ export const liveCount = (g: Groups): number => g.handoff.length + g.running.len
 
 export type TodoSegment = "open" | "snoozed" | "done";
 
-/** First to-do for the wide split-view detail pane under the active segment and workspace filter. */
-export function defaultTodoTarget(
-  data: TodoData,
-  segment: TodoSegment,
-  only: string | null,
-  now: number,
-  dismissed?: Readonly<Record<string, string>>,
-): { kind: "todo"; id: string; domain: string } | null {
-  const g = groupsOf(inWorkspace(data, only), now, dismissed);
-  const first =
-    segment === "open"
-      ? (g.handoff[0] ?? g.running[0] ?? g.open[0])
-      : segment === "snoozed"
-        ? g.snoozed[0]
-        : g.done[0];
-  return first ? { kind: "todo", id: first.id, domain: first.domain } : null;
-}
-
 /** O(N) open count for one workspace (matches `liveCount(groupsOf(inWorkspace(data, domain), now))`). */
 export function countWorkspaceLive(data: TodoData, domain: string, now: number): number {
   let n = 0;
