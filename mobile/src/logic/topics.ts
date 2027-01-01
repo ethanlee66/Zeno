@@ -101,6 +101,28 @@ export function defaultTopicTarget(last: AskRoute | null, topics: readonly Topic
   return last;
 }
 
+/** Wide-screen auto-open target: only the Ask Zeno tab auto-opens a detail pane beside the list. */
+export function wideAutoOpenRoute(
+  wide: boolean,
+  tab: HomeTab,
+  lastChatRoute: AskRoute | null,
+  topics: readonly Topic[] | null,
+): AskRoute | null {
+  if (!wide || tab !== "chat") return null;
+  return defaultTopicTarget(lastChatRoute, topics);
+}
+
+/** True when the stack holds only the single route that was auto-opened by split view. */
+export const isAutoOpenStack = (stackKeys: readonly string[], autoKey: string | null): boolean =>
+  autoKey !== null && stackKeys.length === 1 && stackKeys[0] === autoKey;
+
+/** Auto-opened panes stay beside the list even if Spread was remembered, until the user explicitly opens or expands. */
+export const isSpreadFull = (
+  page: "talk" | "todo" | null,
+  spreads: Readonly<Record<"talk" | "todo", boolean>>,
+  autoOpen: boolean,
+): boolean => page !== null && !autoOpen && spreads[page];
+
 export interface AskTabStatus {
   /** Topics awaiting permission/choice plus child topics awaiting owner input. */
   attention: number;

@@ -12,7 +12,7 @@ import { forgetDrafts } from "./logic/drafts.ts";
 import { defaultHomeTarget, failureKey, failureStamp, isLoneFailure } from "./logic/home.ts";
 import { findCard, listPaneWidth } from "./logic/model.ts";
 import { defaultTodoTarget, type TodoSegment } from "./logic/todos.ts";
-import { defaultTopicTarget, isAskRoute, type AskRoute } from "./logic/topics.ts";
+import { isAskRoute, isAutoOpenStack, isSpreadFull, wideAutoOpenRoute, type AskRoute } from "./logic/topics.ts";
 import type { TodoStore } from "./logic/todoStore.ts";
 import { getLocale, setLocale, t } from "./i18n";
 import { Mark } from "./Mark";
@@ -164,18 +164,34 @@ function Main({
   const wide = width >= WIDE;
   const listWidth = wide ? listPaneWidth(width) : width;
   const top = stack.at(-1);
+  // Tracks whether the single open detail pane was auto-selected in split view so folding back returns to the list
+  // and Spread never auto-covers the list without discarding screens the owner explicitly opened.
+  const [autoKey, setAutoKeyState] = useState<string | null>(null);
+  const autoKeyRef = useRef<string | null>(null);
+  const setAutoKey = useCallback((next: string | null) => {
+    autoKeyRef.current = next;
+    setAutoKeyState(next);
+  }, []);
+  const userDismissed = useRef(false);
+  const wasWide = useRef(wide);
+  const stackRef = useRef(stack);
+  stackRef.current = stack;
+  const autoOpen = isAutoOpenStack(stack.map(routeKey), autoKey);
+  const isAutoOpen = () => isAutoOpenStack(stackRef.current.map(routeKey), autoKeyRef.current);
+
   const [spreads, setSpreads] = useState(() => ({ talk: native.getSpread("talk"), todo: native.getSpread("todo") }));
   const page = spreadPage(stack, inbox.data);
-  const full = page !== null && spreads[page];
+  const full = isSpreadFull(page, spreads, autoOpen);
   const listShown = !top || (wide && !full);
   const room = useMemo(() => {
     if (!wide || !page) return null;
     const set = (on: boolean) => {
+      if (on && isAutoOpen()) setAutoKey(null);
       native.rememberSpread(page, on);
       setSpreads((s) => ({ ...s, [page]: on }));
     };
     return { on: full, set };
-  }, [wide, page, full]);
+  }, [wide, page, full, setAutoKey]);
   // The pane has its new width at once and slides to its new place, so its text is laid out only once.
   const edge = useSharedValue(full ? 0 : listWidth);
   useEffect(() => {
@@ -184,50 +200,42 @@ function Main({
   const beside = useAnimatedStyle(() => ({ transform: [{ translateX: edge.value }] }));
   const { panes, gone } = usePanes(stack);
 
-  // Tracks whether the single open detail pane was auto-selected in split view so folding back returns to the list
-  // without discarding screens the owner explicitly opened (or tapped from a notification).
-  const autoKey = useRef<string | null>(null);
-  const userDismissed = useRef(false);
-  const wasWide = useRef(wide);
-  const stackRef = useRef(stack);
-  stackRef.current = stack;
-  const isAutoOpen = () => {
-    const only = stackRef.current.length === 1 ? stackRef.current[0] : undefined;
-    return autoKey.current !== null && only !== undefined && routeKey(only) === autoKey.current;
-  };
-
   useEffect(() => {
-    autoKey.current = null;
+    setAutoKey(null);
     userDismissed.current = false;
-  }, [externalNavSeq]);
+  }, [externalNavSeq, setAutoKey]);
 
   const todoState = useTodoState(todos);
   const todoOnly = useOnly(todos, inbox.data?.workspaces);
   const seenTopics = useSeenTopics();
   const topics = seenTopics ?? inbox.data?.topics ?? null;
-  const defaultRoute = useMemo<Route | null>(() => {
-    if (!wide) return null;
-    if (tab === "chat") return defaultTopicTarget(lastChatRoute, topics);
+  const autoOpenRoute = useMemo<Route | null>(
+    () => wideAutoOpenRoute(wide, tab, lastChatRoute, topics),
+    [wide, tab, lastChatRoute, topics],
+  );
+  // Whether the active list has any selectable item, so the wide empty pane asks the user to pick one instead of saying empty.
+  const hasListItem = useMemo(() => {
+    if (!wide) return false;
+    if (tab === "chat") return true;
     if (tab === "waiting") {
-      // Without the to-dos, something less urgent would open and stay.
-      if (!inbox.data || (!todoState.data && !todoState.failed)) return null;
-      return defaultHomeTarget({ inbox: inbox.data, todos: todoState.data, dismissed: todoState.dismissed }, Date.now());
+      if (!inbox.data) return false;
+      return defaultHomeTarget({ inbox: inbox.data, todos: todoState.data, dismissed: todoState.dismissed }, Date.now()) !== null;
     }
     return todoState.data
-      ? defaultTodoTarget(todoState.data, todoSegment, todoOnly, Date.now(), todoState.dismissed)
-      : null;
-  }, [wide, tab, lastChatRoute, topics, inbox.data, todoState.data, todoState.failed, todoSegment, todoOnly, todoState.dismissed]);
+      ? defaultTodoTarget(todoState.data, todoSegment, todoOnly, Date.now(), todoState.dismissed) !== null
+      : false;
+  }, [wide, tab, inbox.data, todoState.data, todoSegment, todoOnly, todoState.dismissed]);
 
   useEffect(() => {
     if (wasWide.current && !wide && isAutoOpen()) {
-      autoKey.current = null;
+      setAutoKey(null);
       setStack(() => []);
     }
     if (!wasWide.current && wide) {
       userDismissed.current = false;
     }
     wasWide.current = wide;
-  }, [wide, setStack]);
+  }, [wide, setStack, setAutoKey]);
 
   // A to-do of another workspace must not stay beside the list: its buttons would change something the list does not show.
   const lastOnly = useRef(todoOnly);
@@ -238,27 +246,27 @@ function Main({
     userDismissed.current = false;
     const root = stackRef.current[0];
     if (root?.kind === "todo" && todoOnly !== null && root.domain !== todoOnly) {
-      autoKey.current = null;
+      setAutoKey(null);
       setStack(() => []);
     }
-  }, [todoOnly, wide, tab, setStack]);
+  }, [todoOnly, wide, tab, setStack, setAutoKey]);
 
   useEffect(() => {
-    if (!wide || stack.length > 0 || userDismissed.current || !defaultRoute) return;
-    autoKey.current = routeKey(defaultRoute);
-    setStack(() => [defaultRoute]);
-  }, [wide, stack.length, defaultRoute, setStack]);
+    if (!wide || stack.length > 0 || userDismissed.current || !autoOpenRoute) return;
+    setAutoKey(routeKey(autoOpenRoute));
+    setStack(() => [autoOpenRoute]);
+  }, [wide, stack.length, autoOpenRoute, setStack, setAutoKey]);
 
   // A failed task without a to-do waits until the owner has opened it. What opened by itself was not chosen.
   useEffect(() => {
     const data = inbox.data;
     if (!data) return;
     for (const r of stack) {
-      if (r.kind !== "card" || routeKey(r) === autoKey.current) continue;
+      if (r.kind !== "card" || routeKey(r) === autoKey) continue;
       const card = findCard(data, r.id);
       if (card && isLoneFailure(card, Date.now())) todos.putAside(failureKey(card), failureStamp(card));
     }
-  }, [stack, inbox.data, todos]);
+  }, [stack, autoKey, inbox.data, todos]);
 
   const nav = useMemo<Nav>(() => {
     const has = (s: Route[], r: Route) => s.some((x) => routeKey(x) === routeKey(r));
@@ -266,7 +274,7 @@ function Main({
     const without = (s: Route[], r: Route) => (has(s, r) ? s.filter((x) => routeKey(x) !== routeKey(r)) : s);
     return {
       push: (r) => {
-        autoKey.current = null;
+        setAutoKey(null);
         userDismissed.current = false;
         setStack((s) => {
           const at = s.findIndex((x) => routeKey(x) === routeKey(r));
@@ -275,7 +283,7 @@ function Main({
       },
       back: () => {
         if (stackRef.current.length <= 1) {
-          autoKey.current = null;
+          setAutoKey(null);
           userDismissed.current = true;
         }
         setStack((s) => s.slice(0, -1));
@@ -283,14 +291,14 @@ function Main({
       close: (r) => {
         const next = without(stackRef.current, r);
         if (next.length === 0) {
-          autoKey.current = null;
+          setAutoKey(null);
           userDismissed.current = true;
         }
         setStack((s) => without(s, r));
       },
       replace: (from, to) => setStack((s) => s.map((x) => (routeKey(x) === routeKey(from) ? to : x))),
     };
-  }, [setStack]);
+  }, [setStack, setAutoKey]);
   const hasOpen = stack.length > 0;
   useEffect(() => {
     if (!hasOpen) return;
@@ -308,7 +316,7 @@ function Main({
   );
   const paneWidth = wide && !full ? width - listWidth : width;
   const openFromList = (r: Route) => {
-    autoKey.current = null;
+    setAutoKey(null);
     userDismissed.current = false;
     if (tab === "chat" && isAskRoute(r)) onLastChatRoute(r);
     setStack((s) => (s[0] && routeKey(s[0]) === routeKey(r) ? s.slice(0, 1) : [r]));
@@ -319,7 +327,7 @@ function Main({
     if (wide) {
       const root = stackRef.current[0];
       if (isAutoOpen() || (next === "chat" && !isAskRoute(root))) {
-        autoKey.current = null;
+        setAutoKey(null);
         setStack(() => []);
       } else if (next === "chat" && isAskRoute(root)) {
         onLastChatRoute(root);
@@ -331,7 +339,7 @@ function Main({
     if (next === todoSegment) return;
     userDismissed.current = false;
     if (wide && isAutoOpen()) {
-      autoKey.current = null;
+      setAutoKey(null);
       setStack(() => []);
     }
     onTodoSegment(next);
@@ -360,7 +368,7 @@ function Main({
         <View style={[local.empty, { left: listWidth }]}>
           <Mark size={72} happy />
           <Txt tone="inkMuted" style={styles.centerText}>
-            {defaultRoute ? t.home.pick : t.home.emptyDetail}
+            {hasListItem ? t.home.pick : t.home.emptyDetail}
           </Txt>
           <Button
             compact

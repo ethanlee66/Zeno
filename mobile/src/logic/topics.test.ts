@@ -8,9 +8,12 @@ import {
   groupTopics,
   HOME_TABS,
   isAskRoute,
+  isAutoOpenStack,
+  isSpreadFull,
   splitTopics,
   tabAt,
   tabIndex,
+  wideAutoOpenRoute,
 } from "./topics.ts";
 
 const localMs = (y: number, m: number, d: number, hh = 12, mm = 0) => new Date(y, m - 1, d, hh, mm).getTime();
@@ -114,4 +117,32 @@ test("askTabStatus summarizes attention, running and unseen counts across topics
     { id: "s_2", pending_question: true },
   ]);
   assert.deepEqual(askTabStatus(topics), { attention: 3, running: 2, unseen: 1 });
+});
+
+test("wideAutoOpenRoute only auto-opens on wide Ask Zeno tab, never on waiting or todos", () => {
+  const topics = parseTopics([
+    { id: "main", is_main: true, children: [{ id: "c_1", parent_chat: "main", state: "running" }] },
+  ]);
+  assert.equal(wideAutoOpenRoute(false, "chat", null, topics), null);
+  assert.equal(wideAutoOpenRoute(true, "waiting", null, topics), null);
+  assert.equal(wideAutoOpenRoute(true, "todos", null, topics), null);
+  assert.deepEqual(wideAutoOpenRoute(true, "chat", null, topics), { kind: "chat", id: MAIN });
+  assert.deepEqual(wideAutoOpenRoute(true, "chat", { kind: "child", id: "c_1" }, topics), { kind: "child", id: "c_1" });
+});
+
+test("isAutoOpenStack and isSpreadFull keep auto-opened split panes from covering the left list", () => {
+  assert.equal(isAutoOpenStack(["chat:main"], "chat:main"), true);
+  assert.equal(isAutoOpenStack(["chat:main", "child:c1"], "chat:main"), false);
+  assert.equal(isAutoOpenStack(["chat:s_1"], "chat:main"), false);
+  assert.equal(isAutoOpenStack(["chat:main"], null), false);
+
+  const spreads = { talk: true, todo: true };
+  // Auto-opened chat does not inherit persisted spread full-screen state.
+  assert.equal(isSpreadFull("talk", spreads, true), false);
+  assert.equal(isSpreadFull("todo", spreads, true), false);
+  // Once explicitly opened or spread-toggled (autoOpen becomes false), spread applies normally.
+  assert.equal(isSpreadFull("talk", spreads, false), true);
+  assert.equal(isSpreadFull("todo", spreads, false), true);
+  assert.equal(isSpreadFull("talk", { talk: false, todo: true }, false), false);
+  assert.equal(isSpreadFull(null, spreads, false), false);
 });
