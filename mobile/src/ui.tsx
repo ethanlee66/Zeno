@@ -65,6 +65,7 @@ export function Txt({
 /** Gives way a little under the finger. */
 export function Press({
   onPress,
+  onLongPress,
   disabled,
   style,
   label,
@@ -76,6 +77,7 @@ export function Press({
   children,
 }: {
   onPress?: () => void;
+  onLongPress?: () => void;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
   label?: string;
@@ -99,9 +101,10 @@ export function Press({
       }).start();
     }
   };
+  const interactive = Boolean(onPress || onLongPress);
   const area = (
     <Pressable
-      accessibilityRole={onPress ? "button" : undefined}
+      accessibilityRole={interactive ? "button" : undefined}
       accessibilityLabel={label}
       accessibilityState={{
         disabled: Boolean(disabled || busy),
@@ -109,11 +112,12 @@ export function Press({
         expanded,
         busy: Boolean(busy),
       }}
-      disabled={disabled || busy || !onPress}
+      disabled={disabled || busy || !interactive}
       hitSlop={slop}
       // A row that is only scrolled past does not light up.
       unstable_pressDelay={flat ? 60 : 0}
       onPress={onPress}
+      onLongPress={onLongPress}
       onPressIn={() => to(0.97)}
       onPressOut={() => to(1)}
     >
@@ -300,11 +304,13 @@ export function Row({ children, first }: { first?: boolean; children: ReactNode 
 /** One thing to open. `selected` draws the ring in the workspace's colour, as the console does. */
 export function ItemCard({
   onPress,
+  onLongPress,
   selected,
   color,
   children,
 }: {
   onPress: () => void;
+  onLongPress?: () => void;
   selected?: boolean;
   color?: string | null;
   children: ReactNode;
@@ -312,7 +318,7 @@ export function ItemCard({
   const c = useTheme();
   const ring = color ?? c.inkMuted;
   return (
-    <Press onPress={onPress} selected={selected}>
+    <Press onPress={onPress} onLongPress={onLongPress} selected={selected}>
       {(pressed) => (
         <View
           style={[

@@ -7,11 +7,13 @@ import { t } from "../i18n";
 import { Icon } from "../Icons";
 import { MAIN } from "../logic/chat.ts";
 import { homeView } from "../logic/home.ts";
+import type { PinStore } from "../logic/pinStore.ts";
 import type { TodoSegment } from "../logic/todos.ts";
 import { Resting, SETTLE } from "../motion";
 import type { Desk, Route } from "../nav";
 import { useTheme } from "../theme";
 import { Dot, Press, Txt, styles } from "../ui";
+import { usePinned } from "../usePins";
 import { useTodoState } from "../useTodos";
 import { Dock, type HomeTab } from "./home/Dock";
 import { WaitingTab } from "./home/WaitingTab";
@@ -64,6 +66,7 @@ function Page({ index, at, children }: { index: number; at: SharedValue<number>;
 /** Both lists stay in place, so each keeps where it was scrolled to. */
 export function Home({
   desk,
+  pins,
   link,
   tab,
   onTab,
@@ -74,6 +77,7 @@ export function Home({
   onOpen,
 }: {
   desk: Desk;
+  pins: PinStore;
   link: LinkState;
   tab: HomeTab;
   onTab: (tab: HomeTab) => void;
@@ -86,7 +90,11 @@ export function Home({
   const { data } = desk.inbox;
   const now = useNow(30_000);
   const { data: todos, dismissed } = useTodoState(desk.todos);
-  const waiting = useMemo(() => (data ? homeView({ inbox: data, todos, dismissed }, now).waiting : 0), [data, todos, dismissed, now]);
+  const pinned = usePinned(pins);
+  const waiting = useMemo(
+    () => (data ? homeView({ inbox: data, todos, dismissed, pinned }, now).waiting : 0),
+    [data, todos, dismissed, pinned, now],
+  );
   const index = tab === "todos" ? 1 : 0;
   const at = useSharedValue(index);
   useEffect(() => {
@@ -103,7 +111,7 @@ export function Home({
       >
         <Page index={0} at={at}>
           <Resting value={covered || index !== 0}>
-            <WaitingTab {...common} inbox={desk.inbox} todos={desk.todos} covered={covered || index !== 0} />
+            <WaitingTab {...common} inbox={desk.inbox} todos={desk.todos} pins={pins} covered={covered || index !== 0} />
           </Resting>
         </Page>
       </View>

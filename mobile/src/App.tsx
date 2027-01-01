@@ -12,6 +12,7 @@ import { forgetDrafts } from "./logic/drafts.ts";
 import { defaultHomeTarget, failureKey, failureStamp, isLoneFailure } from "./logic/home.ts";
 import { findCard, listPaneWidth } from "./logic/model.ts";
 import { defaultTodoTarget, type TodoSegment } from "./logic/todos.ts";
+import type { PinStore } from "./logic/pinStore.ts";
 import type { TodoStore } from "./logic/todoStore.ts";
 import { getLocale, setLocale, t } from "./i18n";
 import { Mark } from "./Mark";
@@ -41,6 +42,7 @@ import { forgetChats, warmChat } from "./useChat";
 import { forgetChildren } from "./useChild";
 import { forgetTasks } from "./useTaskSession";
 import { forgetEngines } from "./useEngines";
+import { usePinned, usePinStore } from "./usePins";
 import { useTodoLoads, useTodoState, useTodoStore } from "./useTodos";
 import { Button, Txt, styles } from "./ui";
 
@@ -90,6 +92,7 @@ function Shown({ route, desk, link, active }: { route: Route; desk: Desk; link: 
 interface MainProps {
   link: LinkState;
   todos: TodoStore;
+  pins: PinStore;
   tab: HomeTab;
   onTab: (tab: HomeTab) => void;
   todoSegment: TodoSegment;
@@ -142,6 +145,7 @@ function Paired({
 function Main({
   link,
   todos,
+  pins,
   tab,
   onTab,
   todoSegment,
@@ -196,18 +200,22 @@ function Main({
   }, [externalNavSeq]);
 
   const todoState = useTodoState(todos);
+  const pinned = usePinned(pins);
   const todoOnly = useOnly(todos, inbox.data?.workspaces);
   const defaultRoute = useMemo<Route | null>(() => {
     if (!wide) return null;
     if (tab === "waiting") {
       // Without the to-dos, something less urgent would open and stay.
       if (!inbox.data || (!todoState.data && !todoState.failed)) return null;
-      return defaultHomeTarget({ inbox: inbox.data, todos: todoState.data, dismissed: todoState.dismissed }, Date.now());
+      return defaultHomeTarget(
+        { inbox: inbox.data, todos: todoState.data, dismissed: todoState.dismissed, pinned },
+        Date.now(),
+      );
     }
     return todoState.data
       ? defaultTodoTarget(todoState.data, todoSegment, todoOnly, Date.now(), todoState.dismissed)
       : null;
-  }, [wide, tab, inbox.data, todoState.data, todoState.failed, todoSegment, todoOnly, todoState.dismissed]);
+  }, [wide, tab, inbox.data, todoState.data, todoState.failed, todoSegment, todoOnly, todoState.dismissed, pinned]);
 
   useEffect(() => {
     if (wasWide.current && !wide && isAutoOpen()) {
@@ -331,6 +339,7 @@ function Main({
       >
         <Home
           desk={desk}
+          pins={pins}
           link={link}
           tab={tab}
           onTab={handleTab}
@@ -393,6 +402,7 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
   const [tab, setTab] = useState<HomeTab>("waiting");
   const [todoSegment, setTodoSegment] = useState<TodoSegment>("open");
   const todos = useTodoStore();
+  const pins = usePinStore();
   const wasPaired = useRef(paired);
   const follow = useCallback((next: LinkState) => {
     const now = isPaired(next);
@@ -404,6 +414,7 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
       setTab("waiting");
       setTodoSegment("open");
       todos.reset();
+      pins.reset();
       forgetChats();
       forgetTasks();
       forgetTopics();
@@ -414,7 +425,7 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
       if (!now) onLocale(null);
     }
     setLink(next);
-  }, [todos, onLocale]);
+  }, [todos, pins, onLocale]);
   useEffect(() => {
     const sub = native.addListener("state", follow);
     // It may have changed between the first render and the subscription.
@@ -452,6 +463,7 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
         onLocale={onLocale}
         link={link}
         todos={todos}
+        pins={pins}
         tab={tab}
         onTab={setTab}
         todoSegment={todoSegment}
