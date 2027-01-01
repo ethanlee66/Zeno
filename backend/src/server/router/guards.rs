@@ -299,7 +299,23 @@ impl<'a> Guard<'a> {
                     // Keyed per mail account / extra connection so two instances in one domain never overwrite each other.
                     per_domain[&col.domain][&col.instance_key()] = entry;
                 }
-                if healthy { fingerprints[&col.source_key] = fp; } else if reported { merge_refs(fingerprints.get_mut(&col.source_key), &fp); }
+                if healthy {
+                    fingerprints[&col.source_key] = fp;
+                } else if reported {
+                    if col.kind == "wecom" && s(&doc["api_status"]) == "stream_only" {
+                        // Stream-only WeCom has no CLI OA snapshot, so keep `allow_removals = false` while still
+                        // advancing its event baseline (otherwise `new_events` either never fires or repeats forever).
+                        match fingerprints.get_mut(&col.source_key).filter(|b| b.is_object()) {
+                            Some(base) => {
+                                base["events"] = fp["events"].clone();
+                                merge_refs(Some(base), &fp);
+                            }
+                            None => { fingerprints[&col.source_key] = fp; }
+                        }
+                    } else {
+                        merge_refs(fingerprints.get_mut(&col.source_key), &fp);
+                    }
+                }
             }
         }
         let count = integer(&sync["sources"]["wechat"]["new_count"], 0).max(0) as usize;
@@ -663,5 +679,39 @@ mod tests {
         let mut seen = json!(null);
         fx.catchup(&json!({}), &mut |_, _, s, _| { seen = s.clone(); true });
         assert_eq!((&seen["collectors"]["mail:b"]["new_mail"], &seen["collectors"]["mail:a"]["new_mail"]), (&json!(1), &json!(0)), "{seen}");
+    }
+
+    #[test]
+    fn stream_only_wecom_advances_event_baseline_without_false_todo_closures() {
+        let fx = GuardFixture::new(
+            json!([{"id": "work", "label": "Work", "is_default": true}]),
+            json!({"version": 2, "connections": [{"id": "work-wecom", "kind": "wecom", "workspace": "work", "enabled": true, "config": {"stream_enabled": true, "bot_id": "bot_1"}}]}),
+        );
+        // First run: establishes stream_only baseline silently.
+        fx.write("inbox/work/wecom/wecom_api.json", &json!({
+            "api_status": "stream_only", "stale": false, "errors": [],
+            "todos": [{"id": "td_1", "title": "旧待办"}],
+            "events": [{"id": "wecom:m1", "received_at": "2026-12-31T10:00:00+08:00"}],
+        }));
+        let mut calls = vec![];
+        fx.catchup(&json!({}), &mut |_, _, s, _| { calls.push(s.clone()); true });
+        assert!(calls.is_empty(), "first stream_only run seeds baseline");
+
+        // Second run: new event arrives while todos list is empty in stream_only -> triggers once, never closes todos.
+        fx.write("inbox/work/wecom/wecom_api.json", &json!({
+            "api_status": "stream_only", "stale": false, "errors": [],
+            "todos": [],
+            "events": [
+                {"id": "wecom:m1", "received_at": "2026-12-31T10:00:00+08:00"},
+                {"id": "wecom:m2", "received_at": "2026-12-31T10:05:00+08:00"},
+            ],
+        }));
+        fx.catchup(&json!({}), &mut |_, _, s, _| { calls.push(s.clone()); true });
+        assert_eq!(calls.len(), 1);
+        assert_eq!((&calls[0]["collectors"]["wecom"]["new_events"], &calls[0]["collectors"]["wecom"]["closed_todos"]), (&json!(1), &json!(0)));
+
+        // Third run with unchanged snapshot: baseline advanced, so no repeat dispatch.
+        fx.catchup(&json!({}), &mut |_, _, s, _| { calls.push(s.clone()); true });
+        assert_eq!(calls.len(), 1, "stream_only events must not re-trigger catchup");
     }
 }

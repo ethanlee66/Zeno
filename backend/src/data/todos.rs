@@ -17,8 +17,8 @@ pub const TASK: &str = r"^(\s*)- \[( |x|X)\]\s";
 const ID: &str = r"`?(?<![A-Za-z0-9_])id\s*[:：]\s*([A-Za-z0-9][A-Za-z0-9_.\-]*)`?";
 /// `slack|…`: the message ids of every [`chat_rows::KINDS`] look alike.
 static ROW_KINDS: LazyLock<String> = LazyLock::new(|| chat_rows::KINDS.iter().map(|k| k.kind).collect::<Vec<_>>().join("|"));
-static SOURCE: LazyLock<String> = LazyLock::new(|| format!(r"(?<![A-Za-z0-9_])(wx[34]:[0-9]+|om_[0-9a-z]+|mail:[0-9a-f]{{12}}(?![0-9A-Za-z_])|(?:{}):[A-Za-z0-9_\-]+|wecom:(?!todo:|approval:)[A-Za-z0-9_\-.]+|(?:dingtalk|dt):(?!todo:)[A-Za-z0-9_\-.]+)", *ROW_KINDS));
-static QUOTED_SOURCE: LazyLock<String> = LazyLock::new(|| format!(r"`((?:om_|wx[34]:|mail:|(?:{}):|wecom:)[A-Za-z0-9_:\-]+)`", *ROW_KINDS));
+static SOURCE: LazyLock<String> = LazyLock::new(|| format!(r"(?<![A-Za-z0-9_])(wx[34]:[0-9]+|om_[0-9a-z]+|mail:[0-9a-f]{{12}}(?![0-9A-Za-z_])|(?:{}):[A-Za-z0-9_\-]+|wecom:(?!todo:|approval:)(?:(?:msg|evt):)?[A-Za-z0-9_\-.]+|(?:dingtalk|dt):(?!todo:)[A-Za-z0-9_\-.]+)", *ROW_KINDS));
+static QUOTED_SOURCE: LazyLock<String> = LazyLock::new(|| format!(r"`((?:om_|wx[34]:|mail:|(?:{}):|wecom:)[A-Za-z0-9_:\-.]+)`", *ROW_KINDS));
 /// (key, emoji, i18n key of the heading). Sections are matched by emoji only, so headings in any language (or
 /// hand-edited ones) keep working; the localized title is used only when a file or missing heading is created.
 const SECTIONS: [(&str, &str, &str); 4] = [
@@ -1065,4 +1065,16 @@ mod tests {
         assert!(rem.contains("活跃任务") && rem.contains("新已完成任务") && !rem.contains("旧已完成任务") && arch.contains("旧已完成任务") && arch.contains("备注行"));
     }
 
+    #[test]
+    fn wecom_source_ids_preserve_msg_evt_prefixes_and_dots_without_matching_work_items() {
+        let line = "来源：企微 · `wecom:msg:0123456789abcdef` · `wecom:evt:req.99` · `wecom:m.100_a` · 关联：`wecom:todo:td_1` · `wecom:approval:sp_2`";
+        assert_eq!(
+            source_ids(line),
+            vec!["wecom:msg:0123456789abcdef", "wecom:evt:req.99", "wecom:m.100_a"]
+        );
+        let quoted: Vec<String> = matches(&QUOTED_SOURCE, line).into_iter().map(|mut m| m.groups.swap_remove(1)).collect();
+        assert!(quoted.contains(&"wecom:msg:0123456789abcdef".to_string()));
+        assert!(quoted.contains(&"wecom:evt:req.99".to_string()));
+        assert!(quoted.contains(&"wecom:m.100_a".to_string()));
+    }
 }

@@ -32,7 +32,7 @@ export function WecomAuthBanner({ domainId, profile, configDir, installed, profi
   const displayBot = matched?.bot_id || "";
   const suggestedIsolated = domainId && domainId !== "default" ? domainId : "work";
   const isWindows = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent);
-  const isolatedDir = configDir || (isWindows ? `%USERPROFILE%\\.config\\wecom-profiles\\${activeProfile}` : `~/.config/wecom-profiles/${activeProfile}`);
+  const isolatedDir = configDir || (isWindows ? `$env:USERPROFILE\\.config\\wecom-profiles\\${activeProfile}` : `~/.config/wecom-profiles/${activeProfile}`);
   const authCmd = activeProfile === "default" && !configDir
     ? "wecom-cli auth init"
     : isWindows

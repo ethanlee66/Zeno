@@ -531,12 +531,16 @@ fn evaluate_source_auth(
         }
         "wecom" => {
             let stream_on = saved_cfg["stream_enabled"] == true;
+            let bot_id = first_str(saved_cfg, &["bot_id"]).unwrap_or("");
             let profile = first_str(saved_cfg, &["profile"]).unwrap_or("default");
             let (_, profiles) = sources_api::probe_wecom_cli(root);
             let cli_authed = profiles.iter().any(|p| s(&p["name"]) == profile && p["authenticated"] == true);
             let secret_ok = !stream_on || kc_ready(&kc_service) || env_ready(&s(&saved_cfg["env_var"]));
-            if (cli_authed || stream_on) && secret_ok {
+            let stream_ready = stream_on && !bot_id.is_empty() && secret_ok;
+            if stream_ready || (cli_authed && !stream_on) {
                 json!({"ready": true, "method": "wecom", "profile": profile, "keychain_service": kc_service, "message": "企业微信凭据已就绪"})
+            } else if stream_on && bot_id.is_empty() {
+                json!({"ready": false, "method": "wecom_bot", "needs_owner_action": true, "message": "企业微信长连接已启用，但尚未填写 Bot ID，请补充 Bot ID 与 Bot Secret 后测试连接"})
             } else if stream_on && !secret_ok {
                 json!({"ready": false, "method": "keychain", "keychain_service": kc_service, "needs_owner_action": true, "message": "企业微信长连接配置已保存；请主人在下方安全凭据卡片中填入 Bot Secret 并测试连接"})
             } else {

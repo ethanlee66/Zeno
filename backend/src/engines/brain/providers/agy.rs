@@ -29,13 +29,18 @@ pub(crate) static MODELS: ModelList = ModelList::new("state/runner_models/agy.js
 
 fn effort_rank(effort: &str) -> Option<usize> { EFFORTS.iter().position(|e| *e == effort) }
 
-/// Efforts of a model as `agy models` listed them (none = no effort setting). A model it did not list, or a list saved
-/// before efforts were read, gets the usual ones; no agy model takes `max`.
-pub(crate) fn efforts_of(listed: &[CliModel], model: &str) -> Vec<String> {
+/// Efforts of a model as `agy models` listed them (none = no effort setting). A model it did not list, or a legacy
+/// cache saved before efforts were probed (`!efforts_probed` and no model carries efforts), gets the usual ones; no
+/// agy model takes `max`.
+pub(crate) fn efforts_of_probed(listed: &[CliModel], efforts_probed: bool, model: &str) -> Vec<String> {
     if model.to_ascii_lowercase().contains("orchestrator") { return vec![]; }
-    let reported = listed.iter().any(|m| !m.efforts.is_empty());
+    let reported = efforts_probed || listed.iter().any(|m| !m.efforts.is_empty());
     listed.iter().find(|m| reported && m.id == model)
         .map_or_else(|| runtime::strings(&["low", "medium", "high", "xhigh"]), |m| m.efforts.clone())
+}
+
+pub(crate) fn efforts_of(listed: &[CliModel], model: &str) -> Vec<String> {
+    efforts_of_probed(listed, false, model)
 }
 
 /// `effort`, or the highest supported one below it; a value that is no effort at all stays as it is.
@@ -48,8 +53,47 @@ pub fn lower_effort<S: AsRef<str>>(effort: &str, supported: &[S]) -> String {
 
 /// Effort to launch `model` (without suffix) with, going by the last known list; empty when it takes none.
 pub(crate) fn launch_effort(root: &Path, bin: &Path, model: &str, effort: &str) -> String {
-    let supported = efforts_of(&MODELS.known(root, bin), model);
+    let (listed, probed) = MODELS.known_probed(root, bin);
+    let supported = efforts_of_probed(&listed, probed, model);
     if supported.is_empty() { String::new() } else { lower_effort(effort, &supported) }
+}
+
+/// Detects `agy` rejecting `--effort` for the requested model (single-tier model, uncached catalog, or an older CLI
+/// build that only accepts effort-suffixed model IDs).
+pub(crate) fn effort_unsupported_error(stderr: &str, stdout: &str) -> bool {
+    let combined = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+    combined.contains("is not supported for model") && combined.contains("--effort")
+}
+
+/// Builds fallback argv after `agy` rejects `--effort`: if `listed` shows the model has that effort variant (e.g.
+/// `gemini-4-neon-high`), tries `--model <family>-<effort>` without `--effort`; otherwise drops `--effort`.
+pub(crate) fn retry_args_without_unsupported_effort(args: &[String], listed: &[CliModel]) -> Option<Vec<String>> {
+    let effort_idx = args.iter().position(|a| a == "--effort")?;
+    let effort_val = args.get(effort_idx + 1).map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+    let model_idx = args.iter().position(|a| a == "--model");
+    let model_val = model_idx.and_then(|i| args.get(i + 1)).map(|s| s.trim()).unwrap_or("");
+    let use_suffixed = !model_val.is_empty()
+        && !effort_val.is_empty()
+        && split_effort(model_val).is_none()
+        && listed.iter().any(|m| m.id == model_val && m.efforts.iter().any(|e| e.eq_ignore_ascii_case(&effort_val)));
+
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        if i == effort_idx {
+            i += 2;
+            continue;
+        }
+        if use_suffixed && Some(i) == model_idx && i + 1 < args.len() {
+            out.push(args[i].clone());
+            out.push(format!("{model_val}-{effort_val}"));
+            i += 2;
+            continue;
+        }
+        out.push(args[i].clone());
+        i += 1;
+    }
+    Some(out)
 }
 
 /// Splits an effort-suffixed id (`gemini-4-neon-high`) into family and effort.
@@ -132,5 +176,38 @@ mod tests {
         ] {
             assert_eq!(normalize_selection(model, effort), (want.0.to_string(), want.1.to_string()), "{model}/{effort}");
         }
+    }
+
+    #[test]
+    fn probed_single_tier_models_report_no_efforts_and_retry_drops_or_suffixes_effort() {
+        let single_tier = vec![CliModel { id: "gemini-4-neon".into(), label: "Gemini Neon".into(), efforts: vec![], default_effort: None }];
+        assert!(efforts_of_probed(&single_tier, true, "gemini-4-neon").is_empty());
+        assert!(!efforts_of_probed(&single_tier, false, "gemini-4-neon").is_empty(), "legacy cache keeps fallback");
+
+        let base_args = runtime::strings(&["agy", "--model", "gemini-4-neon", "--effort", "high", "--sandbox"]);
+        assert!(effort_unsupported_error(
+            r#"invalid model selection (--model "gemini-4-neon" --effort "high"): --effort is not supported for model "gemini-4-neon""#,
+            "",
+        ));
+        assert!(!effort_unsupported_error("authentication required", ""));
+
+        // When listed has no effort variants for the model, drop `--effort` completely.
+        assert_eq!(
+            retry_args_without_unsupported_effort(&base_args, &single_tier),
+            Some(runtime::strings(&["agy", "--model", "gemini-4-neon", "--sandbox"])),
+        );
+
+        // When listed knows the suffixed variant, try `--model <family>-<effort>` without `--effort`.
+        let with_efforts = vec![CliModel {
+            id: "gemini-4-neon".into(),
+            label: "Gemini Neon".into(),
+            efforts: runtime::strings(&["low", "high"]),
+            default_effort: None,
+        }];
+        assert_eq!(
+            retry_args_without_unsupported_effort(&base_args, &with_efforts),
+            Some(runtime::strings(&["agy", "--model", "gemini-4-neon-high", "--sandbox"])),
+        );
+        assert_eq!(retry_args_without_unsupported_effort(&runtime::strings(&["agy", "--model", "gemini-4-neon"]), &with_efforts), None);
     }
 }

@@ -300,7 +300,17 @@ pub fn execute_chat(
         }
     }
     let started = Instant::now();
-    let out = runtime::run_controlled(root, &inv.args, chat_timeout(cfg) as f64, Some(root), inv.stdin.as_deref(), &extra, STRIPPED_ENV, ctl);
+    let mut args = inv.args;
+    let mut preview = inv.preview;
+    let mut out = runtime::run_controlled(root, &args, chat_timeout(cfg) as f64, Some(root), inv.stdin.as_deref(), &extra, STRIPPED_ENV, ctl);
+    if cfg.provider == "agy" && out.code != 0 && super::agy::effort_unsupported_error(&out.stderr, &out.stdout) {
+        let listed = super::agy::MODELS.known(root, &binary);
+        if let Some(retry_args) = super::agy::retry_args_without_unsupported_effort(&args, &listed) {
+            args = retry_args;
+            preview = invocation_preview(&args, prompt);
+            out = runtime::run_controlled(root, &args, chat_timeout(cfg) as f64, Some(root), inv.stdin.as_deref(), &extra, STRIPPED_ENV, ctl);
+        }
+    }
     if let Some(slot) = &wt_slot {
         let _ = std::fs::remove_dir(slot);
     }
@@ -316,5 +326,5 @@ pub fn execute_chat(
             parsed.error = Some("模型未生成回复，请重试或切换引擎。".into());
         }
     }
-    Ok(CliRunResult::from_parsed(parsed, out.code, round_dur(started), inv.preview, cancelled))
+    Ok(CliRunResult::from_parsed(parsed, out.code, round_dur(started), preview, cancelled))
 }

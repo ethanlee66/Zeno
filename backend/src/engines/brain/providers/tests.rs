@@ -247,6 +247,36 @@ fn agy_model_effort_selection_is_consistent_across_invocations() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn agy_execute_retries_without_effort_when_cli_rejects_effort_for_model() {
+    let root = util::test_root();
+    let r = root.path();
+    let log = r.join("agy-args.log");
+    let fake = crate::base::testkit::write_exec_script(
+        r,
+        "fake-agy-effort.sh",
+        &format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$*\" >> '{}'\ncase \" $* \" in\n  *\" --effort \"*)\n    echo 'error: invalid model selection (--model \"gemini-4-neon\" --effort \"high\"): --effort is not supported for model \"gemini-4-neon\"' >&2\n    exit 1\n    ;;\n  *)\n    echo '{{\"event\":\"init\",\"conversation_id\":\"c1\",\"init\":{{\"model\":\"gemini-4-neon\"}}}}'\n    echo '{{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",\"response\":\"OK personal\",\"num_turns\":1}}}}'\n    exit 0\n    ;;\nesac\n",
+            log.display()
+        ),
+    );
+    let cfg = BrainConfig {
+        mode: "local_cli".into(),
+        provider: "agy".into(),
+        model: "gemini-4-neon".into(),
+        effort: "high".into(),
+        binary: fake.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let res = execute(r, &cfg, "hello", "probe", true).unwrap();
+    assert!(res.ok, "expected retry to succeed: {:?}", res.error);
+    assert_eq!(res.summary, "OK personal");
+    let calls: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(str::to_string).collect();
+    assert_eq!(calls.len(), 2, "calls={calls:?}");
+    assert!(calls[0].contains("--effort high") && !calls[1].contains("--effort"));
+}
+
 #[test]
 fn agy_chat_denies_every_command() {
     let (bin, access, settings) = (Path::new("/usr/bin/true"), test_access(), Path::new("/tmp/agy-settings.json"));

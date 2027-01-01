@@ -70,7 +70,13 @@ export function maybeCreateLegacyAliases(codeDir = CODE_DIR) {
   if (made.length) console.log(`Legacy binary aliases: ${made.map((p) => path.basename(p)).join(", ")}`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const isMain = (argv1, metaUrl) => {
+  if (!argv1) return false;
+  const [a, b] = [path.resolve(argv1), fileURLToPath(metaUrl)];
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+};
+
+if (isMain(process.argv[1], import.meta.url)) {
   const status = buildBackend();
   if (status === 0) maybeCreateLegacyAliases();
   process.exit(status);

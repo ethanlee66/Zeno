@@ -7,7 +7,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::{Arc, LazyLock, Mutex, MutexGuard, Once, mpsc},
     thread,
     time::{Duration, Instant},
@@ -84,7 +83,7 @@ struct ClaudeWorker {
 
 impl ClaudeWorker {
     fn spawn(req: &ClaudeTurnRequest<'_>, env: BTreeMap<String, String>, fp: Fingerprint) -> Result<Arc<Self>, String> {
-        let mut cmd = Command::new(&req.binary);
+        let mut cmd = crate::base::platform::command(&req.binary.to_string_lossy(), runtime::env_get(&env, "PATH"));
         cmd.args(req.args.iter().skip(1)).current_dir(&req.cwd).env_clear().envs(env);
         let (io, stdout) = ChildIo::spawn(cmd, "claude")?;
         let worker = Arc::new(Self {
@@ -205,7 +204,7 @@ fn start_reaper() {
 /// changed, else a new one.
 fn checkout(root: &Path, req: &ClaudeTurnRequest<'_>) -> Result<Arc<ClaudeWorker>, String> {
     let mut env = runtime::environment(root);
-    env.extend(req.env.clone());
+    for (k, v) in &req.env { runtime::env_set(&mut env, k.clone(), v.clone()); }
     runtime::strip_env(&mut env, req.strip_env);
     let fp = Fingerprint::of(req, &env);
     // A turn that resumes nothing starts a new conversation, which the old process would answer from the old one.

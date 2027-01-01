@@ -48,15 +48,15 @@ impl Launch {
     pub fn new(root: &Path, binary: &Path, args: Vec<String>, profile: Profile) -> Self {
         let mut env = runtime::environment(root);
         runtime::strip_env(&mut env, RUNNER_STRIP_ENV);
-        env.extend(profile.env(root));
+        for (k, v) in profile.env(root) { runtime::env_set(&mut env, k, v); }
         let stamp = util::canonicalize(binary).ok().and_then(|p| p.metadata().ok()).and_then(|m| m.modified().ok());
         Self { binary: binary.to_path_buf(), stamp, args, env, cwd: root.to_path_buf() }
     }
 
-    pub fn env(&mut self, key: &str, value: &str) { self.env.insert(key.into(), value.into()); }
+    pub fn env(&mut self, key: &str, value: &str) { runtime::env_set(&mut self.env, key, value.into()); }
 
     fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.binary);
+        let mut cmd = crate::base::platform::command(&self.binary.to_string_lossy(), runtime::env_get(&self.env, "PATH"));
         cmd.args(&self.args).current_dir(&self.cwd).env_clear().envs(&self.env);
         cmd
     }

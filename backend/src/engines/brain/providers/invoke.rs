@@ -219,6 +219,16 @@ pub fn execute_with_binding(
         crate::data::mcp_binding::ENV_BIND_SESSION_ID,
         crate::data::mcp_binding::ENV_BIND_PROPOSAL_ID,
     ]).collect();
-    let out = runtime::run_with_env(root, &inv.args, timeout as f64, Some(cwd), inv.stdin.as_deref(), &env, &stripped);
-    Ok(CliRunResult::from_parsed(parse_output_full(&cfg.provider, out.code, &out.stdout, &out.stderr), out.code, round_dur(started), inv.preview, false))
+    let mut args = inv.args;
+    let mut preview = inv.preview;
+    let mut out = runtime::run_with_env(root, &args, timeout as f64, Some(cwd), inv.stdin.as_deref(), &env, &stripped);
+    if cfg.provider == "agy" && out.code != 0 && agy::effort_unsupported_error(&out.stderr, &out.stdout) {
+        let listed = agy::MODELS.known(root, &binary);
+        if let Some(retry_args) = agy::retry_args_without_unsupported_effort(&args, &listed) {
+            args = retry_args;
+            preview = invocation_preview(&args, prompt);
+            out = runtime::run_with_env(root, &args, timeout as f64, Some(cwd), inv.stdin.as_deref(), &env, &stripped);
+        }
+    }
+    Ok(CliRunResult::from_parsed(parse_output_full(&cfg.provider, out.code, &out.stdout, &out.stderr), out.code, round_dur(started), preview, false))
 }

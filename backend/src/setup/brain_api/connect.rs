@@ -85,9 +85,25 @@ fn run_cli(root: &Path, binary: &Path, args: &[&str], seconds: f64, cancel: &Ato
     run(root, &argv, seconds, cancel)
 }
 
+/// `None`: this version of the CLI cannot say (exit != 0/1 or older CLI without the status subcommand).
+fn interpret_status_output(out: &Output) -> Option<bool> {
+    match out.code {
+        0 => Some(true),
+        1 => {
+            let low = format!("{}\n{}", out.stderr, out.stdout).to_ascii_lowercase();
+            let unsupported = ["unknown command", "unknown subcommand", "unknown flag", "unrecognized", "flag provided but not defined"]
+                .iter()
+                .any(|needle| low.contains(needle));
+            if unsupported { None } else { Some(false) }
+        }
+        _ => None,
+    }
+}
+
 /// `None`: this version of the CLI cannot say.
 fn probe_signed_in(root: &Path, engine: &Engine, binary: &Path, cancel: &AtomicBool) -> Option<bool> {
-    match run_cli(root, binary, engine.status, STATUS_SECONDS, cancel).code { 0 => Some(true), 1 => Some(false), _ => None }
+    let out = run_cli(root, binary, engine.status, STATUS_SECONDS, cancel);
+    interpret_status_output(&out)
 }
 
 /// The last line a program printed, which is where these say what went wrong.
@@ -273,5 +289,14 @@ mod tests {
         }
         assert!(entries().keys().all(|(r, _)| r != root.path()));
         assert!(engines().iter().all(|e| e.install.iter().any(|a| a.contains("https://"))));
+    }
+
+    #[test]
+    fn status_probe_treats_unknown_subcommand_as_unknown_not_signed_out() {
+        assert_eq!(interpret_status_output(&Output { code: 0, stdout: "Signed in".into(), stderr: String::new() }), Some(true));
+        assert_eq!(interpret_status_output(&Output { code: 1, stdout: String::new(), stderr: "Error: not signed in".into() }), Some(false));
+        assert_eq!(interpret_status_output(&Output { code: 1, stdout: String::new(), stderr: "Error: unknown command \"login\"".into() }), None);
+        assert_eq!(interpret_status_output(&Output { code: 1, stdout: String::new(), stderr: "flag provided but not defined: -status".into() }), None);
+        assert_eq!(interpret_status_output(&Output { code: 2, stdout: String::new(), stderr: String::new() }), None);
     }
 }

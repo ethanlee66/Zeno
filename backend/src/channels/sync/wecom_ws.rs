@@ -48,6 +48,13 @@ pub fn subscribe(ws: &mut WsClient, bot_id: &str, secret: &str) -> std::result::
                 let Ok(v) = serde_json::from_str::<Value>(&text) else {
                     return Err(("企业微信长连接返回了非 JSON 响应".into(), "other"));
                 };
+                // Ignore interleaved server callbacks or heartbeats that arrive before the subscribe ack.
+                if matches!(s(&v["cmd"]).trim(), "aibot_msg_callback" | "aibot_event_callback" | "pong") {
+                    if Instant::now() >= deadline {
+                        return Err(("等待企业微信 aibot_subscribe 响应超时".into(), "network"));
+                    }
+                    continue;
+                }
                 let errcode = v.get("errcode").and_then(Value::as_i64)
                     .or_else(|| v["body"].get("errcode").and_then(Value::as_i64))
                     .unwrap_or(0);
@@ -81,7 +88,7 @@ pub fn probe(cfg: &Value, bot_id: &str, secret: &str) -> std::result::Result<Val
     res
 }
 
-fn extract_content(body: &Value) -> String {
+fn extract_body_text(body: &Value) -> String {
     let msgtype = s(&body["msgtype"]).trim().to_lowercase();
     match msgtype.as_str() {
         "text" => s(&body["text"]["content"]),
@@ -109,6 +116,18 @@ fn extract_content(body: &Value) -> String {
             if !txt.trim().is_empty() { txt } else if !msgtype.is_empty() { format!("[{msgtype}]") } else { String::new() }
         }
     }
+}
+
+fn extract_content(body: &Value) -> String {
+    let main = extract_body_text(body);
+    if body["quote"].is_object() {
+        let quoted = extract_body_text(&body["quote"]);
+        let q = quoted.trim();
+        if !q.is_empty() {
+            return if main.trim().is_empty() { format!("[引用] {q}") } else { format!("[引用] {q}\n{main}") };
+        }
+    }
+    main
 }
 
 /// Normalizes a WeCom AI Bot WebSocket callback frame (`aibot_msg_callback` / `aibot_event_callback`) into a
@@ -258,5 +277,27 @@ mod tests {
             "body": {"msgid": "m_long", "chattype": "single", "from": {"userid": "lisi"}, "msgtype": "text", "text": {"content": long_body}}
         })).unwrap();
         assert_eq!(long_msg["content"].as_str(), Some(long_body.as_str()));
+
+        let quoted_msg = normalize_callback(&json!({
+            "cmd": "aibot_msg_callback",
+            "headers": {"req_id": "req_quote"},
+            "body": {
+                "msgid": "m_q1", "chattype": "group", "chatid": "wr_1", "from": {"userid": "zhangsan"},
+                "msgtype": "text", "text": {"content": "@Bot 帮我跟进这个"},
+                "quote": {"msgtype": "text", "text": {"content": "本周五前需要完成灰度发布"}}
+            }
+        })).unwrap();
+        assert_eq!(quoted_msg["content"], "[引用] 本周五前需要完成灰度发布\n@Bot 帮我跟进这个");
+    }
+
+    #[test]
+    fn subscribe_skips_interleaved_pong_before_ack() {
+        let url = mock_ws_server(vec![
+            (true, 0x1, br#"{"cmd":"pong","headers":{"req_id":"p1"}}"#.to_vec()),
+            (true, 0x1, br#"{"headers":{"req_id":"1"},"errcode":40001,"errmsg":"invalid secret"}"#.to_vec()),
+        ], 0);
+        let (msg, kind) = probe(&json!({"ws_url": url}), "bot_1", "bad").unwrap_err();
+        assert_eq!(kind, "auth");
+        assert!(msg.contains("40001"));
     }
 }
