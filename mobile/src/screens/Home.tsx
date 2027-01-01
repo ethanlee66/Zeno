@@ -6,6 +6,7 @@ import { useNow } from "../hooks";
 import { t } from "../i18n";
 import { Icon } from "../Icons";
 import { homeView } from "../logic/home.ts";
+import type { PinStore } from "../logic/pinStore.ts";
 import { askTabStatus, tabIndex } from "../logic/topics.ts";
 import type { TodoSegment } from "../logic/todos.ts";
 import { Resting, SETTLE } from "../motion";
@@ -13,6 +14,7 @@ import type { Desk, Route } from "../nav";
 import { useTheme } from "../theme";
 import { useSeenTopics } from "../topics";
 import { Dot, Press, Txt, styles } from "../ui";
+import { usePinned } from "../usePins";
 import { useTodoState } from "../useTodos";
 import { AskTab } from "./chat/AskTab";
 import { Dock, type HomeTab } from "./home/Dock";
@@ -64,6 +66,7 @@ function Page({ index, at, children }: { index: number; at: SharedValue<number>;
 /** All three lists stay in place, so each keeps where it was scrolled to. */
 export function Home({
   desk,
+  pins,
   link,
   tab,
   onTab,
@@ -74,6 +77,7 @@ export function Home({
   onOpen,
 }: {
   desk: Desk;
+  pins: PinStore;
   link: LinkState;
   tab: HomeTab;
   onTab: (tab: HomeTab) => void;
@@ -86,9 +90,13 @@ export function Home({
   const { data } = desk.inbox;
   const now = useNow(30_000);
   const { data: todos, dismissed } = useTodoState(desk.todos);
+  const pinned = usePinned(pins);
   const seenTopics = useSeenTopics();
   const topics = seenTopics ?? data?.topics ?? null;
-  const waiting = useMemo(() => (data ? homeView({ inbox: data, todos, dismissed }, now).waiting : 0), [data, todos, dismissed, now]);
+  const waiting = useMemo(
+    () => (data ? homeView({ inbox: data, todos, dismissed, pinned }, now).waiting : 0),
+    [data, todos, dismissed, pinned, now],
+  );
   const askStatus = useMemo(() => askTabStatus(topics), [topics]);
   const chatDot = askStatus.attention > 0 ? null : askStatus.unseen > 0 ? "live" : askStatus.running > 0 ? "brand" : null;
   const index = tabIndex(tab);
@@ -107,7 +115,7 @@ export function Home({
       >
         <Page index={0} at={at}>
           <Resting value={covered || index !== 0}>
-            <WaitingTab {...common} inbox={desk.inbox} todos={desk.todos} covered={covered || index !== 0} />
+            <WaitingTab {...common} inbox={desk.inbox} todos={desk.todos} pins={pins} covered={covered || index !== 0} />
           </Resting>
         </Page>
       </View>

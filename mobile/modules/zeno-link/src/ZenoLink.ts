@@ -179,6 +179,9 @@ interface NativeLink {
   /** To-do handoffs dismissed back to the regular list: stores only `domain:id -> taskId:finishedAt`, never content. */
   getDismissedHandoffs(): Record<string, string>;
   rememberDismissedHandoffs(entries: Record<string, string>): void;
+  /** Home items pinned locally on this phone: stores only `itemKey -> pinnedAtMs`, never content. */
+  getPinnedItems(): Record<string, string>;
+  rememberPinnedItems(entries: Record<string, string>): void;
   haptic(kind: Haptic): void;
   /** Reports the phone's back gesture as `back` events while it is on. The press itself still arrives as usual. */
   followBack(on: boolean): void;

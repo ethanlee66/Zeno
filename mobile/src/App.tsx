@@ -11,6 +11,7 @@ import { MAIN } from "./logic/chat.ts";
 import { forgetDrafts } from "./logic/drafts.ts";
 import { failureKey, failureStamp, isLoneFailure } from "./logic/home.ts";
 import { findCard, paneLayout } from "./logic/model.ts";
+import type { PinStore } from "./logic/pinStore.ts";
 import type { TodoSegment } from "./logic/todos.ts";
 import { isAskRoute, isAutoOpenStack, isSpreadFull, wideAutoOpenRoute, type AskRoute } from "./logic/topics.ts";
 import type { TodoStore } from "./logic/todoStore.ts";
@@ -40,6 +41,7 @@ import { forgetChats, warmChat } from "./useChat";
 import { forgetChildren } from "./useChild";
 import { forgetTasks } from "./useTaskSession";
 import { forgetEngines } from "./useEngines";
+import { usePinStore } from "./usePins";
 import { useTodoLoads, useTodoStore } from "./useTodos";
 import { styles } from "./ui";
 
@@ -87,6 +89,7 @@ function Shown({ route, desk, link, active }: { route: Route; desk: Desk; link: 
 interface MainProps {
   link: LinkState;
   todos: TodoStore;
+  pins: PinStore;
   tab: HomeTab;
   onTab: (tab: HomeTab) => void;
   todoSegment: TodoSegment;
@@ -145,6 +148,7 @@ function Paired({
 function Main({
   link,
   todos,
+  pins,
   tab,
   onTab,
   todoSegment,
@@ -363,6 +367,7 @@ function Main({
       >
         <Home
           desk={desk}
+          pins={pins}
           link={link}
           tab={tab}
           onTab={handleTab}
@@ -412,6 +417,7 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
   const [todoSegment, setTodoSegment] = useState<TodoSegment>("open");
   const [lastChatRoute, setLastChatRoute] = useState<AskRoute>({ kind: "chat", id: MAIN });
   const todos = useTodoStore();
+  const pins = usePinStore();
   const wasPaired = useRef(paired);
   const follow = useCallback((next: LinkState) => {
     const now = isPaired(next);
@@ -424,6 +430,7 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
       setTodoSegment("open");
       setLastChatRoute({ kind: "chat", id: MAIN });
       todos.reset();
+      pins.reset();
       forgetChats();
       forgetTasks();
       forgetTopics();
@@ -434,7 +441,7 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
       if (!now) onLocale(null);
     }
     setLink(next);
-  }, [todos, onLocale]);
+  }, [todos, pins, onLocale]);
   useEffect(() => {
     const sub = native.addListener("state", follow);
     // It may have changed between the first render and the subscription.
@@ -476,6 +483,7 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
         onLocale={onLocale}
         link={link}
         todos={todos}
+        pins={pins}
         tab={tab}
         onTab={setTab}
         todoSegment={todoSegment}
