@@ -30,13 +30,13 @@ export function useAskStreamRunner({
   loadSessionRef, checkActiveRef, refreshSessions, refreshQueue, getActiveRun,
   afterRunEnded, queueMessage, restoreAttachments, returnToComposer, onToast,
 }: {
-  sessionIdRef: React.MutableRefObject<string | undefined>;
+  sessionIdRef: React.MutableRefObject<string>;
   activeDomain: DomainScope;
   todoId: string | undefined;
   sessionPrefRef: React.MutableRefObject<ChatEnginePref | null | undefined>;
   enginesRef: React.MutableRefObject<ChatEngines | null>;
   setEngines: React.Dispatch<React.SetStateAction<ChatEngines | null>>;
-  setSessionId: React.Dispatch<React.SetStateAction<string | undefined>>;
+  setSessionId: React.Dispatch<React.SetStateAction<string>>;
   setIsNewDraft: React.Dispatch<React.SetStateAction<boolean>>;
   isNewDraftRef: React.MutableRefObject<boolean>;
   setSessionDomain: React.Dispatch<React.SetStateAction<DomainScope>>;
@@ -271,7 +271,7 @@ export function useAskStreamRunner({
     if (!text && !items.length) return "skipped";
     const prefBody = enginePrefBody(resolveEnginePref(sessionPrefRef.current, enginesRef.current));
     if (pendingCancelRef.current) await pendingCancelRef.current;
-    const targetSid = opts?.sessionIdOverride ?? sessionIdRef.current ?? MAIN_SESSION_ID;
+    const targetSid = opts?.sessionIdOverride ?? sessionIdRef.current;
     const targetDomain = opts?.domainOverride ?? activeDomain;
     const targetTodoId = opts && "todoIdOverride" in opts ? opts.todoIdOverride : todoId;
 
@@ -370,7 +370,7 @@ export function useAskStreamRunner({
   const steerMessage = useCallback(async (text: string) => {
     const run = runSteersRef.current;
     if (!run || run.finished || !abortRef.current) { void sendMessageRef.current(text, { restoreText: true }); return; }
-    const targetSid = runSessionRef.current ?? sessionIdRef.current ?? MAIN_SESSION_ID;
+    const targetSid = runSessionRef.current ?? sessionIdRef.current;
     const steer: RunSteer = { key: `steer-${steerSeqRef.current++}`, text, state: "sending" };
     run.list.push(steer);
     setMessages((prev) => prev.map((m) => (m.id === run.asstId ? { ...m, steers: [...(m.steers ?? []), { key: steer.key, text, status: "pending" }] } : m)));
@@ -415,8 +415,8 @@ export function useAskStreamRunner({
   }, [resolveSteer, runSteersRef, setMessages]);
 
   const attachActive = useCallback(async (active: ChatActiveRun) => {
-    const session = active.session_id || MAIN_SESSION_ID;
-    if (abortRef.current || !mountedRef.current || (sessionIdRef.current ?? MAIN_SESSION_ID) !== session) return;
+    const session = active.session_id;
+    if (abortRef.current || !mountedRef.current || sessionIdRef.current !== session) return;
     if (cancelledRunIdsRef.current.has(active.run_id)) return;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -458,12 +458,12 @@ export function useAskStreamRunner({
   }, [abortRef, activeRunRef, activeSupportedRef, cancelledRunIdsRef, finishRun, liveIdsRef, mountedRef, pumpRun, refreshQueue, runSessionRef, runSteersRef, sessionIdRef, setMessages, setStreaming]);
 
   const checkActiveRun = useCallback(async (sid?: string) => {
-    const targetSid = sid ?? sessionIdRef.current ?? MAIN_SESSION_ID;
+    const targetSid = sid ?? sessionIdRef.current;
     if (abortRef.current || checkingActiveRef.current === targetSid || !activeSupportedRef.current) return;
     checkingActiveRef.current = targetSid;
     try {
       const run = await getActiveRun(targetSid);
-      if (run && !cancelledRunIdsRef.current.has(run.run_id) && !abortRef.current && mountedRef.current && (sessionIdRef.current ?? MAIN_SESSION_ID) === targetSid) {
+      if (run && !cancelledRunIdsRef.current.has(run.run_id) && !abortRef.current && mountedRef.current && sessionIdRef.current === targetSid) {
         void attachActive(run);
       }
     } finally {

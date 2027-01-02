@@ -46,6 +46,7 @@ export interface ChildTopicPageProps {
   member?: MemberPage;
   topics: ChildTopics;
   /** Title of a chat, for the way back. */
+  /** Empty while the chat is not in the list. */
   sourceTitle: (chatId: string) => string;
   onOpenSource: (chatId?: string) => void;
   onOpenTodo?: (domain: DomainId, todoId: string) => void;
@@ -182,7 +183,7 @@ function ChildTopicView({ id, member, topics, sourceTitle, onOpenSource, onOpenT
 
   if (!child || problem === "missing") {
     return (
-      <PageFrame title={child?.title ?? ""} back={<BackLink label={tt.sessions.main} onClick={() => onOpenSource()} />}>
+      <PageFrame title={child?.title ?? ""} back={<BackLink label={t.backTip} onClick={() => onOpenSource()} />}>
         <Notice>{problem === "missing" ? t.notFound : problem ? t.loadFailed : t.loading}</Notice>
       </PageFrame>
     );
@@ -210,6 +211,7 @@ function ChildTopicView({ id, member, topics, sourceTitle, onOpenSource, onOpenT
     }
   };
 
+  const source = sourceTitle(child.parent_chat);
   const frame: SessionViewProps["frame"] = ({ running, stop, latest, changesButton }, body) => {
     // The running turn first; what only waits is taken back when nothing runs.
     const newestFirst = [...dispatches].reverse();
@@ -227,7 +229,7 @@ function ChildTopicView({ id, member, topics, sourceTitle, onOpenSource, onOpenT
             {failed ? <TopicStateText status="failed" text={all.crews.notPassed} /> : <TopicStateText status={childStatus(child)} />}
           </>
         )}
-        back={<BackLink label={t.from(sourceTitle(child.parent_chat))} onClick={() => onOpenSource(child.parent_chat)} />}
+        back={<BackLink label={source ? t.from(source) : t.backTip} onClick={() => onOpenSource(child.parent_chat)} />}
         actions={(
           <>
             {changesButton}

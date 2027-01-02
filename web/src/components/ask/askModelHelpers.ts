@@ -56,6 +56,7 @@ export interface RunState {
   toolMeta?: Map<string, { name: string; arguments?: Record<string, unknown> }>;
 }
 
+/** The chat the Feishu bot writes to; older messages of it are archived. */
 export const MAIN_SESSION_ID = "main";
 
 export const RECONNECT_DELAYS = [400, 1000, 2000, 4000];
@@ -72,8 +73,7 @@ export function generateSessionId(): string {
   return `s_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
-export const sessionLabel = (s: Pick<ChatSessionSummary, "id" | "is_main" | "title">): string =>
-  s.is_main || s.id === MAIN_SESSION_ID ? tr().ask.sessions.main : (s.title?.trim() || tr().ask.sessions.untitled);
+export const sessionLabel = (s: Pick<ChatSessionSummary, "title">): string => s.title?.trim() || tr().ask.sessions.untitled;
 
 export const toBubbleAttachment = (sid: string, a: ReadyAttachment): AskAttachment =>
   ({ id: a.meta.id, name: a.meta.name || a.name, url: attachmentUrl(sid, a.meta.id), kind: a.meta.kind, size: a.meta.size });

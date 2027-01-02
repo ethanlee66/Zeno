@@ -4,7 +4,7 @@ pub(crate) mod text;
 pub(crate) mod window;
 
 use crate::{
-    base::{events, i18n::Locale, util::{self, Lock, Result, iso_now}},
+    base::{events, i18n::{self, Locale}, util::{self, Lock, Result, iso_now}},
     data::{
         chat_attachments::reply_images, chat_runs::{active_run, session_running},
         records::{chat::{ChatRecord, ChatSession, MAIN_SESSION_ID}, runner::valid_session_id},
@@ -27,8 +27,17 @@ pub struct MainEventInput {
     pub proposal_ids: Vec<String>,
 }
 
+/// Title of the main session until the owner renames it.
+const MAIN_UNNAMED: &str = "Zeno 主会话";
+
+/// The title as it is shown.
+pub(crate) fn shown_title(root: &Path, sess: &ChatSession) -> String {
+    if sess.id == MAIN_SESSION_ID && [MAIN_UNNAMED, ""].contains(&sess.title.as_str()) { return i18n::t(root, "chat.main_title", &[]); }
+    sess.title.clone()
+}
+
 pub(crate) fn new_main_session(now_iso: &str) -> ChatSession {
-    ChatSession { id: MAIN_SESSION_ID.into(), domain: "all".into(), title: "Zeno 主会话".into(), created_at: now_iso.into(), updated_at: now_iso.into(), ..Default::default() }
+    ChatSession { id: MAIN_SESSION_ID.into(), domain: "all".into(), title: MAIN_UNNAMED.into(), created_at: now_iso.into(), updated_at: now_iso.into(), ..Default::default() }
 }
 
 pub fn append_main_event(root: &Path, input: MainEventInput) -> Result<bool> {

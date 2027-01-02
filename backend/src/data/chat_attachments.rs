@@ -328,15 +328,25 @@ pub fn serve(root: &Path, rest: &str) -> std::result::Result<Served, u16> {
     Ok(Served { mime: "application/octet-stream", bytes, download_name: Some(name) })
 }
 
-pub fn delete_session(root: &Path, session_id: &str) {
-    if crate::data::records::chat::valid_session_id(session_id) && session_id != crate::data::records::chat::MAIN_SESSION_ID {
-        let _ = fs::remove_dir_all(session_dir(root, session_id));
-        crate::data::html_views::delete_session(root, session_id);
-    }
+/// `files`: what its messages had. The main session also holds files that were added to a to-do or a task on the
+/// phone, so only these go at once.
+pub fn delete_session(root: &Path, session_id: &str, files: &HashSet<String>) {
+    if !crate::data::records::chat::valid_session_id(session_id) { return; }
+    let dir = session_dir(root, session_id);
+    if session_id == crate::data::records::chat::MAIN_SESSION_ID {
+        for id in files.iter().filter(|id| valid_id(id)) { remove(&dir, id); }
+    } else { let _ = fs::remove_dir_all(dir); }
+    crate::data::html_views::delete_session(root, session_id);
+}
+
+fn remove(dir: &Path, id: &str) -> bool {
+    let gone = fs::remove_file(dir.join(id)).is_ok();
+    if gone { for side in [meta_path(dir, id), text_path(dir, id)] { let _ = fs::remove_file(side); } }
+    gone
 }
 
 /// Removes attachment dirs whose session is gone (pruned, or a first turn that failed before saving).
-/// Young dirs are kept so an in-flight first turn is never swept from under itself; the main session is never swept.
+/// Young dirs are kept so an in-flight first turn is never swept from under itself; the main session has [`sweep_unreferenced`].
 pub fn sweep_orphans(root: &Path, session_exists: impl Fn(&str) -> bool, min_age: Duration) {
     let cutoff = SystemTime::now() - min_age;
     for entry in fs::read_dir(root.join(DIR)).into_iter().flatten().flatten() {
@@ -346,7 +356,7 @@ pub fn sweep_orphans(root: &Path, session_exists: impl Fn(&str) -> bool, min_age
     }
 }
 
-/// Retention for a session that is never deleted (main): removes files older than `max_age` that no record in the
+/// Retention for the main session, whose messages are never dropped: removes files older than `max_age` that no record in the
 /// live session window references, together with their sidecars (and old sidecars whose file is already gone).
 /// Archived records may then point at missing files (served as a harmless 404).
 pub fn sweep_unreferenced(root: &Path, session_id: &str, referenced: &HashSet<String>, max_age: Duration) -> usize {
@@ -358,11 +368,7 @@ pub fn sweep_unreferenced(root: &Path, session_id: &str, referenced: &HashSet<St
         let name = entry.file_name().to_string_lossy().into_owned();
         if valid_id(&name) {
             if referenced.contains(&name) || !old(&entry.path()) { continue; }
-            if fs::remove_file(entry.path()).is_ok() {
-                removed += 1;
-                let _ = fs::remove_file(meta_path(&dir, &name));
-                let _ = fs::remove_file(text_path(&dir, &name));
-            }
+            removed += usize::from(remove(&dir, &name));
         } else if let Some(parent) = sidecar_parent(&name) && !dir.join(parent).exists() && old(&entry.path()) {
             let _ = fs::remove_file(entry.path());
         }
@@ -513,11 +519,11 @@ mod tests {
         assert_eq!(serve(r, "s_abc123/0123456789abcdef.png"), Err(404), "content must match the extension");
         assert!(store(r, "../x", vec![IncomingImage { name: "a".into(), mime: "image/png", bytes: PNG_1PX.to_vec() }]).is_err());
 
-        delete_session(r, "s_abc123");
+        delete_session(r, "s_abc123", &HashSet::new());
         assert!(!session_dir(r, "s_abc123").exists());
         fs::create_dir_all(session_dir(r, "main")).unwrap();
-        delete_session(r, "main");
-        assert!(session_dir(r, "main").exists(), "main session images are referenced by archives");
+        delete_session(r, "main", &HashSet::new());
+        assert!(session_dir(r, "main").exists(), "files added to a to-do on the phone are there too");
     }
 
     #[test]
@@ -659,7 +665,7 @@ mod tests {
         assert!(dir.join(&img.meta.id).exists() && meta_path(&dir, &img.meta.id).exists(), "young files and their sidecars kept");
 
         upload(r, "s_up0002", "a.txt", b"hi").unwrap();
-        delete_session(r, "s_up0002");
+        delete_session(r, "s_up0002", &HashSet::new());
         assert!(!session_dir(r, "s_up0002").exists());
     }
 

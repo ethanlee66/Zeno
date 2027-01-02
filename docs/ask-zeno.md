@@ -2,7 +2,7 @@
 
 [简体中文](zh-CN/ask-zeno.md)
 
-A private, assistant-style chat visible only to you, built on Zeno's unified mode-less session runtime ([architecture design](design/unified-agent-sessions.md)). The composer lets you switch engine, model and effort at any point in a conversation (`GET /api/chat/engines` lists Fast Brain, locally installed **Claude Code**, **Antigravity (`agy`)**, **Codex CLI**, **OpenCode**, and configured **`external:*` runner plugins**). The choice is remembered per session with native `--resume` where supported; if an engine becomes unavailable Zeno falls back to the default and tells you. New conversations reuse your last choice. Alongside the permanent **Ask Zeno** main session, you can open new **Threads** (no limit on how many you keep or run at once — threads stay until you delete them and keep their full history; set `CHAT_MAX_CONCURRENT` to cap concurrent runs) from the left rail or drawer switcher, or send directly into a new thread while a reply is running — earlier chats keep running in the background and reattach seamlessly when you switch back.
+A private, assistant-style chat visible only to you, built on Zeno's unified mode-less session runtime ([architecture design](design/unified-agent-sessions.md)). The composer lets you switch engine, model and effort at any point in a conversation (`GET /api/chat/engines` lists Fast Brain, locally installed **Claude Code**, **Antigravity (`agy`)**, **Codex CLI**, **OpenCode**, and configured **`external:*` runner plugins**). The choice is remembered per session with native `--resume` where supported; if an engine becomes unavailable Zeno falls back to the default and tells you. New conversations reuse your last choice. Ask Zeno opens on an empty new chat, and you can start more with **New chat** (no limit on how many you keep or run at once — chats stay until you delete them and keep their full history; set `CHAT_MAX_CONCURRENT` to cap concurrent runs) from the left rail or drawer switcher, or send directly into a new thread while a reply is running — earlier chats keep running in the background and reattach seamlessly when you switch back.
 
 Each reply streams a compact, de-carded execution trace showing live/elapsed duration, a natural-language action summary, and chronologically interleaved reasoning and tool rows expandable inline. Conversations also support inline file previews (images, PDFs, Office documents, spreadsheets, Markdown, and code), messages sent during a running reply (with Claude and Fast Brain `Enter` puts the message into the running reply and `⌘+Enter` / `Ctrl+Enter` queues it, which **Settings → AI engine** can swap; with other engines `Enter` queues and `⌘+Enter` / `Ctrl+Enter` interrupts the reply and sends), a queue kept on the server whose messages you can edit, reorder, remove or send right away, editing a message you already sent (it and everything after it are replaced once you send the new text; files already changed and work already handed out stay), conversational workspace and data-source onboarding (`zeno_get_setup`, `zeno_configure_domains`, `zeno_configure_source`, `zeno_test_source`, rendering inline credential / OAuth / QR setup cards so raw secrets never enter chat context), moving a running reply to the background, and reattaching after a reload.
 
@@ -35,12 +35,14 @@ Work that needs hands goes to a session of its own: code changes, bulk changes t
 - If you stay vague ("clear my to-dos") Zeno lists what it can do, what waits for others and what needs you, and asks which to start. Nothing runs yet.
 - Before deleting in bulk, installing software, changing the system or live configuration, Zeno says what it will touch and how to undo it, and waits for your answer.
 - There is no limit on how many pieces you hand out at once. By default 3 run at the same time and the rest wait.
-- When a piece finishes, Zeno reports in the thread you sent it from. Pieces that finish within 2 minutes of each other are reported together.
-- To change something, tell Zeno in the same thread, or open the child thread and talk to it there. What you write in the child thread is answered only there.
+- When a piece finishes, Zeno reports in the chat you sent it from. Pieces that finish within 2 minutes of each other are reported together.
+- To change something, tell Zeno in the same chat, or open the child thread and talk to it there. What you write in the child thread is answered only there.
 
 Zeno never starts work on its own: each hand-out follows from something you said. Child threads cannot hand out further work. Feishu and webhook conversations cannot hand out work either; Zeno notes a to-do instead, and you start it in the console or on the phone.
 
-**In the thread list**, child threads stand under the thread they came from. The arrow on the thread opens and folds them; once all of them are finished and seen, they fold by themselves. Zeno puts a to-do under the thread that last sent it work. **Remove from list** hides a child thread but keeps its session. If you delete a thread, its finished child threads leave the list with it; those still running or waiting for you move under **Ask Zeno** and report there.
+**In the chat list**, child threads stand under the chat they came from. The arrow on the chat opens and folds them; once all of them are finished and seen, they fold by themselves. Zeno puts a to-do under the chat that last sent it work. **Remove from list** hides a child thread but keeps its session. If you delete a chat, its finished child threads leave the list with it. While any is still running or waiting for you, the chat cannot be deleted: let them finish, or stop them.
+
+Messages to the Feishu bot all go to one chat. It stands among the others and can be renamed, pinned and deleted; after that, the next Feishu message starts a new one.
 
 **On a child thread's page** you can follow the work, write to it, **Stop** it, **Retry** after a failure, **Open to-do**, or **Save as to-do** if it has none. Messages that Zeno wrote are marked "Sent by Zeno".
 
@@ -64,9 +66,10 @@ Zeno can do something at a later time or regularly: every day, on chosen weekday
 
 ## Crews
 
-A crew is a permanent team for one repository: a lead you talk to, and members that do the work. Start one with the crew button next to **New thread**: pick a look, a name and the repository (it must be a registered Git repository), and the lead's chat opens.
+A crew is a permanent team for one repository: a lead you talk to, and members that do the work. Switch to **Bots** at the top of the list and press **New crew**: pick a look, a name and the repository (it must be a registered Git repository), and the lead's chat opens.
 
-- Add a member with **+** on the lead's row: a look and a name are enough. Or tell the lead, for example "add someone for the backend". Nobody is added unless you ask; one member is enough.
+- Under **Bots** a crew stands in one line: point at a member to see who it is, click to open it. A member keeps drawing while it works, is a question mark when it waits for you and an exclamation mark when it failed. The arrow on the right unfolds the crew into one row per member, with names.
+- Add a member with **+** at the end of the line: a look and a name are enough. Or tell the lead, for example "add someone for the backend". Nobody is added unless you ask; one member is enough.
 - Say in the member's chat what it is responsible for. It notes that at once; to change it, just say so again. "You only test, don't change code" makes it a member that only checks.
 
 - Tell the lead what you want. It lines up the steps, and the members do them one after another on one shared branch.
@@ -74,13 +77,13 @@ A crew is a permanent team for one repository: a lead you talk to, and members t
 - When the job is done the lead reports. **Open PR** asks the member that changed the code last to push the branch and open a PR, after you confirm; it never merges. **See changes** opens the diff. Nothing is pushed before you press the button or ask for it in that member's thread.
 - Click a member to follow its work, or to give it something to do directly; the lead reports that too. While another step of the job is running, wait for it to finish first.
 - **Profile** shows the look, name and duty of each member, and the lead's requirements for every job; you can edit them there too. Members are removed in the lead's profile.
-- Right-click the lead to rename or delete the crew. Deleting cancels the steps that have not started; the threads and sessions stay as ordinary ones.
+- Right-click the lead to rename or delete the crew. Deleting cancels the steps that have not started; the chat and its child threads stay as ordinary ones.
 
 ## Models
 
-Ask Zeno and Todo sessions share one model picker and one default: **Settings → Runners → default models → Non-code tasks** (code tasks have their own row). New threads, child threads and to-do sessions start from the default; picking a model affects only that session, and **Follow default** switches it back. Background triage uses the model in Settings → AI engine instead.
+Ask Zeno and Todo sessions share one model picker and one default: **Settings → Runners → default models → Non-code tasks** (code tasks have their own row). New chats, child threads and to-do sessions start from the default; picking a model affects only that session, and **Follow default** switches it back. Background triage uses the model in Settings → AI engine instead.
 
-**With a runner plugin such as T3 Code as the default runner**, the plugin does the work and Zeno keeps answering itself: a plugin has none of Zeno's tools, so it could not hand out work, record to-dos or save drafts. Ask Zeno then uses Fast Brain when it is on, otherwise the CLI from Settings → AI engine with the default model you gave that CLI for non-code tasks. What Zeno hands out runs in the plugin and shows as child threads as usual. You can still pick a plugin's model for one thread; the picker marks it **cannot hand out work**.
+**With a runner plugin such as T3 Code as the default runner**, the plugin does the work and Zeno keeps answering itself: a plugin has none of Zeno's tools, so it could not hand out work, record to-dos or save drafts. Ask Zeno then uses Fast Brain when it is on, otherwise the CLI from Settings → AI engine with the default model you gave that CLI for non-code tasks. What Zeno hands out runs in the plugin and shows as child threads as usual. You can still pick a plugin's model for one chat; the picker marks it **cannot hand out work**.
 
 Codex models are the ones `codex app-server` reports, each with its own effort levels.
 

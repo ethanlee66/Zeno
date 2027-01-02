@@ -36,8 +36,7 @@ mod tests;
 pub use engine_pref::engines;
 pub use runs::{ChatTicket, cancel_run, cancel_session_run_with, steer_run};
 pub use sessions::{
-    delete_session, ensure_main_session, get_main_session, get_session,
-    list_sessions, main_history, pin_session, rename_session,
+    delete_session, get_session, list_sessions, main_history, pin_session, rename_session,
 };
 pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_queued};
 pub(crate) use sessions::topic_domain;
@@ -212,8 +211,9 @@ fn drive(root: &Path, body: &Value, ticket: &ChatTicket, mut launch: Launch, emi
     let log = slot.log.take()?;
     log.close();
     with_coord(|c| if c.logs.get(&log.session_id).is_some_and(|l| Arc::ptr_eq(l, &log)) { c.logs.remove(&log.session_id); });
-    // Queued messages steered into this reply that it did not take (or that were lost with it) wait in the queue again.
-    if let Some(flags) = slot.flags.take() {
+    // Queued messages steered into this reply that it did not take (or that were lost with it) wait in the queue again,
+    // unless the chat was deleted meanwhile.
+    if let Some(flags) = slot.flags.take().filter(|f| !f.deleted.load(Ordering::Relaxed)) {
         let taken = if stored { log.outcome().delivered_steers } else { vec![] };
         chat_queue::restore_steers(root, &log.session_id, || {
             std::mem::take(&mut flags.steer().queued).into_iter().filter(|(id, _)| !taken.contains(id)).map(|(_, item)| item).collect()

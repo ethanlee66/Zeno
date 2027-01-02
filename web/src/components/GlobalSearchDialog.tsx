@@ -10,7 +10,7 @@ import type { ChatSessionSummary, DomainId, DomainScope, OverviewResponse, TodoI
 import { compareOpenTodos, extractCardSource, parseRowDisplay, todoEntityKey, type CardSourceChannel, type Segment } from "../utils/cockpit";
 import { isMacPlatform, shortcutHint } from "../utils/shortcuts";
 import { dueState, formatWhen, isSnoozedNow } from "../utils/todoMeta";
-import { MAIN_SESSION_ID } from "./ask/useAskZeno";
+import { sessionLabel } from "./ask/askModelHelpers";
 import type { SettingsSection } from "./SettingsModal";
 import { SpaceIconBadge, type NavView } from "./SidebarParts";
 import { SourceIcon } from "./SourceIcon";
@@ -210,13 +210,13 @@ export function GlobalSearchDialog({
   const sessionRows = useMemo<SearchRow[]>(() => {
     if (!open) return [];
     const matched = sessions.filter((s) => {
-      const label = s.is_main || s.id === MAIN_SESSION_ID ? t.ask.sessions.main : (s.title?.trim() || t.ask.sessions.untitled);
+      const label = sessionLabel(s);
       const domLabel = s.domain && s.domain !== "all" ? domains.labelOf(s.domain) : "";
       return matchesAll(`${label} ${domLabel} ${s.id}`);
     });
     const list = matched.slice(0, isQuerying ? 6 : 3);
     return list.map((s) => {
-      const label = s.is_main || s.id === MAIN_SESSION_ID ? t.ask.sessions.main : (s.title?.trim() || t.ask.sessions.untitled);
+      const label = sessionLabel(s);
       const domShort = s.domain && s.domain !== "all" ? domains.shortOf(s.domain) : undefined;
       return {
         id: `session:${s.id}`,

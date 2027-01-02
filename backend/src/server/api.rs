@@ -123,7 +123,6 @@ impl Api {
             }
             "/api/chat/sessions" => ok_or_400(crate::ask::chat::list_sessions(&self.root, q.opt("domain"))),
             "/api/chat/session" => crate::ask::chat::get_session(&self.root, q.get("id")),
-            "/api/chat/main" => crate::ask::chat::get_main_session(&self.root),
             "/api/chat/main/history" => match q.int("limit", crate::ask::chat::MAIN_HISTORY_DEFAULT) {
                 Ok(limit) => crate::ask::chat::main_history(&self.root, q.opt("before"), limit),
                 Err(h) => Ok(h),

@@ -7,13 +7,13 @@ import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withSpring
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import native, { type Attention, type LinkState } from "../modules/zeno-link/src/ZenoLink";
 import { useForeground, useInbox, useLock, type Inbox, type Lock } from "./hooks";
-import { MAIN } from "./logic/chat.ts";
+import { newSessionId } from "./logic/chat.ts";
 import { forgetDrafts } from "./logic/drafts.ts";
 import { failureKey, failureStamp, isLoneFailure } from "./logic/home.ts";
 import { findCard, paneLayout } from "./logic/model.ts";
 import type { PinStore } from "./logic/pinStore.ts";
 import type { TodoSegment } from "./logic/todos.ts";
-import { isAskRoute, isAutoOpenStack, isSpreadFull, wideAutoOpenRoute, type AskRoute } from "./logic/topics.ts";
+import { defaultTopicTarget, isAskRoute, isAutoOpenStack, isSpreadFull, wideAutoOpenRoute, type AskRoute } from "./logic/topics.ts";
 import type { TodoStore } from "./logic/todoStore.ts";
 import { getLocale, setLocale } from "./i18n";
 import { SETTLE } from "./motion";
@@ -37,7 +37,7 @@ import { StatusScreen } from "./screens/Status";
 import { SheetHost } from "./Sheet";
 import { LocaleContext, LogoContext, useTheme } from "./theme";
 import { forgetTopics, syncTopics, useSeenTopics } from "./topics";
-import { forgetChats, warmChat } from "./useChat";
+import { forgetChats } from "./useChat";
 import { forgetChildren } from "./useChild";
 import { forgetTasks } from "./useTaskSession";
 import { forgetEngines } from "./useEngines";
@@ -94,8 +94,11 @@ interface MainProps {
   onTab: (tab: HomeTab) => void;
   todoSegment: TodoSegment;
   onTodoSegment: (segment: TodoSegment) => void;
-  lastChatRoute: AskRoute;
+  lastChatRoute: AskRoute | null;
   onLastChatRoute: (route: AskRoute) => void;
+  /** The new chat that opens by itself beside the list. */
+  draft: string;
+  onDraft: (id: string) => void;
   stack: Route[];
   setStack: (next: (s: Route[]) => Route[]) => void;
   externalNavSeq: number;
@@ -133,9 +136,6 @@ function Paired({
   useEffect(() => {
     if (inboxTopics) syncTopics(inboxTopics, inboxStartedAt.current);
   }, [inboxTopics]);
-  useEffect(() => {
-    if (online) void warmChat(MAIN);
-  }, [online]);
   if (!lock.open) return <LockScreen lock={lock} />;
   return (
     <Animated.View entering={FadeIn.duration(200)} style={styles.fill}>
@@ -157,6 +157,8 @@ function Main({
   onTodoSegment,
   lastChatRoute,
   onLastChatRoute,
+  draft,
+  onDraft,
   stack,
   setStack,
   externalNavSeq,
@@ -231,9 +233,18 @@ function Main({
   const seenTopics = useSeenTopics();
   const topics = seenTopics ?? inbox.data?.topics ?? null;
   const autoOpenRoute = useMemo<Route | null>(
-    () => wideAutoOpenRoute(wide, tab, lastChatRoute, topics),
-    [wide, tab, lastChatRoute, topics],
+    () => wideAutoOpenRoute(wide, tab, lastChatRoute, topics, draft),
+    [wide, tab, lastChatRoute, topics, draft],
   );
+  // Once sent, the new chat is a thread like any other, and the one chosen last; the next one starts empty again.
+  useEffect(() => {
+    if (!topics?.some((x) => x.id === draft)) return;
+    const target = defaultTopicTarget(lastChatRoute, topics, draft);
+    if (target.id === draft) onLastChatRoute(target);
+    // Written in by the owner, it no longer counts as opened by itself: folding the phone keeps it.
+    if (autoKeyRef.current === routeKey({ kind: "chat", id: draft })) setAutoKey(null);
+    onDraft(newSessionId());
+  }, [topics, lastChatRoute, draft, onLastChatRoute, onDraft, setAutoKey]);
 
   useEffect(() => {
     if (wasWide.current && !wide && isAutoOpen()) {
@@ -339,7 +350,7 @@ function Main({
           onLastChatRoute(root);
         } else {
           // Open the Ask Zeno detail in the same commit to avoid a transient full-width frame when switching from another detail.
-          const target = wideAutoOpenRoute(wide, next, lastChatRoute, topics);
+          const target = wideAutoOpenRoute(wide, next, lastChatRoute, topics, draft);
           setAutoKey(target ? routeKey(target) : null);
           setStack(() => (target ? [target] : []));
         }
@@ -377,6 +388,8 @@ function Main({
           onTodoSegment={handleTodoSegment}
           covered={!layout.listShown}
           selected={wide && stack[0] ? routeKey(stack[0]) : null}
+          opened={isAskRoute(stack[0]) ? stack[0] : lastChatRoute}
+          draft={draft}
           onOpen={openFromList}
         />
       </Under>
@@ -417,7 +430,8 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const [tab, setTab] = useState<HomeTab>("waiting");
   const [todoSegment, setTodoSegment] = useState<TodoSegment>("open");
-  const [lastChatRoute, setLastChatRoute] = useState<AskRoute>({ kind: "chat", id: MAIN });
+  const [lastChatRoute, setLastChatRoute] = useState<AskRoute | null>(null);
+  const [draft, setDraft] = useState(() => newSessionId());
   const todos = useTodoStore();
   const pins = usePinStore();
   const wasPaired = useRef(paired);
@@ -430,7 +444,8 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
       setOpened(new Set());
       setTab("waiting");
       setTodoSegment("open");
-      setLastChatRoute({ kind: "chat", id: MAIN });
+      setLastChatRoute(null);
+      setDraft(newSessionId());
       todos.reset();
       pins.reset();
       forgetChats();
@@ -492,6 +507,8 @@ function Root({ onLogo, onLocale }: { onLogo: (logo: string) => void; onLocale: 
         onTodoSegment={setTodoSegment}
         lastChatRoute={lastChatRoute}
         onLastChatRoute={setLastChatRoute}
+        draft={draft}
+        onDraft={setDraft}
         stack={stack}
         setStack={setStack}
         externalNavSeq={externalNavSeq}

@@ -11,7 +11,7 @@ const bot = {
     inbound_hook: { label: "Inbound webhook alerts", desc: "Pushed as soon as external CI or a shortcut fires" },
   },
   authHmac: "HMAC-SHA256 signature",
-  actionNotifyMain: "Post to main chat + Feishu",
+  actionNotifyMain: "Post to Ask Zeno + Feishu",
   actionIngest: "Queue for workspace triage",
   actionRunSkill: "Run a read-only skill",
   loadFailed: "Failed to load private bot settings",

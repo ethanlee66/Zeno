@@ -271,7 +271,9 @@ fn a_followup_turn_never_dispatches_and_its_report_stays_in_history_as_a_system_
 fn a_deleted_topic_is_reported_in_the_main_session_and_a_failed_report_leaves_a_notice_there() {
     let e = env(); let r = e.r();
     let (_, ids) = e.batch("s_fu0008", &["无处汇报"]);
-    chat::delete_session(r, &json!({"id": "s_fu0008"})).unwrap();
+    // Taken off the list, it does not keep the topic.
+    crate::work::dispatch::api::hide_api(r, &json!({"id": e.rec(&ids[0]).child_id})).unwrap();
+    assert_eq!(chat::delete_session(r, &json!({"id": "s_fu0008"})).unwrap().0, 200);
     e.finish(&ids[0], "completed", "结果");
     let (base, server) = canned_server(vec![(200, answer("无处汇报的那件做完了。"))]);
     e.brain(&base);

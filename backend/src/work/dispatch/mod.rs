@@ -195,8 +195,15 @@ pub(crate) fn unreported(root: &Path, p: &ActionProposal) -> Option<(String, Str
     (started && !done && !chat_session.is_empty() && store::records(root, Records::OfSession(&p.id)).is_empty()).then_some((chat_session, run_id))
 }
 
-/// A chat topic was deleted: its finished children leave the list with it, the others move to the main session, which
-/// also hears how they end. A crew it led is none any more.
+/// How many children of a chat topic run, wait for their turn or wait for the owner: it is not deleted before they end.
+pub fn unfinished_under(root: &Path, session: &str) -> usize {
+    let done = views::finished_under(root, session);
+    store::children(root).iter().filter(|c| c.parent_chat == session && c.hidden_at.is_none() && !done.contains(&c.id)).count()
+}
+
+/// A chat topic was deleted: its finished children leave the list with it. One that was sent off at the same moment, or
+/// was taken off the list while it ran, moves to the main session, which also hears how it ends. A crew it led is none
+/// any more.
 pub fn on_topic_deleted(root: &Path, session: &str) {
     crews::on_topic_deleted(root, session);
     store::reparent(root, session, MAIN_SESSION_ID, &views::finished_under(root, session));

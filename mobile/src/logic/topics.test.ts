@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAIN, parseTopics } from "./chat.ts";
+import { parseTopics } from "./chat.ts";
 import { listPaneWidth, paneLayout } from "./model.ts";
 import {
   askTabStatus,
@@ -11,12 +11,12 @@ import {
   isAskRoute,
   isAutoOpenStack,
   isSpreadFull,
-  splitTopics,
   tabAt,
   tabIndex,
   wideAutoOpenRoute,
 } from "./topics.ts";
 
+const DRAFT = "s_new";
 const localMs = (y: number, m: number, d: number, hh = 12, mm = 0) => new Date(y, m - 1, d, hh, mm).getTime();
 const NOW = localMs(2026, 12, 24, 15, 30);
 
@@ -28,26 +28,6 @@ test("three dock tabs map cleanly between names and clamped indices", () => {
   assert.equal(tabAt(1.4), "todos");
   assert.equal(tabAt(1.6), "chat");
   assert.equal(tabAt(5), "chat");
-});
-
-test("splitTopics always provides a main session even when absent or without children", () => {
-  const fromNull = splitTopics(null);
-  assert.equal(fromNull.main.id, MAIN);
-  assert.equal(fromNull.main.isMain, true);
-  assert.deepEqual(fromNull.parallels, []);
-
-  const withoutMain = splitTopics(parseTopics([{ id: "s_1", title: "Alpha", updated_at: "2026-12-24T10:00:00Z" }]));
-  assert.equal(withoutMain.main.id, MAIN);
-  assert.deepEqual(withoutMain.parallels.map((x) => x.id), ["s_1"]);
-
-  const withMain = splitTopics(
-    parseTopics([
-      { id: "main", is_main: true, running: true, updated_at: "2026-12-24T11:00:00Z" },
-      { id: "s_2", title: "Beta", updated_at: "2026-12-24T10:00:00Z" },
-    ]),
-  );
-  assert.equal(withMain.main.running, true);
-  assert.deepEqual(withMain.parallels.map((x) => x.id), ["s_2"]);
 });
 
 test("groupTopics separates pinned topics first, then buckets the rest by calendar day", () => {
@@ -83,19 +63,18 @@ test("formatTopicTime shows HH:MM for today/yesterday, MM-DD within a year, and 
   assert.equal(formatTopicTime(0, NOW, "earlier"), "");
 });
 
-test("defaultTopicTarget remembers the last thread or existing child and falls back to main", () => {
+test("defaultTopicTarget remembers the last thread or existing child and falls back to the new chat", () => {
   const topics = parseTopics([
     {
       id: "main",
-      is_main: true,
       children: [{ id: "c_live", parent_chat: "main", state: "running" }],
     },
   ]);
-  assert.deepEqual(defaultTopicTarget(null, topics), { kind: "chat", id: MAIN });
-  assert.deepEqual(defaultTopicTarget({ kind: "chat", id: "s_draft" }, topics), { kind: "chat", id: "s_draft" });
-  assert.deepEqual(defaultTopicTarget({ kind: "child", id: "c_live" }, topics), { kind: "child", id: "c_live" });
-  assert.deepEqual(defaultTopicTarget({ kind: "child", id: "c_gone" }, topics), { kind: "chat", id: MAIN });
-  assert.deepEqual(defaultTopicTarget({ kind: "child", id: "c_any" }, null), { kind: "child", id: "c_any" });
+  assert.deepEqual(defaultTopicTarget(null, topics, DRAFT), { kind: "chat", id: DRAFT });
+  assert.deepEqual(defaultTopicTarget({ kind: "chat", id: "s_draft" }, topics, DRAFT), { kind: "chat", id: "s_draft" });
+  assert.deepEqual(defaultTopicTarget({ kind: "child", id: "c_live" }, topics, DRAFT), { kind: "child", id: "c_live" });
+  assert.deepEqual(defaultTopicTarget({ kind: "child", id: "c_gone" }, topics, DRAFT), { kind: "chat", id: DRAFT });
+  assert.deepEqual(defaultTopicTarget({ kind: "child", id: "c_any" }, null, DRAFT), { kind: "child", id: "c_any" });
   assert.equal(isAskRoute({ kind: "chat", id: "main" }), true);
   assert.equal(isAskRoute({ kind: "child", id: "c_1" }), true);
   assert.equal(isAskRoute({ kind: "todo" }), false);
@@ -122,13 +101,13 @@ test("askTabStatus summarizes attention, running and unseen counts across topics
 
 test("wideAutoOpenRoute only auto-opens on wide Ask Zeno tab, never on waiting or todos", () => {
   const topics = parseTopics([
-    { id: "main", is_main: true, children: [{ id: "c_1", parent_chat: "main", state: "running" }] },
+    { id: "main", children: [{ id: "c_1", parent_chat: "main", state: "running" }] },
   ]);
-  assert.equal(wideAutoOpenRoute(false, "chat", null, topics), null);
-  assert.equal(wideAutoOpenRoute(true, "waiting", null, topics), null);
-  assert.equal(wideAutoOpenRoute(true, "todos", null, topics), null);
-  assert.deepEqual(wideAutoOpenRoute(true, "chat", null, topics), { kind: "chat", id: MAIN });
-  assert.deepEqual(wideAutoOpenRoute(true, "chat", { kind: "child", id: "c_1" }, topics), { kind: "child", id: "c_1" });
+  assert.equal(wideAutoOpenRoute(false, "chat", null, topics, DRAFT), null);
+  assert.equal(wideAutoOpenRoute(true, "waiting", null, topics, DRAFT), null);
+  assert.equal(wideAutoOpenRoute(true, "todos", null, topics, DRAFT), null);
+  assert.deepEqual(wideAutoOpenRoute(true, "chat", null, topics, DRAFT), { kind: "chat", id: DRAFT });
+  assert.deepEqual(wideAutoOpenRoute(true, "chat", { kind: "child", id: "c_1" }, topics, DRAFT), { kind: "child", id: "c_1" });
 });
 
 test("isAutoOpenStack and isSpreadFull keep auto-opened split panes from covering the left list", () => {
@@ -151,11 +130,11 @@ test("isAutoOpenStack and isSpreadFull keep auto-opened split panes from coverin
 test("wide screen lifecycle: waiting/todos stay full width until selected, Ask Zeno auto-splits and expands if dismissed", () => {
   const screenWidth = 749;
   const splitWidth = listPaneWidth(screenWidth);
-  const topics = parseTopics([{ id: "main", is_main: true }]);
+  const topics = parseTopics([{ id: "main" }]);
 
   // 1. Entering Waiting or To-dos on wide screen does not auto-open and expands the list full width.
   for (const tab of ["waiting", "todos"] as const) {
-    const auto = wideAutoOpenRoute(true, tab, null, topics);
+    const auto = wideAutoOpenRoute(true, tab, null, topics, DRAFT);
     assert.equal(auto, null);
     const full = isSpreadFull(null, { talk: true, todo: true }, false);
     const layout = paneLayout(screenWidth, true, false, full);
@@ -182,9 +161,9 @@ test("wide screen lifecycle: waiting/todos stay full width until selected, Ask Z
   assert.equal(afterClose.showDivider, false);
 
   // 3. Ask Zeno auto-opens in split view (even with persisted Spread), and expands to full width if manually closed.
-  const askAuto = wideAutoOpenRoute(true, "chat", null, topics);
-  assert.deepEqual(askAuto, { kind: "chat", id: MAIN });
-  const askAutoOpen = isAutoOpenStack(["chat:main"], "chat:main");
+  const askAuto = wideAutoOpenRoute(true, "chat", null, topics, DRAFT);
+  assert.deepEqual(askAuto, { kind: "chat", id: DRAFT });
+  const askAutoOpen = isAutoOpenStack([`chat:${DRAFT}`], `chat:${DRAFT}`);
   const askSplit = paneLayout(screenWidth, true, true, isSpreadFull("talk", { talk: true, todo: false }, askAutoOpen));
   assert.equal(askSplit.split, true);
   assert.equal(askSplit.listWidth, splitWidth);

@@ -123,9 +123,14 @@ pub(crate) fn open_questions(root: &Path) -> Result<HashSet<String>> {
 pub(crate) fn save_on(c: &Connection, sess: &ChatSession, new: &[ChatRecord]) -> Result<()> {
     let old: Option<String> = c.query_row("SELECT payload FROM chat_sessions WHERE id=?1", [&sess.id], |r| r.get(0)).optional().map_err(sql_err)?;
     let window_start = if sess.id == MAIN_SESSION_ID { sess.archived_count as i64 + 1 } else { 1 };
-    c.execute("INSERT INTO chat_sessions(id, rev, window_start, payload) VALUES (?1, 1, ?2, ?3) \
+    let mut header = next_header(sess, old.as_deref())?;
+    // A deleted main session begins again under the same id: a revision no earlier one had, noted as a cut, tells the
+    // search index that the numbers of its messages are used again.
+    let first_rev = if sess.id == MAIN_SESSION_ID { chrono::Utc::now().timestamp_millis() } else { 1 };
+    if old.is_none() && first_rev > 1 { header["cut_rev"] = first_rev.into(); }
+    c.execute("INSERT INTO chat_sessions(id, rev, window_start, payload) VALUES (?1, ?4, ?2, ?3) \
                ON CONFLICT(id) DO UPDATE SET rev=rev+1, window_start=excluded.window_start, payload=excluded.payload",
-        params![sess.id, window_start, to_text(&next_header(sess, old.as_deref())?)?]).map_err(sql_err)?;
+        params![sess.id, window_start, to_text(&header)?, first_rev]).map_err(sql_err)?;
     if new.is_empty() { return Ok(()); }
     let last = last_seq_on(c, &sess.id)?;
     let mut st = c.prepare_cached("INSERT INTO chat_messages(session_id, seq, payload) VALUES (?1, ?2, ?3)").map_err(sql_err)?;
@@ -147,6 +152,22 @@ pub(crate) fn pinned(root: &Path) -> Result<HashSet<String>> {
         let rows = st.query_map([], |r| r.get(0)).map_err(sql_err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(sql_err)
     })
+}
+
+/// When the newest message of the main session that its thread shows was written; `None`: it has none. Reminders and
+/// triage notes are stored there as well and never shown.
+pub(crate) fn main_news(root: &Path) -> Result<Option<String>> {
+    read(root, |c| c.query_row(
+        "SELECT json_extract(payload, '$.at') FROM chat_messages WHERE session_id=?1 AND (role<>'system_event' \
+         OR coalesce(json_extract(payload, '$.event_kind'), '') NOT IN ('reminder', 'triage')) ORDER BY seq DESC LIMIT 1",
+        [MAIN_SESSION_ID], |r| r.get(0)).optional().map_err(sql_err))
+}
+
+/// Attachments and stored pictures of every message of the session, its history included.
+pub(crate) fn files_on(c: &Connection, id: &str) -> Result<HashSet<String>> {
+    Ok(messages_after_on(c, id, 0, i64::MAX)?.into_iter().flat_map(|(_, m)| {
+        m.attachments.into_iter().map(|a| a.id).chain(m.images.into_iter().filter_map(|i| i.id))
+    }).collect())
 }
 
 /// Deletes the session with its messages; `false` when there was none.

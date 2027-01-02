@@ -6,7 +6,6 @@ import { Bones } from "../../Bones";
 import { useNow, useSettled, type Inbox } from "../../hooks";
 import { t, toolTitle } from "../../i18n";
 import { Icon, Spinner, TimeRing } from "../../Icons";
-import { MAIN } from "../../logic/chat.ts";
 import {
   homeKey,
   homeView,
@@ -54,7 +53,7 @@ function titleOf(item: PinnableHomeItem): string {
       return item.card.title || t.common.untitled;
     case "choice":
     case "workingChat":
-      return item.topic.id === MAIN ? t.chat.title : item.topic.title || t.chat.newTopic;
+      return item.topic.title || t.chat.newTopic;
     case "handoff":
       return (item.handoff.kind === "todo" ? plain(item.handoff.todo.shownText) : item.handoff.card.title) || t.common.untitled;
   }

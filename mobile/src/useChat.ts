@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import native from "../modules/zeno-link/src/ZenoLink";
 import { chatWire, trayWire } from "./api";
 import { useForeground, useReplyPick } from "./hooks";
-import { parseSession } from "./logic/chat.ts";
 import { Chatter, type ChatState, type SeenChat } from "./logic/chatter.ts";
 import type { Picked } from "./logic/engine.ts";
 import { Tray, type Attachment, type TrayState } from "./logic/files.ts";
@@ -15,13 +14,6 @@ const unsent = new Map<string, string>();
 /** Chats as they were when last open. In memory only: nothing from the computer is stored on the phone. */
 const seen = new Map<string, SeenChat>();
 export const forgetChats = (): void => seen.clear();
-/** Reads a chat before it is opened. */
-export async function warmChat(id: string): Promise<void> {
-  if (seen.has(id)) return;
-  const reply = await chatWire.get(`/api/chat/session?id=${encodeURIComponent(id)}`);
-  const session = reply?.status === 200 ? parseSession(reply.body.session ?? reply.body) : null;
-  if (session && !seen.has(id)) seen.set(id, { messages: session.messages, title: session.title, domain: session.domain, engine: session.engine });
-}
 /** The files of the next message, by chat. A picker can take so long that the app locks, which closes the screen. */
 const trays = new Map<string, Tray>();
 function trayOf(id: string): Tray {

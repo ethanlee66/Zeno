@@ -16,12 +16,12 @@ export interface AskZenoDrawerProps {
 
 export function AskZenoDrawer({ open, onClose, controller, ...rest }: AskZenoDrawerProps) {
   const t = useT();
-  const { refreshEngines, ensureDefaultSession } = controller;
+  const { refreshEngines, refreshSessions } = controller;
   useEffect(() => {
     if (!open) return;
     void refreshEngines();
-    ensureDefaultSession();
-  }, [open, refreshEngines, ensureDefaultSession]);
+    void refreshSessions();
+  }, [open, refreshEngines, refreshSessions]);
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>

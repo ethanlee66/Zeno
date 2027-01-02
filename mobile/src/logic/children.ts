@@ -2,6 +2,13 @@
 
 import { list, obj, str, type Json } from "./model.ts";
 
+/** `note`: what it is at, where the state does not say enough. `failed`: its work did not pass. */
+export interface Member {
+  id: string;
+  name: string;
+  note: string | null;
+  failed: boolean;
+}
 /** `state`: `queued`, `running`, `needs_owner`, `completed`, `failed` or `stopped`. */
 export interface Child {
   id: string;
@@ -18,6 +25,8 @@ export interface Child {
   unseen: boolean;
   createdAt: number;
   updatedAt: string;
+  /** The member of a crew this is the work of. */
+  member: Member | null;
 }
 /** One instruction of Zeno's. `state`: finer than that of the topic, e.g. `waiting` or `not_started`. */
 export interface Dispatch {
@@ -32,6 +41,11 @@ export interface ChildPage {
   dispatches: Dispatch[];
 }
 
+function parseMember(raw: unknown): Member | null {
+  const m = obj(raw);
+  const id = str(m.id);
+  return id ? { id, name: str(m.name).trim(), note: str(m.note).trim() || null, failed: m.failed === true } : null;
+}
 function parseChild(raw: unknown): Child | null {
   const c = obj(raw);
   const id = str(c.id);
@@ -49,6 +63,7 @@ function parseChild(raw: unknown): Child | null {
     unseen: c.unseen === true,
     createdAt: Date.parse(str(c.created_at)) || 0,
     updatedAt: str(c.updated_at),
+    member: parseMember(c.member),
   };
 }
 export const parseChildren = (raw: unknown): Child[] => list(raw).flatMap((c) => parseChild(c) ?? []);

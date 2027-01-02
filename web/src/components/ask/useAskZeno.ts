@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import {
   cancelAskZeno, decideChatPermission, deleteChatSession, fetchChatEngines,
-  fetchChatSession, fetchChatSessions, fetchMainChatHistory, fetchMainChatSession, handoffChatToSession,
+  fetchChatSession, fetchChatSessions, fetchMainChatHistory, handoffChatToSession,
   pinChatSession, renameChatSession, updateChatPermissionMode,
 } from "../../api";
 import { brainConfigChanged } from "../../configBus";
@@ -15,7 +15,7 @@ import { subscribeRunnerModelsInvalidated } from "../RunnerModelPicker";
 import {
   MAIN_SESSION_ID, SESSION_IDLE_POLL_MS, SESSION_POLL_MS,
   askCtlText, generateSessionId, historyToMessages, isThreadMessage, mergeReloaded,
-  normalizeChatPermissionMode, prependHistory, recordsToMessages,
+  normalizeChatPermissionMode, prependHistory,
   replaceMessageItem, sessionLabel,
   type AskMessage, type AskPermission, type AskSteer, type AskZenoTarget,
   type RunState, type RunSteers, type SendOptions, type SendOutcome,
@@ -46,22 +46,23 @@ interface ComposerDraft { text: string; attachments: ReadyAttachment[]; sid?: st
 export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
   const [unreadIds, setUnreadIds] = useState<Set<string>>(() => new Set());
-  const [isNewDraft, setIsNewDraft] = useState(false);
+  // A page opens on a new chat.
+  const [isNewDraft, setIsNewDraft] = useState(true);
   const [sessionDomain, setSessionDomain] = useState<DomainScope>("all");
   const [todoId, setTodoId] = useState<string | undefined>();
   const [todoTitle, setTodoTitle] = useState<string | undefined>();
   const [todoDomain, setTodoDomain] = useState<DomainScope | undefined>();
-  const [sessionId, setSessionId] = useState<string | undefined>();
+  const [sessionId, setSessionId] = useState(generateSessionId);
   const [messages, setMessages] = useState<AskMessage[]>([]);
   const [archivedCount, setArchivedCount] = useState(0);
-  // Next page of the main chat's archive: undefined = none loaded yet, null = nothing older.
+  // Next page of an archive: undefined = none loaded yet, null = nothing older.
   const [historyCursor, setHistoryCursor] = useState<string | null | undefined>(undefined);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [input, setInputState] = useState(() => readDraftTexts()[MAIN_SESSION_ID] ?? "");
+  const [input, setInputState] = useState(() => readDraftTexts()[NEW_DRAFT_KEY] ?? "");
   const [streaming, setStreaming] = useState(false);
   const [engines, setEngines] = useState<ChatEngines | null>(null);
   // This session's own engine choice as stored or picked: null = follow the default, undefined = session not loaded yet.
-  const [sessionPref, setSessionPrefState] = useState<ChatEnginePref | null | undefined>(undefined);
+  const [sessionPref, setSessionPrefState] = useState<ChatEnginePref | null | undefined>(null);
   const [savingPermissionMode, setSavingPermissionMode] = useState(false);
 
   const savingPermissionRef = useRef(false);
@@ -71,13 +72,13 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   inputRef.current = input;
   const draftsRef = useRef<Map<string, ComposerDraft> | null>(null);
   draftsRef.current ??= new Map(Object.entries(readDraftTexts()).map(([id, text]) => [id, { text, attachments: [] }]));
-  const newDraftSidRef = useRef<string | undefined>(undefined);
+  const newDraftSidRef = useRef<string | undefined>(sessionId);
   const editRef = useRef<AskEdit | undefined>(undefined);
   const cancelledRunIdsRef = useRef(new Set<string>());
   const lastFocusCheckRef = useRef(0);
   const liveIdsRef = useRef(new Set<string>());
   const reloadAfterRunRef = useRef(false);
-  const sessionIdRef = useRef<string | undefined>(sessionId);
+  const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
   const isNewDraftRef = useRef(isNewDraft);
   isNewDraftRef.current = isNewDraft;
@@ -85,7 +86,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   sessionDomainRef.current = sessionDomain;
   const mountedRef = useRef(true);
   const enginesRef = useRef<ChatEngines | null>(null);
-  const sessionPrefRef = useRef<ChatEnginePref | null | undefined>(undefined);
+  const sessionPrefRef = useRef(sessionPref);
   const prefPickedRef = useRef(false);
   const selectReqRef = useRef(0);
   const activeRunRef = useRef<RunState | null>(null);
@@ -96,8 +97,6 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const runSteersRef = useRef<RunSteers | null>(null);
   const messagesRef = useRef<AskMessage[]>(messages);
   messagesRef.current = messages;
-  const blankStateRef = useRef(true);
-  blankStateRef.current = !sessionId && messages.length === 0 && !todoId && !streaming;
   const prevRunsRef = useRef(new Map<string, { running: boolean; pendingPermission: boolean; title: string }>());
   const sessionsReqRef = useRef(0);
   const viewersRef = useRef(0);
@@ -106,7 +105,6 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   /** The session whose stored messages are shown, and its `updated_at` when they were read. */
   const loadedRef = useRef<{ id: string; updatedAt: string } | null>(null);
   const syncingRef = useRef(false);
-  const mainNewsRef = useRef<{ updatedAt: string; shownAt?: string } | null>(null);
   const olderReqRef = useRef(0);
 
   const attachActiveRef = useRef<(run: ChatActiveRun) => Promise<void>>(async () => {});
@@ -114,9 +112,8 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const checkActiveRef = useRef<(sid?: string) => Promise<void>>(async () => {});
   const syncSessionRef = useRef<(id: string) => Promise<void>>(async () => {});
 
-  const currentSessionId = sessionId ?? MAIN_SESSION_ID;
   const activeDomain: DomainScope = todoId && todoDomain ? todoDomain : sessionDomain;
-  const canUnbindTodo = Boolean(todoId && (currentSessionId === MAIN_SESSION_ID || isNewDraft || sessionDomain === "all" || messages.length === 0));
+  const canUnbindTodo = Boolean(todoId && (isNewDraft || sessionDomain === "all" || messages.length === 0));
 
   const dropDraft = useCallback((key: string) => { draftsRef.current?.delete(key); writeDraftText(key, ""); }, []);
   /** Draft slot of the composer in session `sid`; a new topic whose first message went out frees the shared slot. */
@@ -133,7 +130,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     showInput(text);
     // The stored draft stays the one that was put aside.
     if (editRef.current) return;
-    const key = draftKey(sessionIdRef.current ?? MAIN_SESSION_ID);
+    const key = draftKey(sessionIdRef.current);
     if (text.trim()) writeDraftText(key, text); else dropDraft(key);
   }, [draftKey, dropDraft, showInput]);
 
@@ -151,7 +148,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     if (!cur) { returnToInput(text, items); return; }
     const aside = { text: joinDraftText(text, cur.aside.text), attachments: [...items, ...cur.aside.attachments] };
     setEdit({ ...cur, aside });
-    writeDraftText(draftKey(sessionIdRef.current ?? MAIN_SESSION_ID), aside.text);
+    writeDraftText(draftKey(sessionIdRef.current), aside.text);
   }, [draftKey, returnToInput, setEdit]);
 
   const setSessionPref = useCallback((pref: ChatEnginePref | null | undefined, picked = false) => {
@@ -176,26 +173,9 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
 
   const updateUnread = useCallback((list: ChatSessionSummary[]) => {
     const seen = readSeen() ?? {};
-    const ids = list.filter((s) => {
-      if (!isNewer(s.updated_at, seen[s.id])) return false;
-      if (s.id !== MAIN_SESSION_ID) return true;
-      const news = mainNewsRef.current;
-      return news?.updatedAt === s.updated_at && isNewer(news.shownAt, seen[s.id]);
-    }).map((s) => s.id);
+    const ids = list.filter((s) => isNewer(s.updated_at, seen[s.id])).map((s) => s.id);
     setUnreadIds((cur) => (cur.size === ids.length && ids.every((id) => cur.has(id)) ? cur : new Set(ids)));
   }, []);
-
-  // Reminders and triage notes also move the main chat's `updated_at`, but the thread hides them: look once per change
-  // for a message the owner would actually see before calling it unread.
-  const checkMainNews = useCallback(async (list: ChatSessionSummary[]) => {
-    const main = list.find((s) => s.id === MAIN_SESSION_ID);
-    if (!main || main.running || mainNewsRef.current?.updatedAt === main.updated_at || !isNewer(main.updated_at, readSeen()?.[main.id])) return;
-    try {
-      const { session } = await fetchMainChatSession();
-      mainNewsRef.current = { updatedAt: main.updated_at, shownAt: recordsToMessages(session).filter(isThreadMessage).at(-1)?.at };
-      if (mountedRef.current) updateUnread(list);
-    } catch { /* the next poll tries again */ }
-  }, [updateUnread]);
 
   const refreshSessions = useCallback(async (): Promise<ChatSessionSummary[] | null> => {
     const req = ++sessionsReqRef.current;
@@ -203,11 +183,11 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       const res = await fetchChatSessions();
       if (req !== sessionsReqRef.current || !mountedRef.current) return null;
       const list = Array.isArray(res.sessions) ? res.sessions : [];
-      const curSid = sessionIdRef.current ?? MAIN_SESSION_ID;
+      const curSid = sessionIdRef.current;
       const prev = prevRunsRef.current;
       const cur = list.find((s) => s.id === curSid);
       const viewing = viewersRef.current > 0 && document.visibilityState === "visible" && !isNewDraftRef.current && !topicOpenRef.current;
-      if (sessionIdRef.current && cur?.running && !prev.get(curSid)?.running && !abortRef.current && !isNewDraftRef.current && !pendingCancelRef.current) {
+      if (cur?.running && !prev.get(curSid)?.running && !abortRef.current && !isNewDraftRef.current && !pendingCancelRef.current) {
         void checkActiveRef.current(curSid);
       } else if (cur && !cur.running && viewing && (loadedRef.current
         ? loadedRef.current.id === curSid && isNewer(cur.updated_at, loadedRef.current.updatedAt)
@@ -224,16 +204,13 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
           onToast(askCtlText().bgSessionPermission(label));
         }
       }
-      if (list.length) {
-        const known = new Set([MAIN_SESSION_ID, NEW_DRAFT_KEY, curSid, ...list.map((s) => s.id)]);
-        pruneDraftTexts((id) => known.has(id));
-        pruneSeen((id) => known.has(id));
-        // Nothing recorded in this browser yet: start with everything seen.
-        if (!readSeen()) writeSeen(Object.fromEntries(list.map((s) => [s.id, s.updated_at])));
-        if (viewing) markSeen(curSid, cur?.updated_at);
-        updateUnread(list);
-        void checkMainNews(list);
-      }
+      const known = new Set([NEW_DRAFT_KEY, curSid, ...list.map((s) => s.id)]);
+      pruneDraftTexts((id) => known.has(id));
+      pruneSeen((id) => known.has(id));
+      // Nothing recorded in this browser yet: start with everything seen.
+      if (list.length && !readSeen()) writeSeen(Object.fromEntries(list.map((s) => [s.id, s.updated_at])));
+      if (viewing) markSeen(curSid, cur?.updated_at);
+      updateUnread(list);
       const nextMap = new Map<string, { running: boolean; pendingPermission: boolean; title: string }>();
       for (const s of list) nextMap.set(s.id, { running: Boolean(s.running), pendingPermission: Boolean(s.pending_permission), title: sessionLabel(s) });
       prevRunsRef.current = nextMap;
@@ -242,7 +219,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     } catch {
       return null;
     }
-  }, [checkMainNews, onToast, updateUnread]);
+  }, [onToast, updateUnread]);
 
   const topics = useChildTopics({ sessions, refreshSessions, onToast });
   topicOpenRef.current = topics.open !== null;
@@ -289,8 +266,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     };
   }, []);
 
-  const currentPollId = sessionId ?? MAIN_SESSION_ID;
-  const anyBgSessionRunning = topics.working || sessions.some((s) => s.running && !(streaming && s.id === currentPollId));
+  const anyBgSessionRunning = topics.working || sessions.some((s) => s.running && !(streaming && s.id === sessionId));
   useEffect(() => {
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible" && mountedRef.current) void refreshSessions();
@@ -334,17 +310,15 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       if (!run.completed) {
         const sid = run.session;
         const existing = prevRunsRef.current.get(sid);
-        prevRunsRef.current.set(sid, { running: true, pendingPermission: existing?.pendingPermission ?? false, title: existing?.title ?? (sid === MAIN_SESSION_ID ? tr().ask.sessions.main : tr().ask.sessions.untitled) });
+        prevRunsRef.current.set(sid, { running: true, pendingPermission: existing?.pendingPermission ?? false, title: existing?.title ?? tr().ask.sessions.untitled });
         setSessions((prev) => {
           if (prev.some((s) => s.id === sid)) return prev.map((s) => (s.id === sid ? { ...s, running: true } : s));
           const now = new Date().toISOString();
           const row: ChatSessionSummary = {
             id: sid, domain: sessionDomainRef.current, title: existing?.title ?? "", created_at: now, updated_at: now,
-            message_count: 0, is_main: sid === MAIN_SESSION_ID, running: true, pending_permission: false, queue_count: 0,
+            message_count: 0, running: true, pending_permission: false, queue_count: 0,
           };
-          const main = prev.find((s) => s.is_main);
-          const rest = prev.filter((s) => !s.is_main);
-          return main ? [main, row, ...rest] : [row, ...rest];
+          return [row, ...prev];
         });
       }
       run.ctrl.abort();
@@ -371,7 +345,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   }, []);
 
   const syncSubagents = useCallback((sid: string, followupStarted: boolean) => {
-    if (!mountedRef.current || abortRef.current || pendingCancelRef.current || isNewDraftRef.current || (sessionIdRef.current ?? MAIN_SESSION_ID) !== sid) return;
+    if (!mountedRef.current || abortRef.current || pendingCancelRef.current || isNewDraftRef.current || sessionIdRef.current !== sid) return;
     if (followupStarted) void loadSessionRef.current(sid); else void checkActiveRef.current(sid);
   }, []);
 
@@ -390,8 +364,6 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     setMessages((prev) => mergeReloaded(prev, s, liveIdsRef.current));
   }, [setSessionPref]);
 
-  const fetchSession = (id: string) => (id === MAIN_SESSION_ID ? fetchMainChatSession() : fetchChatSession(id));
-
   // The open, idle chat changed on the server (an event, another window, the bot). Dropped when a send, a run or a
   // switch happens meanwhile: the session list notices the difference again afterwards.
   const syncSession = useCallback(async (id: string) => {
@@ -399,7 +371,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     syncingRef.current = true;
     const req = selectReqRef.current, lastId = messagesRef.current.at(-1)?.id;
     try {
-      const { session: s } = await fetchSession(id);
+      const { session: s } = await fetchChatSession(id);
       if (req !== selectReqRef.current || !mountedRef.current || abortRef.current || messagesRef.current.at(-1)?.id !== lastId) return;
       applySession(s);
     } catch { /* the next poll tries again */ } finally {
@@ -410,18 +382,18 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
 
   const loadSession = useCallback(async (id: string, opts?: { attach?: boolean }): Promise<void> => {
     const reqId = ++selectReqRef.current;
-    if (id !== (sessionIdRef.current ?? MAIN_SESSION_ID)) setSessionPref(undefined);
+    if (id !== sessionIdRef.current) setSessionPref(undefined);
     setSessionId(id); sessionIdRef.current = id;
     setIsNewDraft(false); isNewDraftRef.current = false;
     try {
-      const { session: s } = await fetchSession(id);
+      const { session: s } = await fetchChatSession(id);
       if (reqId !== selectReqRef.current || !mountedRef.current) return;
       setSessionId(s.id); sessionIdRef.current = s.id;
       setSessionDomain(s.domain || "all"); sessionDomainRef.current = s.domain || "all";
       if (s.todo_id) {
         setTodoId(s.todo_id);
         setTodoDomain(s.domain !== "all" ? s.domain : undefined);
-      } else if (id !== MAIN_SESSION_ID) {
+      } else {
         setTodoId(undefined); setTodoTitle(undefined); setTodoDomain(undefined);
       }
       applySession(s);
@@ -434,7 +406,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   }, [applySession, checkActiveRun, onToast, refreshQueue, refreshSessions, setSessionPref]);
   loadSessionRef.current = loadSession;
 
-  /** Prepends an older page of the main chat; `beforeInsert` runs right before the rows are added. */
+  /** Prepends an older page of the archive; `beforeInsert` runs right before the rows are added. */
   const loadOlder = useCallback(async (beforeInsert: () => void) => {
     const req = ++olderReqRef.current;
     let cursor = historyCursor;
@@ -472,13 +444,13 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     setHistoryCursor(undefined); setLoadingOlder(false);
   }, [clearQueueState]);
 
-  const saveDraftFor = useCallback((sid: string = MAIN_SESSION_ID) => {
+  const saveDraftFor = useCallback((sid: string) => {
     let key = draftKey(sid);
     let text = inputRef.current;
     const drafts = draftsRef.current!, ready = attachmentsRef.current.filter(isReadyAttachment);
     const open = editRef.current;
     if (!text.trim() && !ready.length && !open) { dropDraft(key); return; }
-    if (key !== NEW_DRAFT_KEY && key !== MAIN_SESSION_ID && !abortRef.current && !prevRunsRef.current.has(key)) {
+    if (key !== NEW_DRAFT_KEY && !abortRef.current && !prevRunsRef.current.has(key)) {
       // The first send of a new topic failed, so no list row leads back here: keep the text as the new-topic draft.
       dropDraft(key);
       text = joinDraftText(text, drafts.get(NEW_DRAFT_KEY)?.text ?? "");
@@ -536,33 +508,23 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   }, [clearThread, closeTopic, detachCurrentStream, saveDraftFor, setEdit, setSessionPref, showInput, updateAttachments]);
 
   const deleteSession = useCallback(async (id: string): Promise<boolean> => {
-    if (id === MAIN_SESSION_ID) return false;
-    if (isNewDraftRef.current && sessionIdRef.current === id) {
-      setInput(""); updateAttachments(() => []);
-      selectSession(MAIN_SESSION_ID);
-      return true;
-    }
     try {
       await deleteChatSession(id);
+      if (sessionIdRef.current === id) {
+        // What was typed for it goes too.
+        setEdit(undefined); showInput(""); updateAttachments(() => []);
+        createNewSession();
+      }
       dropDraft(id);
       prevRunsRef.current.delete(id);
       setSessions((prev) => prev.filter((s) => s.id !== id));
-      if (sessionIdRef.current === id) {
-        detachCurrentStream();
-        clearThread();
-        setTodoId(undefined); setTodoTitle(undefined); setTodoDomain(undefined);
-        setSessionDomain("all"); sessionDomainRef.current = "all";
-        restoreDraftFor(MAIN_SESSION_ID);
-        void loadSession(MAIN_SESSION_ID);
-      } else {
-        void refreshSessions();
-      }
+      void refreshSessions();
       return true;
     } catch (err) {
       onToast(errMsg(err, askCtlText().deleteSessionFailed), { tone: "error" });
       return false;
     }
-  }, [clearThread, detachCurrentStream, dropDraft, loadSession, onToast, refreshSessions, restoreDraftFor, selectSession, setInput, updateAttachments]);
+  }, [createNewSession, dropDraft, onToast, refreshSessions, setEdit, showInput, updateAttachments]);
 
   const renameSession = useCallback(async (id: string, title: string): Promise<boolean> => {
     try {
@@ -609,7 +571,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       lastFocusCheckRef.current = now;
       void refreshSessions();
       const curSid = sessionIdRef.current;
-      if (!curSid || isNewDraftRef.current) return;
+      if (isNewDraftRef.current) return;
       void refreshQueue(curSid);
       if (abortRef.current || !activeSupportedRef.current) return;
       void (async () => {
@@ -628,45 +590,25 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     if (isNewDraftRef.current) { setSessionDomain("all"); sessionDomainRef.current = "all"; }
   }, [canUnbindTodo]);
 
-  const ensureDefaultSession = useCallback(() => {
-    void refreshSessions();
-    if (!blankStateRef.current) return;
-    detachCurrentStream();
-    clearBoundTodo();
-    void loadSession(MAIN_SESSION_ID);
-  }, [clearBoundTodo, detachCurrentStream, loadSession, refreshSessions]);
-
+  /** Asks from elsewhere in a chat of its own; the chat that is already about the same to-do goes on. */
   const launch = useCallback((target: AskZenoTarget) => {
     const key = `${target.domain}|${target.todoId ?? ""}|${target.nonce ?? 0}`;
     if (target.nonce && key === lastLaunchKeyRef.current) return;
     lastLaunchKeyRef.current = key;
-    closeTopic();
-    const curSid = sessionIdRef.current;
     const busyNow = Boolean(abortRef.current);
-    const domainLocked = Boolean(curSid && curSid !== MAIN_SESSION_ID && !isNewDraftRef.current && sessionDomainRef.current !== target.domain && messagesRef.current.length > 0);
-    if (busyNow || domainLocked) {
-      const nextSid = createNewSession({ domain: target.domain, todoId: target.todoId, todoTitle: target.title, blank: Boolean(target.initialPrompt) });
+    let sid = sessionIdRef.current;
+    if (busyNow || isNewDraftRef.current || !target.todoId || target.todoId !== todoId) {
+      sid = createNewSession({ domain: target.domain, todoId: target.todoId, todoTitle: target.title, blank: Boolean(target.initialPrompt) });
       if (busyNow) onToast(askCtlText().launchedInNewChat);
-      if (target.initialPrompt) {
-        void sendMessageRef.current(target.initialPrompt, { sessionIdOverride: nextSid, domainOverride: target.domain, todoIdOverride: target.todoId });
-      }
-      return;
+    } else {
+      closeTopic();
     }
-    setTodoId(target.todoId); setTodoTitle(target.todoId ? target.title : undefined); setTodoDomain(target.todoId ? target.domain : undefined);
-    void (async () => {
-      const useSid = curSid ?? MAIN_SESSION_ID;
-      if (!curSid) await loadSession(MAIN_SESSION_ID, { attach: !target.initialPrompt });
-      if (target.initialPrompt) {
-        void sendMessageRef.current(target.initialPrompt, {
-          sessionIdOverride: useSid, domainOverride: target.domain, todoIdOverride: target.todoId,
-        });
-      }
-    })();
-  }, [closeTopic, createNewSession, loadSession, onToast, sendMessageRef]);
+    if (target.initialPrompt) void sendMessageRef.current(target.initialPrompt, { sessionIdOverride: sid, domainOverride: target.domain, todoIdOverride: target.todoId });
+  }, [closeTopic, createNewSession, onToast, sendMessageRef, todoId]);
 
   /** Sends the work of this chat to a child topic, which starts at once. */
   const handoffToSession = useCallback(async (messageId: string): Promise<boolean> => {
-    const targetSid = runSessionRef.current ?? sessionIdRef.current ?? MAIN_SESSION_ID;
+    const targetSid = runSessionRef.current ?? sessionIdRef.current;
     try {
       const res = await handoffChatToSession(targetSid);
       if (!res.ok) { onToast(res.error || askCtlText().handoffFailed, { tone: "error" }); return false; }
@@ -686,7 +628,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     decision: ChatPermissionDecision,
     extra?: { answers?: Record<string, string>; reason?: string },
   ) => {
-    const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
+    const targetSid = sessionIdRef.current;
     const setStatus = (status: AskPermission["status"]) =>
       setMessages((prev) => prev.map((m) => m.permissions?.some((p) => p.request_id === requestId)
         ? { ...m, permissions: m.permissions.map((p) => (p.request_id === requestId ? { ...p, status } : p)) } : m));
@@ -706,11 +648,11 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   return {
     sessions, unreadIds, isNewDraft, canUnbindTodo,
     selectSession, createNewSession, deleteSession, renameSession, pinSession, setSessionUnread, refreshSessions, enterView,
-    activeDomain, sessionId, todoId, todoTitle, messages, hasOlder: currentSessionId === MAIN_SESSION_ID && archivedCount > 0 && historyCursor !== null, loadingOlder, loadOlder, updateDraft,
-    ensureDefaultSession, input, setInput, attachments, addFiles, removeAttachment, takeAttachments, streaming, sendMessage, stopStreaming, stopBackgroundRun,
+    activeDomain, sessionId, todoId, todoTitle, messages, hasOlder: sessionId === MAIN_SESSION_ID && archivedCount > 0 && historyCursor !== null, loadingOlder, loadOlder, updateDraft,
+    input, setInput, attachments, addFiles, removeAttachment, takeAttachments, streaming, sendMessage, stopStreaming, stopBackgroundRun,
     queue, queueSupported, queueAction, queueMessage, removeQueued, moveQueued, sendQueuedNow, resumeQueue, steerMessage,
     edit: edit?.target, cancelEdit,
-    editQueued: (id: string) => editQueued(queue, currentSessionId, id, nextAttachmentKey),
+    editQueued: (id: string) => editQueued(queue, sessionId, id, nextAttachmentKey),
     editMessage: (id: string) => editSent(messages, id),
     submitEdit: () => submitEdit({ running: abortRef.current !== null, saveQueued, sendMessage, returnToComposer }),
     handoffToSession, syncSubagents, topics,

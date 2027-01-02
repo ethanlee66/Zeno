@@ -81,11 +81,11 @@
 - **上下文带入**：从 Todo 工作台、全局搜索快捷提问或设置引导（`conversationalSetupRequest`）带预设提示词进入对话。
 
 ### 预期行为
-- **多会话与流式运行**：左侧 `SessionRail` 管理主会话与话题（支持未读角标、运行中状态、待审批提示），子话题缩进显示在来源话题下（见第 5 节）；发送消息走 `POST /api/chat/ask` SSE 流，页面刷新或重连后通过 `POST /api/chat/attach` 从 `after_seq` 续播同一运行日志；运行中支持排队（`/api/chat/queue`）与支持引擎的实时引导（`/api/chat/steer`）；排队消息可原位修改、移动、立即发送（`/api/chat/queue/update`、`/move`、`/send_now`）；已发送的消息可修改后重发（`/api/chat/ask` 带 `rewind: {seq, created_at}`，该消息及其后的内容会移除）。
+- **多会话与流式运行**：左侧 `SessionRail` 用「对话 / Bot」两个标签切换普通对话和小队（`sessionTabs.ts`）：打开什么就切到它所在的标签，没显示的那个标签有事时带一个点；打开 Ask Zeno 是一个空白的新对话。列表支持未读角标、运行中状态、待审批提示，子话题缩进显示在来源对话下（见第 5 节）。飞书机器人写进固定的一个对话（`main`），它和别的对话一样按时间排列，可以改名、置顶、删除，删除后下一条消息会重新建立；发送消息走 `POST /api/chat/ask` SSE 流，页面刷新或重连后通过 `POST /api/chat/attach` 从 `after_seq` 续播同一运行日志；运行中支持排队（`/api/chat/queue`）与支持引擎的实时引导（`/api/chat/steer`）；排队消息可原位修改、移动、立即发送（`/api/chat/queue/update`、`/move`、`/send_now`）；已发送的消息可修改后重发（`/api/chat/ask` 带 `rewind: {seq, created_at}`，该消息及其后的内容会移除）。
 - **引擎与权限控制**：顶部 `EnginePicker` 切换聊天引擎、模型与推理强度（`EffortSlider`），并可配置对话权限模式。
 - **派活**：主人点名的事由 Zeno 用 `zeno_dispatch` 派出，有待办的进那条待办的会话，没有的新开子话题，不自动建待办。说得笼统时先列清单并附多选题；批量删除、装软件、改系统或线上配置先说明再问。飞书、Webhook 与汇报回合不能派活。
-- **汇报**：派出的活结束后回来源话题汇报，2 分钟内前后结束的合并，每条只报一次。主人自己在子话题里发起的轮次不汇报。来源话题已删除时汇报到主会话。
-- **小队（`web/src/components/ask/crews/`）**：话题列表最上面的「小队」一组，组长是一个话题，队员缩进在下面，做完也不折叠；没有小队时，入口是「新话题」旁的小队按钮。组长页和队员页都有「对话 / 资料」切换，资料改了才出现「保存」。新建组长选形象、名字、仓库，加队员只选形象和名字（`NewBotDialog`）；职责在队员的聊天里说（`MemberTalk`），或由组长用 `zeno_crew` 写入，都立即生效。组长回复里的派活行显示队员的形象和名字，没通过的步骤写「没通过」。最新一件活做完并通过后，组长最后一条回复下有「提 PR」和「看改动」；「提 PR」确认后，把一句固定的话经 `/api/sessions/send` 发给最后改代码的队员，推送仍由原有的放行规则判断。规则见 [crews.md](design/crews.md)。
+- **汇报**：派出的活结束后回来源对话汇报，2 分钟内前后结束的合并，每条只报一次。主人自己在子话题里发起的轮次不汇报。来源对话有没结束的子话题时不能删除；已经不在了的，汇报到飞书机器人写入的那个对话。
+- **小队（`web/src/components/ask/crews/`）**：在列表的「Bot」标签里，组长是一个对话；默认收起，队员在组长旁边站成一排（`CrewLineup`），状态画在队员身上，并写出最要紧的那个，箭头展开成每人一行；标签顶部的「新小队」新建。组长页和队员页都有「对话 / 资料」切换，资料改了才出现「保存」。新建组长选形象、名字、仓库，加队员只选形象和名字（`NewBotDialog`）；职责在队员的聊天里说（`MemberTalk`），或由组长用 `zeno_crew` 写入，都立即生效。组长回复里的派活行显示队员的形象和名字，没通过的步骤写「没通过」。最新一件活做完并通过后，组长最后一条回复下有「提 PR」和「看改动」；「提 PR」确认后，把一句固定的话经 `/api/sessions/send` 发给最后改代码的队员，推送仍由原有的放行规则判断。规则见 [crews.md](design/crews.md)。
 - **转到后台**：运行中回复顶栏的按钮，停下当前回复并立即转成派活；关联了未完成待办就进那条待办，否则新开子话题。
 - **选择题与方案面板（`QuestionPanel`）**：显示在输入框上方，可收起。单选点一下即发；多选（`zeno-choice` 的 `multi: true`）勾选后点「开始 N 条」；可以自己写或两样一起；数字键 1–9 在输入框没有焦点时有效；多个问题一次一个。子话题「等你定」时显示方案面板，选项固定为「批准，按方案做」「换个思路」「先放着」，打字写「批准」不算批准。
 - **富交互卡片（`AskMessageRow`）**：
@@ -110,11 +110,10 @@
   - `POST /api/chat/dispatch`（`{nonce, items}`）：只供本机 `zeno-mcp` 调用，逐项返回 `results`；被拒绝的项 `state` 为 `refused` 并带 `reason`，工作区冲突时带 `candidates`。回合未登记或派活已暂停返回 `400`。
   - `POST /api/chat/handoff_session`（`{session_id}`）：转到后台，返回 `dispatch`；没有进行中的回复返回 `409`（`no_active_run`），不能派活返回 `409`（`dispatch_refused`）。
   - `GET /api/chat/engines`：返回 `200`，返回可用聊天引擎与模型目录。
-  - `GET /api/chat/main`：返回 `200`，返回主会话信息。
   - `GET /api/html_view?session=<id>&title=<标题>&at=<时间>`：返回 `200` 与 `page`；没有对应页面时 `page` 为 `null`。
-  - `GET /api/chat/main/history?before=<YYYY-MM:行号>&limit=<n>`：返回 `200`，只读返回主会话窗口之前的归档消息（默认 30、最多 100 条，旧的在前）与 `next_before`（没有更早消息时为 `null`）；游标格式错误返回 `400`。
-  - `POST /api/chat/session/rename`：`{id, title}` 重命名话题（1–60 字，不改变更新时间）；主会话或空标题返回 `400`，回复进行中返回 `409`（`code: busy`）。
-  - `POST /api/chat/session/pin`：`{id, pinned}` 置顶或取消置顶话题，回复进行中也可以，不改变更新时间；主会话或 `pinned` 不是布尔值返回 `400`，话题不存在返回 `404`。会话列表的每一项带 `pinned`。
+  - `GET /api/chat/main/history?before=<YYYY-MM:行号>&limit=<n>`：返回 `200`，只读返回 `main` 窗口之前的归档消息（默认 30、最多 100 条，旧的在前）与 `next_before`（没有更早消息时为 `null`）；游标格式错误返回 `400`。
+  - `POST /api/chat/session/rename`：`{id, title}` 重命名对话（1–60 字，不改变更新时间）；空标题返回 `400`，回复进行中返回 `409`（`code: busy`）。
+  - `POST /api/chat/session/pin`：`{id, pinned}` 置顶或取消置顶对话，回复进行中也可以，不改变更新时间；`pinned` 不是布尔值返回 `400`，对话不存在返回 `404`。会话列表的每一项带 `pinned`。
   - `GET /api/voice/status`：返回 `200`，报告转写 `stt` 的 `available`、`provider` 及不可用原因（不暴露密钥；`--demo` 下 `available: false`，并带 `demo: true`）。已配对的手机可读。
   - `POST /api/voice/transcribe`：接收 ≤ 12MB 音频（`webm`/`ogg`/`wav`/`m4a`）转写为文本，返回实际使用的 `provider`（`apple` / `gemini-api`），本机优先却由云端转写时带 `cloud_fallback: true`；临时文件即用即删。已配对且有操作权限的手机可用。
 - **DOM / 行为锚点**：
@@ -173,7 +172,7 @@
 ## 5. 子话题、会话详情与执行器
 
 ### 入口
-- **话题列表**：Ask Zeno 左侧 `SessionRail` 中，来源话题下缩进的子话题（`ChildTopicRows.tsx`）；来源是主会话的挂在「问 Zeno」下。
+- **话题列表**：Ask Zeno 左侧 `SessionRail` 中，来源对话下缩进的子话题（`ChildTopicRows.tsx`）。
 - **回复里的状态行**：`SubagentGroup` 中的任意一行。
 - **待办**：Today 右侧工作台里的会话；子话题页的「打开待办」跳到这里。
 - **会话运行详情**：会话线程里的详情入口打开 `SessionDetailDrawer`。

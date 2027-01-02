@@ -11,7 +11,7 @@ const bot = {
     inbound_hook: { label: "入站 Webhook 告警", desc: "外部 CI / 快捷指令触发后即时推入" },
   },
   authHmac: "HMAC-SHA256 签名",
-  actionNotifyMain: "回流主会话并推飞书",
+  actionNotifyMain: "发到问 Zeno 并推飞书",
   actionIngest: "进入单个工作区的分拣队列",
   actionRunSkill: "触发只读排查 Skill",
   loadFailed: "加载私人 Bot 配置失败",

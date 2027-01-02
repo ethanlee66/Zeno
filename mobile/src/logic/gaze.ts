@@ -22,7 +22,8 @@ export const pose = (yaw: number, pitch: number, roll: number, worry = 0): Pose 
   };
 };
 
-export const REST = pose(0.44, -0.24, -0.34);
+export const CLASSIC: Look = { yaw: 0.44, pitch: -0.24, roll: -0.34 };
+export const REST = pose(CLASSIC.yaw, CLASSIC.pitch, CLASSIC.roll);
 export const SMILE = pose(0.18, -0.12, -0.2);
 export const WINK = pose(0.24, -0.1, -0.18);
 export const CURIOUS = [pose(-0.45, -0.1, 0.2), pose(0.56, -0.18, -0.32)] as const;

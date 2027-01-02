@@ -372,10 +372,10 @@ fn main_doc(seq: i64, m: &ChatRecord) -> Option<DocRow> {
     let content = m.content.trim();
     if content.is_empty() { return None; }
     let title = match m.role.as_str() {
-        "user" => "主会话提问".into(),
+        "user" => "问 Zeno 提问".into(),
         "assistant" => "Zeno 回复".into(),
         "system_event" => format!("系统动态 · {}", m.event_kind.as_deref().unwrap_or("")),
-        _ => "主会话".into(),
+        _ => "问 Zeno".into(),
     };
     Some(DocRow {
         direction: if m.role == "user" { "out".into() } else { String::new() }, chat_id: String::new(), own_text: String::new(), chat_type: String::new(),
@@ -388,7 +388,7 @@ fn main_doc(seq: i64, m: &ChatRecord) -> Option<DocRow> {
 struct Dirty { path: String, mtime: i64, size: i64, rows: Vec<DocRow>, append: bool }
 
 /// The sources of every stored chat, and the changed ones' rows. A main session that only grew (nothing was
-/// cut off since) adds its new messages; anything else (title, domain, a workspace merge) indexes the session again.
+/// cut off since, and it was not deleted and begun again) adds its new messages; anything else (title, domain, a workspace merge) indexes the session again.
 fn chat_sources(root: &Path, indexed: &HashMap<String, (i64, i64)>) -> Result<(Vec<String>, Vec<Dirty>)> {
     session_store::read(root, |c| {
         let (mut all, mut dirty) = (vec![], vec![]);
@@ -398,7 +398,7 @@ fn chat_sources(root: &Path, indexed: &HashMap<String, (i64, i64)>) -> Result<(V
             let was = indexed.get(&path).copied();
             if was == Some((rev, last)) { continue; }
             let is_main = id == MAIN_SESSION_ID;
-            let grown_from = was.filter(|(at, n)| is_main && last > *n && cut <= *at).map(|(_, n)| n);
+            let grown_from = was.filter(|(at, n)| is_main && rev > *at && last > *n && cut <= *at).map(|(_, n)| n);
             let msgs = store_chat::messages_after_on(c, &id, grown_from.unwrap_or(0), last)?;
             let rows: Vec<DocRow> = if is_main { msgs.iter().filter_map(|(seq, m)| main_doc(*seq, m)).collect() } else {
                 let Some(sess) = store_chat::header_on(c, &id)? else { continue };
@@ -926,6 +926,14 @@ mod tests {
             store_chat::save_on(c, &s, &[rec("user", "另一个问题", "personal"), rec("assistant", "网关扩容答复", "personal")])
         }).unwrap();
         assert_eq!(q("personal"), ["main:4"]);
+        // Deleted and begun again before the next sync, as long as before or longer: nothing of the old one stays.
+        for n in [4, 6] {
+            session_store::write(r, |c| {
+                store_chat::delete_on(c, MAIN_SESSION_ID)?;
+                store_chat::save_on(c, &ChatSession { id: MAIN_SESSION_ID.into(), domain: "all".into(), ..Default::default() }, &vec![rec("user", "网关扩容重来", "personal"); n])
+            }).unwrap();
+            assert_eq!((q("work").len(), q("personal").len()), (0, n));
+        }
         // Same length, other content (a workspace merge): indexed again.
         main.messages = ["work", "personal", "personal"].map(|d| rec("user", "网关扩容合并", d)).to_vec();
         store_chat::replace(r, &main);

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import native from "../modules/zeno-link/src/ZenoLink";
 import { loadTopics } from "./api";
 import { useForeground, useMounted } from "./hooks";
-import { MAIN, type Topic } from "./logic/chat.ts";
+import type { Topic } from "./logic/chat.ts";
 import type { Child } from "./logic/children.ts";
 import { t } from "./i18n";
 
@@ -110,9 +110,8 @@ export function useTopicTitle(id: string): string {
   const topics = useSyncExternalStore(subscribe, seenTopics);
   const isKnown = topics !== null;
   useEffect(() => {
-    if (!isKnown && id && id !== MAIN) void readTopics();
+    if (!isKnown && id) void readTopics();
   }, [isKnown, id]);
-  if (id === MAIN) return t.chat.title;
   const topic = topics?.find((x) => x.id === id);
   return topic ? topic.title || t.chat.newTopic : "";
 }
