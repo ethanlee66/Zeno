@@ -42,6 +42,7 @@ const onboarding = {
     signIn: "Sign in",
     downloading: "Downloading…",
     signingIn: "Sign in in your browser",
+    openSignInPage: "Open sign-in page",
     cancel: "Cancel",
     ready: "Ready",
     startFailed: "That did not work",

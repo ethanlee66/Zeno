@@ -363,8 +363,10 @@ export const handoffChatToSession = (sessionId: string) =>
 /** Inserts a text-only message into the session's running reply; refusals come back as `{ok:false, code}` (not thrown). */
 export const steerAskZeno = (sessionId: string, message: string) =>
   postOkBody<ChatSteerResult>("/api/chat/steer", { session_id: sessionId, message });
-export const decideChatPermission = (payload: { session_id: string; request_id: string; decision: ChatPermissionDecision }) =>
-  post<OkErr>("/api/chat/permission/decide", payload);
+export const decideChatPermission = (payload: {
+  session_id: string; request_id: string; decision: ChatPermissionDecision;
+  answers?: Record<string, string>;
+}) => post<OkErr>("/api/chat/permission/decide", payload);
 export const fetchChatEngines = () => get<{ ok: boolean } & ChatEngines>("/api/chat/engines", undefined, "chatEngines");
 
 /** Uploads one attachment's raw bytes; rejects with the server's message (ApiError) on failure. */

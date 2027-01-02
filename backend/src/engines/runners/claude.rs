@@ -201,7 +201,7 @@ pub(crate) fn build_turn_args(
         "--settings".into(), settings_json.into(),
         "--dangerously-skip-permissions".into(),
     ];
-    if let Some(mcp_path) = mcp_config_path {
+    if let Some(mcp_path) = mcp_config_path && !providers::claude::has_managed_mcp_config() {
         args.extend(["--mcp-config".into(), mcp_path.to_string_lossy().into_owned()]);
         let allowed = [
             "mcp__zeno__zeno_prepare_worktree",
@@ -366,6 +366,13 @@ fn try_execute_turn_pooled(
     let (env, strip_env) = turn_env(root, meta);
     let turn = meta.turn_count.max(1);
     let cancel = || managed_cli::is_turn_cancelled(root, &meta.session_id, turn);
+    let hot_effort = meta.model_options.get("effort")
+        .or_else(|| meta.model_options.get("reasoningEffort"))
+        .and_then(|v| {
+            let model = trim_opt(meta.model.as_deref()).unwrap_or("");
+            let known = MODELS.known(root, bin).into_iter().find(|m| m.id == model);
+            launch_effort(v, known.as_ref())
+        });
     let req = claude_pool::ClaudeTurnRequest {
         session_key: format!("managed:{}", meta.session_id),
         binary: bin.to_path_buf(),
@@ -374,7 +381,15 @@ fn try_execute_turn_pooled(
         env,
         strip_env,
         owned_files: mcp.map(|(p, _)| p.to_path_buf()).into_iter().collect(),
+        write_files: vec![],
         mcp_fingerprint: mcp.map(|(_, doc)| doc.to_string()),
+        hot_controls: Some(claude_pool::HotControls {
+            model: trim_opt(meta.model.as_deref()).map(str::to_string),
+            effort: hot_effort,
+        }),
+        permission_handler: None,
+        permission_cancel: None,
+        fetch_context_usage: false,
         stdin_line: claude_pool::user_message_line(prompt),
         cancel: Some(&cancel),
         timeout: None,
@@ -390,6 +405,7 @@ fn try_execute_turn_pooled(
 
 fn turn_env(root: &Path, meta: &ManagedSessionMeta) -> (BTreeMap<String, String>, &'static [&'static str]) {
     let (mut env, strip_env) = super::session_env_and_strip_for_meta(root, meta);
+    providers::apply_claude_runtime_env(&mut env);
     env.insert("MCP_TOOL_TIMEOUT".into(), providers::CHAT_MCP_TOOL_TIMEOUT_MS.to_string());
     (env, strip_env)
 }

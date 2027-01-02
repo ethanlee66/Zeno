@@ -379,7 +379,10 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     let bind_session_id = (!ctx.is_external_channel && valid_session_id(&ctx.session_id))
         .then(|| format!("chat-{}", ctx.session_id));
     let mut channels = providers::ChatChannels {
-        permission: run_guard.as_ref().and_then(|g| sink.as_ref().and_then(|s| s.permission_url()).map(|url| providers::ChatPermissionChannel { nonce: g.nonce.clone(), url })),
+        permission: run_guard.as_ref().map(|g| providers::ChatPermissionChannel {
+            nonce: g.nonce.clone(),
+            url: sink.as_ref().and_then(|s| s.permission_url()).unwrap_or_default(),
+        }),
         dispatch: spawn.and_then(|g| chat_turns::url().map(|url| providers::ChatDispatchChannel { nonce: g.nonce.clone(), url })),
         extra_read_dirs,
         bind_session_id,
@@ -449,6 +452,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     drop(staged);
     if let Some(Ok(res)) = &run {
         st.usage_total.add(&res.usage);
+        if res.context_usage.is_some() { st.context_usage = res.context_usage.clone(); }
         let model = if res.resolved_model.is_empty() { brain::runner_label(&run_cfg) } else { res.resolved_model.clone() };
         record_chat_usage(root, &ctx.domain, &ctx.session_id, "local_cli", &run_cfg.provider, &model, res.ok, Some(res.duration_seconds), &res.usage);
         if !res.conversation_id.trim().is_empty() {

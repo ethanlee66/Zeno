@@ -320,6 +320,14 @@ const ask = {
     deny: "Deny",
     allowSession: "Allow for this chat",
     allowOnce: "Allow once",
+    submitAnswers: "Submit answers",
+    skipQuestion: "Skip",
+    customAnswerPlaceholder: "Or enter your own answer…",
+  },
+  contextUsage: {
+    label: (pct: number) => `Context ${pct}% used`,
+    detail: (used: string, max: string, pct: number) => `Context window: ${used} / ${max} tokens (${pct}%)`,
+    autoCompact: (threshold: string) => `Auto-compact at ${threshold} tokens`,
   },
   draft: {
     channel: { wechat: "WeChat", feishu: "Feishu", slack: "Slack", other: "Other channel" },

@@ -58,6 +58,7 @@ export interface BrainProviderInfo {
 export interface EngineConnection {
   id: "claude" | "codex" | "agy"; installed: boolean; signed_in: boolean | null;
   running: "installing" | "signing_in" | null; failed: { phase: "installing" | "signing_in"; detail: string } | null;
+  auth_url?: string;
 }
 export interface BrainRunRecord {
   at: string; event_id?: string; mode: string; provider: string; model?: string; effort?: string;
@@ -590,7 +591,7 @@ export interface ChatRecord {
   attachments?: ChatAttachmentMeta[]; images?: ReplyImage[];
   tool_calls?: ChatToolRecord[]; thoughts?: ChatThoughtRecord[]; proposal_ids?: string[]; proposals?: ActionProposal[]; drafts?: Draft[];
   group_ids?: string[]; task_groups?: TaskGroupView[];
-  duration_seconds?: number; cancelled?: boolean; error?: string; error_code?: string; usage?: TokenUsage;
+  duration_seconds?: number; cancelled?: boolean; error?: string; error_code?: string; usage?: TokenUsage; context_usage?: ContextUsage;
   channel?: string; event_kind?: string; event_domain?: string; event_ref?: string;
   /** A message the owner inserted into the following assistant reply while it ran; `steer_at` = char offset in that reply. */
   steer?: boolean; steer_at?: number;
@@ -645,7 +646,17 @@ export interface PersonaDoc { id: string; label: string; description: string; do
 export interface PersonasConfig { default_persona: string; personas: PersonaDoc[]; }
 export interface PersonasConfigResponse { ok: boolean; custom: boolean; config: PersonasConfig; }
 
-export interface ChatPermissionRequestEvent { request_id: string; tool: string; title: string; full_input: string; allow_session_available: boolean; allow_session_label: string; expires_in_seconds: number; }
+export interface ContextUsage {
+  total_tokens: number; max_tokens: number; percentage: number; auto_compact_threshold?: number;
+}
+export interface AskUserQuestionOption { label: string; description?: string; }
+export interface AskUserQuestionSpec { question: string; header?: string; options?: AskUserQuestionOption[]; multiSelect?: boolean; }
+export type ChatPermissionKind = "tool" | "ask_user_question";
+export interface ChatPermissionRequestEvent {
+  request_id: string; tool: string; title: string; full_input: string;
+  allow_session_available: boolean; allow_session_label: string; expires_in_seconds: number;
+  kind?: ChatPermissionKind; questions?: AskUserQuestionSpec[];
+}
 export type ChatPermissionDecision = "allow_once" | "allow_session" | "deny";
 export type ChatPermissionStatus = ChatPermissionDecision | "expired";
 /** `provider` is the runner id (`fast_brain`: its API provider); `instance` the provider id inside an external runner's catalog. */
@@ -708,7 +719,7 @@ export type ChatStreamEvent =
       ok: true; session_id?: string; domain: DomainScope; engine: string; model: string; full_text: string; proposals?: ActionProposal[]; drafts?: Draft[];
       task_groups?: TaskGroupView[];
       thoughts?: ChatThoughtRecord[];
-      duration_seconds: number; cancelled?: boolean; usage?: TokenUsage; user_attachments?: ChatAttachmentMeta[];
+      duration_seconds: number; cancelled?: boolean; usage?: TokenUsage; context_usage?: ContextUsage; user_attachments?: ChatAttachmentMeta[];
       steers?: Array<{ steer_id: string; text: string; steer_at: number }>; undelivered_steers?: Array<{ steer_id: string; status: ChatSteerStatus }>;
       run_id?: string; spawns?: SpawnItem[]; images?: ReplyImage[];
     } & ChatStoredUser }

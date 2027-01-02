@@ -42,7 +42,7 @@ fn installer(_shell: &str, url: &str) -> Vec<String> {
 
 fn engines() -> Vec<Engine> {
     vec![
-        Engine { id: "claude", binary: "claude", install: installer("bash", "https://claude.ai/install"), sign_in: &["auth", "login"], status: &["auth", "status"] },
+        Engine { id: "claude", binary: "claude", install: installer("bash", "https://claude.ai/install"), sign_in: &["auth", "login"], status: &["auth", "status", "--json"] },
         Engine { id: "codex", binary: "codex", install: installer("sh", "https://chatgpt.com/codex/install"), sign_in: &["login"], status: &["login", "status"] },
         Engine { id: "agy", binary: "agy", install: installer("bash", "https://antigravity.google/cli/install"), sign_in: &["login"], status: &["login", "--status"] },
     ]
@@ -60,6 +60,7 @@ struct Entry {
     cancel: Arc<AtomicBool>,
     failure: Option<Failure>,
     signed_in: Option<(Instant, Option<bool>)>,
+    auth_url: Option<String>,
 }
 
 type Key = (PathBuf, &'static str);
@@ -72,21 +73,83 @@ fn phase_id(phase: Phase) -> &'static str {
     match phase { Phase::Installing => "installing", Phase::SigningIn => "signing_in" }
 }
 
-fn run(root: &Path, args: &[String], seconds: f64, cancel: &AtomicBool) -> Output {
+const ALLOWED_SIGN_IN_HOSTS: &[&str] = &[
+    "claude.ai", "claude.com", "anthropic.com", "auth.openai.com", "chatgpt.com", "accounts.google.com",
+];
+
+fn host_allowed(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    ALLOWED_SIGN_IN_HOSTS.iter().any(|allowed| h == *allowed || h.ends_with(&format!(".{allowed}")))
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for ch in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) { break; }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(ch) = chars.next() {
+                        if ch == '\u{7}' { break; }
+                        if ch == '\u{1b}' && chars.peek() == Some(&'\\') { chars.next(); break; }
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Extracts a valid vendor sign-in HTTPS URL printed by the CLI (never accepts arbitrary domains or credentials).
+fn extract_sign_in_url(text: &str) -> Option<String> {
+    let clean = strip_ansi(text);
+    for token in clean.split_whitespace() {
+        let Some(pos) = token.find("https://") else { continue };
+        let cand = token[pos..].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '>', ']', '"', '\'']);
+        if cand.len() > 8192 { continue; }
+        let Ok(parsed) = url::Url::parse(cand) else { continue };
+        if parsed.scheme() == "https" && parsed.username().is_empty() && parsed.password().is_none()
+            && parsed.host_str().is_some_and(host_allowed)
+        {
+            return Some(cand.to_string());
+        }
+    }
+    None
+}
+
+type LineHook = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+fn run(root: &Path, args: &[String], seconds: f64, cancel: &AtomicBool, on_line: Option<LineHook>) -> Output {
     let mut env = cli_env(root);
     env.insert("CODEX_NON_INTERACTIVE".into(), "1".into());
-    let ctl = RunControl { cancel: Some(&|| cancel.load(Ordering::Relaxed)), ..Default::default() };
+    let ctl = RunControl { cancel: Some(&|| cancel.load(Ordering::Relaxed)), on_stdout_line: on_line, ..Default::default() };
     runtime::run_controlled(root, args, seconds, Some(&util::expand("~")), None, &env, STRIPPED_ENV, &ctl)
 }
 
-fn run_cli(root: &Path, binary: &Path, args: &[&str], seconds: f64, cancel: &AtomicBool) -> Output {
+fn run_cli(root: &Path, binary: &Path, args: &[&str], seconds: f64, cancel: &AtomicBool, on_line: Option<LineHook>) -> Output {
     let mut argv = vec![binary.to_string_lossy().into_owned()];
     argv.extend(runtime::strings(args));
-    run(root, &argv, seconds, cancel)
+    run(root, &argv, seconds, cancel, on_line)
 }
 
 /// `None`: this version of the CLI cannot say (exit != 0/1 or older CLI without the status subcommand).
 fn interpret_status_output(out: &Output) -> Option<bool> {
+    let trimmed = out.stdout.trim();
+    if trimmed.starts_with('{') && let Ok(doc) = serde_json::from_str::<Value>(trimmed)
+        && let Some(logged_in) = doc["loggedIn"].as_bool()
+    {
+        return Some(logged_in);
+    }
     match out.code {
         0 => Some(true),
         1 => {
@@ -102,7 +165,7 @@ fn interpret_status_output(out: &Output) -> Option<bool> {
 
 /// `None`: this version of the CLI cannot say.
 fn probe_signed_in(root: &Path, engine: &Engine, binary: &Path, cancel: &AtomicBool) -> Option<bool> {
-    let out = run_cli(root, binary, engine.status, STATUS_SECONDS, cancel);
+    let out = run_cli(root, binary, engine.status, STATUS_SECONDS, cancel, None);
     interpret_status_output(&out)
 }
 
@@ -118,15 +181,26 @@ fn connect(root: &Path, engine: &Engine, cancel: &AtomicBool) -> std::result::Re
     let binary = match resolve_binary(root, engine.binary) {
         Some(found) => found,
         None => {
-            let out = run(root, &engine.install, INSTALL_SECONDS, cancel);
+            let out = run(root, &engine.install, INSTALL_SECONDS, cancel, None);
             if out.code != 0 { return fail(Phase::Installing, last_words(&out)); }
             let Some(found) = resolve_binary(root, engine.binary) else { return fail(Phase::Installing, last_words(&out)) };
             found
         }
     };
     if cancel.load(Ordering::Relaxed) || probe_signed_in(root, engine, &binary, cancel) == Some(true) || cancel.load(Ordering::Relaxed) { return Ok(()); }
-    if let Some(entry) = entries().get_mut(&key(root, engine)) { entry.running = Some(Phase::SigningIn); }
-    let out = run_cli(root, &binary, engine.sign_in, SIGN_IN_SECONDS, cancel);
+    let entry_key = key(root, engine);
+    if let Some(entry) = entries().get_mut(&entry_key) { entry.running = Some(Phase::SigningIn); }
+    let capture_key = entry_key.clone();
+    let on_line: Arc<dyn Fn(&str) -> bool + Send + Sync> = Arc::new(move |line: &str| {
+        if let Some(url) = extract_sign_in_url(line)
+            && let Some(entry) = entries().get_mut(&capture_key)
+            && entry.auth_url.is_none()
+        {
+            entry.auth_url = Some(url);
+        }
+        true
+    });
+    let out = run_cli(root, &binary, engine.sign_in, SIGN_IN_SECONDS, cancel, Some(on_line));
     if out.code == 0 { Ok(()) } else { fail(Phase::SigningIn, last_words(&out)) }
 }
 
@@ -166,10 +240,14 @@ fn describe(root: &Path, engine: &Engine) -> Value {
             known
         }
     };
-    json!({
+    let mut doc = json!({
         "id": engine.id, "installed": binary.is_some(), "signed_in": signed_in, "running": entry.running.map(phase_id),
         "failed": entry.failure.map(|f| json!({"phase": phase_id(f.phase), "detail": f.detail})),
-    })
+    });
+    if let Some(url) = entry.auth_url.filter(|_| entry.running == Some(Phase::SigningIn)) {
+        doc["auth_url"] = json!(url);
+    }
+    doc
 }
 
 fn describe_all(root: &Path, list: &[Engine]) -> Value {
@@ -295,9 +373,20 @@ mod tests {
     #[test]
     fn status_probe_treats_unknown_subcommand_as_unknown_not_signed_out() {
         assert_eq!(interpret_status_output(&Output { code: 0, stdout: "Signed in".into(), stderr: String::new() }), Some(true));
+        assert_eq!(interpret_status_output(&Output { code: 0, stdout: r#"{"loggedIn":false}"#.into(), stderr: String::new() }), Some(false));
+        assert_eq!(interpret_status_output(&Output { code: 0, stdout: r#"{"loggedIn":true,"email":"a@b.com"}"#.into(), stderr: String::new() }), Some(true));
         assert_eq!(interpret_status_output(&Output { code: 1, stdout: String::new(), stderr: "Error: not signed in".into() }), Some(false));
         assert_eq!(interpret_status_output(&Output { code: 1, stdout: String::new(), stderr: "Error: unknown command \"login\"".into() }), None);
         assert_eq!(interpret_status_output(&Output { code: 1, stdout: String::new(), stderr: "flag provided but not defined: -status".into() }), None);
         assert_eq!(interpret_status_output(&Output { code: 2, stdout: String::new(), stderr: String::new() }), None);
+    }
+
+    #[test]
+    fn extract_sign_in_url_accepts_vendor_hosts_and_strips_ansi() {
+        let ansi = "Open \x1b[4mhttps://claude.ai/oauth/authorize?code=123\x1b[0m to continue.";
+        assert_eq!(extract_sign_in_url(ansi).as_deref(), Some("https://claude.ai/oauth/authorize?code=123"));
+        assert_eq!(extract_sign_in_url("Visit https://evil.example/oauth"), None);
+        assert_eq!(extract_sign_in_url("Visit http://claude.ai/oauth"), None);
+        assert_eq!(extract_sign_in_url("Visit https://user:pass@claude.ai/oauth"), None);
     }
 }

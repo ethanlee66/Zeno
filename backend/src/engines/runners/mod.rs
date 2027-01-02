@@ -5,6 +5,7 @@
 pub mod agy;
 pub mod agy_acp;
 pub mod claude;
+pub mod claude_chat;
 pub mod claude_pool;
 pub mod codex;
 pub mod codex_app;
@@ -50,6 +51,9 @@ pub const RUNNER_BOUND_STRIP_ENV: &[&str] = &[
     "GEMINI_HOME",
     "CODEX_THREAD_ID",
     "CLAUDE_CODE_*",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+    "CLAUDE_AGENT_SDK_VERSION",
     "ANTIGRAVITY_*",
     "AGY_*",
     "CODEX_SANDBOX*",
@@ -66,6 +70,9 @@ pub const RUNNER_SESSION_STRIP_NO_PROPOSAL: &[&str] = &[
     "GEMINI_HOME",
     "CODEX_THREAD_ID",
     "CLAUDE_CODE_*",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+    "CLAUDE_AGENT_SDK_VERSION",
     "ANTIGRAVITY_*",
     "AGY_*",
     "CODEX_SANDBOX*",
@@ -81,6 +88,9 @@ pub const RUNNER_SESSION_STRIP_WITH_PROPOSAL: &[&str] = &[
     "GEMINI_HOME",
     "CODEX_THREAD_ID",
     "CLAUDE_CODE_*",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+    "CLAUDE_AGENT_SDK_VERSION",
     "ANTIGRAVITY_*",
     "AGY_*",
     "CODEX_SANDBOX*",
@@ -95,6 +105,9 @@ pub const RUNNER_CHAT_STRIP_ENV: &[&str] = &[
     "GEMINI_HOME",
     "CODEX_THREAD_ID",
     "CLAUDE_CODE_*",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+    "CLAUDE_AGENT_SDK_VERSION",
     "ANTIGRAVITY_*",
     "AGY_*",
     "CODEX_SANDBOX*",

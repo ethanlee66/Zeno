@@ -124,10 +124,34 @@ pub fn build_chat_invocation(
     build_chat_invocation_with_session(Path::new(""), cfg, binary, access, mcp_config, agy_settings, prompt, images, None)
 }
 
+/// How `claude` in `Review` mode asks the host to approve a tool call:
+/// - `Mcp`: legacy one-shot fallback via `mcp__zeno__permission_prompt` over HTTP.
+/// - `Stdio`: resident pooled chat via `--permission-prompt-tool stdio` (`control_request` `can_use_tool` over stdout/stdin).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClaudePermissionTransport { Mcp, Stdio }
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_chat_invocation_with_session(
     root: &Path, cfg: &BrainConfig, binary: &Path, access: &ChatAccess, mcp_config: Option<&Path>, agy_settings: Option<&Path>,
     prompt: &str, images: &[ChatImageFile], session_resume: Option<Option<&str>>,
+) -> Result<Invocation> {
+    build_chat_invocation_inner(root, cfg, binary, access, mcp_config, agy_settings, prompt, images, session_resume, ClaudePermissionTransport::Mcp, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_claude_chat_invocation_with_transport(
+    root: &Path, cfg: &BrainConfig, binary: &Path, access: &ChatAccess, mcp_config: &Path,
+    prompt: &str, images: &[ChatImageFile], session_resume: Option<Option<&str>>,
+    permission_transport: ClaudePermissionTransport, thinking_summaries: bool,
+) -> Result<Invocation> {
+    build_chat_invocation_inner(root, cfg, binary, access, Some(mcp_config), None, prompt, images, session_resume, permission_transport, thinking_summaries)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_chat_invocation_inner(
+    root: &Path, cfg: &BrainConfig, binary: &Path, access: &ChatAccess, mcp_config: Option<&Path>, agy_settings: Option<&Path>,
+    prompt: &str, images: &[ChatImageFile], session_resume: Option<Option<&str>>,
+    permission_transport: ClaudePermissionTransport, thinking_summaries: bool,
 ) -> Result<Invocation> {
     let (model, effort, full_access, sandbox) = (
         cfg.model.trim(),
@@ -154,30 +178,44 @@ pub fn build_chat_invocation_with_session(
             if let Some(sc) = access.scope.as_ref().filter(|_| !full_access) {
                 for tool in ["Read", "Edit", "Write"] { hard_deny.extend(claude_scope_rules(tool, &sc.deny_read)); }
             }
-            let settings = if full_access {
+            let mut settings = if full_access {
                 json!({"sandbox": {"enabled": false}})
             } else if sandbox {
                 json!({"permissions": {"deny": hard_deny}})
             } else {
                 json!({"permissions": {"ask": access.secrets.iter().map(|p| claude_path_rule("Read", p)).collect::<Vec<_>>(), "deny": hard_deny}})
             };
+            if thinking_summaries && let Some(obj) = settings.as_object_mut() {
+                obj.entry("showThinkingSummaries").or_insert(json!(true));
+            }
             args.push("-p".into());
             if session_resume.is_none() {
                 args.push("--no-session-persistence".into());
             }
             args.extend(runtime::strings(&[
                 "--output-format", "stream-json", "--verbose",
-                "--include-partial-messages", "--mcp-config", &mcp.to_string_lossy(),
-                "--strict-mcp-config",
+                "--include-partial-messages",
+            ]));
+            if !super::claude::has_managed_mcp_config() {
+                args.extend(runtime::strings(&["--mcp-config", &mcp.to_string_lossy(), "--strict-mcp-config"]));
+            }
+            args.extend(runtime::strings(&[
                 // With full access the owner's own skills and global rules apply, as on the other engines.
                 "--setting-sources", if full_access { "user" } else { "project" }, "--settings", &settings.to_string(),
             ]));
+            if thinking_summaries {
+                args.extend(runtime::strings(&["--thinking-display", "summarized"]));
+            }
             if full_access {
                 args.push("--dangerously-skip-permissions".into());
             } else if sandbox {
                 args.extend(runtime::strings(&["--permission-mode", "auto"]));
             } else {
-                args.extend(runtime::strings(&["--permission-mode", "default", "--permission-prompt-tool", CHAT_PERMISSION_PROMPT_TOOL]));
+                let prompt_tool = match permission_transport {
+                    ClaudePermissionTransport::Mcp => CHAT_PERMISSION_PROMPT_TOOL,
+                    ClaudePermissionTransport::Stdio => "stdio",
+                };
+                args.extend(runtime::strings(&["--permission-mode", "default", "--permission-prompt-tool", prompt_tool]));
             }
             push_add_dirs(&mut args, access);
             push_opt_flag(&mut args, "--model", model);
@@ -191,7 +229,15 @@ pub fn build_chat_invocation_with_session(
                 args.extend(CLAUDE_CHAT_DENIED_TOOLS.iter().map(|t| (*t).into()));
                 args.extend(flag_safe(&hard_deny));
             }
-            args.extend(["--tools".into(), if full_access { "default" } else { CLAUDE_CHAT_TOOLS }.into()]);
+            let tools = if full_access {
+                "default".to_string()
+            } else if !sandbox && permission_transport == ClaudePermissionTransport::Stdio {
+                // `AskUserQuestion` is delivered over `--permission-prompt-tool stdio` (`can_use_tool`) in Review mode.
+                format!("{CLAUDE_CHAT_TOOLS},AskUserQuestion")
+            } else {
+                CLAUDE_CHAT_TOOLS.to_string()
+            };
+            args.extend(["--tools".into(), tools]);
             if let Some(Some(rid)) = session_resume.map(|r| r.map(str::trim).filter(|s| !s.is_empty())) {
                 args.extend(["--resume".into(), rid.into()]);
             }
@@ -273,7 +319,7 @@ pub fn execute_chat(
         }
         let mut server = json!({"command": mcp_binary_path().to_string_lossy(), "args": mcp_args});
         let mut env = serde_json::Map::new();
-        if let Some(p) = channels.permission.as_ref().filter(|_| cfg.chat_permission_mode == ChatPermissionMode::Review) {
+        if let Some(p) = channels.permission.as_ref().filter(|p| cfg.chat_permission_mode == ChatPermissionMode::Review && !p.url.trim().is_empty()) {
             env.insert(crate::data::chat_permissions::ENV_RUN_NONCE.into(), json!(p.nonce));
             env.insert(crate::data::chat_permissions::ENV_PERMISSION_URL.into(), json!(p.url));
         }
@@ -287,7 +333,10 @@ pub fn execute_chat(
     let resume_ref = channels.session_resume.as_ref().map(|opt| opt.as_deref());
     let inv = build_chat_invocation_with_session(root, cfg, &binary, &access, mcp_file.as_ref().map(|f| f.path()), agy_settings_file.as_ref().map(|f| f.path()), prompt, &images.files, resume_ref)?;
     let mut extra = cli_env(root);
-    if cfg.provider == "claude" { extra.insert("MCP_TOOL_TIMEOUT".into(), CHAT_MCP_TOOL_TIMEOUT_MS.to_string()); }
+    if cfg.provider == "claude" {
+        super::claude::apply_runtime_env(&mut extra);
+        extra.insert("MCP_TOOL_TIMEOUT".into(), CHAT_MCP_TOOL_TIMEOUT_MS.to_string());
+    }
     // agy shares the workspace MCP config, so the chat identity and session reach its MCP server only through the
     // inherited env.
     if cfg.provider == "agy" {

@@ -41,6 +41,7 @@ const onboarding = {
     signIn: "登录",
     downloading: "正在下载…",
     signingIn: "请在浏览器中登录",
+    openSignInPage: "打开登录页",
     cancel: "取消",
     ready: "已就绪",
     startFailed: "操作失败",

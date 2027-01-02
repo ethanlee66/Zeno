@@ -245,20 +245,17 @@ fn phase1_chat_ask_sync_sse_and_workspace() {
     assert_eq!((s.post("/api/chat/cancel", &json!({"session_id": sid})).status().as_u16(), s.post("/api/chat/cancel", &json!({"session_id": "../etc"})).status().as_u16()), (404, 400));
 }
 
-/// End-to-end approval round trip without an LLM via real `zeno-mcp` permission_prompt tool.
+/// End-to-end approval round trip without an LLM via `--permission-prompt-tool stdio` (`can_use_tool` control_request).
 fn chat_permission_round_trip(decision: &str) -> String {
     let root = root();
-    seed_claude_stub(root.path(), &format!(
-        r#"#!/bin/sh
+    seed_claude_stub(root.path(), r#"#!/bin/sh
 /usr/bin/head -n 1 >/dev/null
-cfg=$(printf '%s\n' "$@" | /usr/bin/sed -n '/^--mcp-config$/{{n;p;}}')
-nonce=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_RUN_NONCE": *"\([^"]*\)".*/\1/p' "$cfg")
-url=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_PERMISSION_URL": *"\([^"]*\)".*/\1/p' "$cfg")
-sid=$(/usr/bin/sed -n '/"--chat-session"/{{n;s/.*"\([^"]*\)".*/\1/p;}}' "$cfg")
-res=$(printf '%s\n' '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"permission_prompt","arguments":{{"tool_name":"Bash","input":{{"command":"git status"}},"tool_use_id":"tu1"}}}}}}' | ZENO_CHAT_RUN_NONCE="$nonce" ZENO_CHAT_PERMISSION_URL="$url" '{mcp}' --root '{root}' --actor chat --chat-session "$sid")
-case "$res" in *updatedInput*) r=ALLOWED;; *) r=DENIED;; esac
-printf '{{"is_error":false,"result":"%s","num_turns":1}}\n' "$r"
-"#, mcp = env!("CARGO_BIN_EXE_zeno-mcp"), root = root.path().display()), 60);
+case " $* " in *" --permission-prompt-tool stdio "*) ;; *) printf '{"type":"result","is_error":true,"result":"missing stdio flag"}\n'; exit 1 ;; esac
+printf '{"type":"control_request","request_id":"req_e2e_1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git status"},"tool_use_id":"tu1"}}\n'
+IFS= read -r reply
+case "$reply" in *'"behavior":"allow"'*'"toolUseID":"tu1"'*) r=ALLOWED;; *'"behavior":"deny"'*'"toolUseID":"tu1"'*) r=DENIED;; *) r=BAD;; esac
+printf '{"type":"result","is_error":false,"session_id":"e2e-perm-1","result":"%s","num_turns":1}\n' "$r"
+"#, 60);
     let s = Server::start(root.path());
     let mut reader = BufReader::new(s.ask(&json!({"domain": "work", "message": "看下仓库状态", "stream": true})));
     let (mut event, mut session, mut full, mut line) = (String::new(), String::new(), String::new(), String::new());

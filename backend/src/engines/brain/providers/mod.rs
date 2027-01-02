@@ -15,13 +15,18 @@ mod parse;
 pub use access::{CHAT_SECRET_PATHS, CHAT_PROTECTED_PATHS, ChatAccess, chat_secret_paths, agy_chat_settings, agy_session_settings, agy_mcp_binding_warning, ensure_agy_workspace_mcp};
 pub(crate) use access::agy_global_has_zeno;
 pub(super) use access::claude_path_rule;
-pub use chat::{chat_binary, chat_access, ChatImages, ChatImageFile, chat_turn_access_with_extra, build_chat_invocation_with_session, ChatPermissionChannel, ChatDispatchChannel, ChatChannels, execute_chat};
+pub use chat::{
+    chat_binary, chat_access, ChatImages, ChatImageFile, chat_turn_access_with_extra,
+    build_chat_invocation_with_session, ChatPermissionChannel, ChatDispatchChannel, ChatChannels, execute_chat,
+};
+pub(crate) use chat::{ClaudePermissionTransport, build_claude_chat_invocation_with_transport};
+pub(crate) use claude::apply_runtime_env as apply_claude_runtime_env;
 #[cfg(test)]
 pub use chat::build_chat_invocation;
 pub use invoke::{Invocation, RunScope, build_invocation, execute, tags_triage_run, execute_with_binding};
 pub(crate) use invoke::{toml_string, append_agy_model_args};
 pub(super) use invoke::{push_opt_flag, agy_stream_base_args, agy_user_stdin, invocation_preview};
-pub use parse::{CliRunResult, ParsedOutput, ChatStreamEvent, parse_output_full};
+pub use parse::{CliRunResult, ContextUsage, ParsedOutput, ChatStreamEvent, parse_output_full};
 #[cfg(test)]
 pub use parse::{stream_line_event, parse_output};
 pub(crate) use parse::{CHAT_ARGS, StreamLineDecoder, cli_usage};
@@ -83,8 +88,8 @@ pub const CHAT_MCP_TOOL_TIMEOUT_MS: u64 = 330_000;
 pub const CHAT_PERMISSION_PROMPT_TOOL: &str = "mcp__zeno__permission_prompt";
 
 pub(crate) const STRIPPED_ENV: &[&str] = &[
-    "ELECTRON_RUN_AS_NODE", "CLAUDECODE", "CLAUDE_CODE_*", "ANTIGRAVITY_*",
-    "AGY_*", "GEMINI_HOME", "CODEX_THREAD_ID", "CODEX_SANDBOX*",
+    "ELECTRON_RUN_AS_NODE", "CLAUDECODE", "CLAUDE_CODE_*", "CLAUDE_EFFORT", "CLAUDE_PID", "CLAUDE_AGENT_SDK_VERSION",
+    "ANTIGRAVITY_*", "AGY_*", "GEMINI_HOME", "CODEX_THREAD_ID", "CODEX_SANDBOX*",
 ];
 
 fn is_executable(path: &Path) -> bool {

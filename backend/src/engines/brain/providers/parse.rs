@@ -3,21 +3,23 @@ use super::CHAT_PERMISSION_PROMPT_TOOL;
 use crate::base::{events::redact, tool_args, usage::TokenUsage, util::{self, redact_secrets, s}};
 use serde_json::{Value, json};
 
+pub use crate::base::usage::ContextUsage;
+
 pub struct CliRunResult {
     pub ok: bool, pub exit_code: i32, pub duration_seconds: f64, pub resolved_model: String,
     pub conversation_id: String, pub num_turns: Option<u64>, pub cost_usd: Option<f64>,
-    pub usage: TokenUsage, pub summary: String, pub full_text: String, pub error: Option<String>,
+    pub usage: TokenUsage, pub context_usage: Option<ContextUsage>, pub summary: String, pub full_text: String, pub error: Option<String>,
     pub error_code: Option<String>,
     pub command_preview: String, pub cancelled: bool,
     /// Usage-accounting engine: `local_cli`, or `fast_brain` for a Fast Brain single shot (`brain::oneshot`).
     pub engine: &'static str,
 }
 impl CliRunResult {
-    pub(in crate::engines::brain) fn from_parsed(p: ParsedOutput, exit_code: i32, duration_seconds: f64, command_preview: String, cancelled: bool) -> Self {
+    pub(crate) fn from_parsed(p: ParsedOutput, exit_code: i32, duration_seconds: f64, command_preview: String, cancelled: bool) -> Self {
         Self {
             ok: p.ok, exit_code, duration_seconds, resolved_model: p.resolved_model,
             conversation_id: p.conversation_id, num_turns: p.num_turns, cost_usd: p.cost_usd,
-            usage: p.usage, summary: p.summary, full_text: p.full_text, error: p.error, error_code: p.error_code, command_preview, cancelled,
+            usage: p.usage, context_usage: None, summary: p.summary, full_text: p.full_text, error: p.error, error_code: p.error_code, command_preview, cancelled,
             engine: "local_cli",
         }
     }
@@ -335,6 +337,14 @@ pub fn parse_output_full(provider: &str, code: i32, stdout: &str, stderr: &str) 
             if docs.len() > 1 && !is_error {
                 result_text = docs.iter().filter(|d| d["is_error"] != true).map(|d| s(&d["result"]))
                     .filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+            }
+            if !is_error && result_text.trim().is_empty() && doc.get("structured_output").is_some_and(|v| !v.is_null()) {
+                result_text = serde_json::to_string(&doc["structured_output"]).unwrap_or_default();
+            }
+            if is_error && result_text.trim().is_empty() && let Some(errs) = doc["errors"].as_array() {
+                let joined: Vec<&str> = errs.iter().filter_map(Value::as_str).map(str::trim)
+                    .filter(|e| !e.is_empty() && !e.starts_with("[ede_diagnostic]")).collect();
+                if !joined.is_empty() { result_text = joined.join("；"); }
             }
             meta.num_turns = if docs.len() > 1 { Some(docs.iter().filter_map(|d| d["num_turns"].as_u64()).sum()) } else { doc["num_turns"].as_u64() };
             meta.cost_usd = doc["total_cost_usd"].as_f64();

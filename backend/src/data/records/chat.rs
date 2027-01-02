@@ -1,5 +1,5 @@
 //! The records of a chat: messages, spawned items, follow-up turns, and the handle of a native CLI session.
-use crate::base::{usage::TokenUsage, util};
+use crate::base::{usage::{ContextUsage, TokenUsage}, util};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -94,6 +94,8 @@ pub struct ChatRecord {
     pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<ContextUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

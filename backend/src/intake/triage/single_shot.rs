@@ -167,6 +167,46 @@ struct TriageActions {
     summary: Str,
 }
 
+fn triage_actions_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "adds": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string" }, "sec": { "type": "string" }, "prio": { "type": "string" },
+                        "due": { "type": "string" }, "msg": {}, "detail": { "type": "string" }, "ext": {}
+                    },
+                    "required": ["title"]
+                }
+            },
+            "updates": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" }, "note": { "type": "string" }, "msg": {},
+                        "due": { "type": "string" }, "sec": { "type": "string" }, "reopen": { "type": "boolean" }, "ext": {}
+                    },
+                    "required": ["id"]
+                }
+            },
+            "completes": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" }, "note": { "type": "string" }, "msg": {} },
+                    "required": ["id"]
+                }
+            },
+            "summary": { "type": "string" }
+        },
+        "required": ["adds", "updates", "completes", "summary"]
+    })
+}
+
 fn round_dur(started: Instant) -> f64 { (started.elapsed().as_secs_f64() * 100.0).round() / 100.0 }
 fn strip_md(text: &str) -> String { text.replace("**", "").replace('`', "") }
 fn trunc_chars(raw: &str, max: usize) -> String {
@@ -479,7 +519,7 @@ fn invoke_with_session(
             None => Session::Off,
         };
         let shot = match engine {
-            Engine::Cli => oneshot::single(root, cfg, &prompt, &effort, session),
+            Engine::Cli => oneshot::single_json(root, cfg, &prompt, &effort, session, &triage_actions_schema()),
             Engine::FastBrain => Ok(oneshot::fast_shot(root, cfg, &prompt)),
         };
         let res = match shot {

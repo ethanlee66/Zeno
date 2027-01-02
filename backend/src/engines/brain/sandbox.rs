@@ -34,6 +34,8 @@ pub struct SandboxSpec<'a> {
     pub cwd: &'a Path,
     /// claude `ReadOnly`: secret path patterns denied to `Read` / `Grep` / `Glob`.
     pub secrets: &'a [String],
+    /// Optional JSON Schema string enforced by `claude --json-schema` (`structured_output`).
+    pub json_schema: Option<&'a str>,
     pub host: &'a SandboxHost,
 }
 
@@ -82,12 +84,16 @@ pub fn sandbox_args(root: &Path, provider: &str, cfg: &BrainConfig, need: &Need,
             let tools = if matches!(need, Need::ReadOnly(_)) { CLAUDE_READONLY_TOOLS } else { "" };
             args.extend(runtime::strings(&["-p", "--output-format", "json"]));
             if session == Session::Off { args.push("--no-session-persistence".into()); }
+            if !super::providers::claude::has_managed_mcp_config() { args.push("--strict-mcp-config".into()); }
             args.extend(runtime::strings(&[
-                "--strict-mcp-config", "--tools", tools,
+                "--tools", tools,
                 "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk",
             ]));
             push_opt_flag(&mut args, "--model", model);
             push_opt_flag(&mut args, "--effort", &effort);
+            if let Some(schema) = sp.json_schema.map(str::trim).filter(|s| !s.is_empty()) {
+                args.extend(["--json-schema".into(), schema.into()]);
+            }
             if let Some(id) = resume { args.extend(["--resume".into(), id.into()]); }
             if matches!(need, Need::ReadOnly(_)) {
                 if sp.host.claude_restricted { args.push("--restricted".into()); }

@@ -201,7 +201,7 @@ export interface MessageCtx {
   editMessage: (id: string) => void;
   /** Sends the owner's message of the latest (failed) reply again. */
   retryLast: () => void;
-  decidePermission: (requestId: string, decision: ChatPermissionDecision) => Promise<void>;
+  decidePermission: (requestId: string, decision: ChatPermissionDecision, extra?: { answers?: Record<string, string>; reason?: string }) => Promise<void>;
   updateDraft: (next: Draft) => void;
   stopBackgroundRun: (messageId: string, runSessionId: string) => Promise<void>;
   openBrainSettings: () => void;
@@ -346,7 +346,7 @@ function MessageBody({ m, replyText, asking = false, canRetry, isCompact, chatPe
           <SubagentGroup spawns={m.spawns} runId={m.runId} sessionId={ctx.sessionId()} onSync={ctx.syncSubagents} />
         )}
         {!!m.permissions?.length && (
-          <div className="space-y-2">{m.permissions.map((p) => <PermissionCard key={p.request_id} permission={p} onDecide={(id, d) => void ctx.decidePermission(id, d)} />)}</div>
+          <div className="space-y-2">{m.permissions.map((p) => <PermissionCard key={p.request_id} permission={p} onDecide={(id, d, extra) => void ctx.decidePermission(id, d, extra)} />)}</div>
         )}
         <HtmlViews toolCalls={m.toolCalls} sessionId={ctx.sessionId()} onReply={ctx.draftReply} />
         {m.steers?.length ? <ReplyBody body={body} steers={m.steers} images={images} running={running} onMsgId={ctx.onMsgId} /> : body && (
