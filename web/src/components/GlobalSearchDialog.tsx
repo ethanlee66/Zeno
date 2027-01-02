@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
-  CornerDownLeft, Home, Keyboard,
+  CalendarClock, CornerDownLeft, Home, Keyboard,
   MessageSquare, Plus, RefreshCw, Search, Settings, WandSparkles, X,
 } from "lucide-react";
 import { generalSettingsTabRequest } from "../configBus";
@@ -278,6 +278,16 @@ export function GlobalSearchDialog({
         trailing: <Kbd>{isMac ? "⌘J" : "Ctrl+J"}</Kbd>,
         keywords: `${ts.views.ask} ask zeno chat ai`,
         run: () => { onClose(); onSelectView("ask"); },
+      });
+    }
+    if (activeView !== "schedules") {
+      items.push({
+        id: "action:view-schedules",
+        group: "quick",
+        title: tg.switchView(ts.views.schedules),
+        icon: <CalendarClock className="h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />,
+        keywords: `${ts.views.schedules} scheduled tasks schedule timer cron`,
+        run: () => { onClose(); onSelectView("schedules"); },
       });
     }
 

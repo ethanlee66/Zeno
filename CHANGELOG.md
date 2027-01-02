@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- **Scheduled tasks**: Zeno can do something at a later time or regularly (every day, on chosen weekdays, monthly, at an interval, or once). Tell it in a chat, or use the new **Scheduled tasks** page in the sidebar. Each task has its own topic where every result is added, with a notification; what was missed while the computer slept or Zeno was closed runs once when it is back.
 - **Crews**: a permanent team for one repository in Ask Zeno. You talk to the lead; its members work one after another on one branch, a failed check goes back to the member who can fix it (twice at most before Zeno asks), and the lead reports when the job is done, with buttons to open the PR and to see the changes. Nothing is pushed before you press the button or say so. A lead needs a look, a name and a repository; a member only a look and a name. Every bot is a single drawn line in its own shape and colour, filled for a lead and open for a member: in the chat it keeps drawing while it works, and turns into a question mark when it waits for you or an exclamation mark when it failed. What a member is responsible for you say in its own chat, and it counts from then on; the lead also adds and changes members when you tell it to. Start with the crew button next to "New thread".
 
 ### Changed

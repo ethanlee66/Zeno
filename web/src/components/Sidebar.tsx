@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import {
-  Activity, AlarmClock, CheckCircle2, ChevronsUpDown, Home, Keyboard, Layers, LayoutGrid,
+  Activity, AlarmClock, CalendarClock, CheckCircle2, ChevronsUpDown, Home, Keyboard, Layers, LayoutGrid,
   PanelLeftClose, PieChart, Plus, RefreshCw, Search, Settings, SlidersHorizontal, WandSparkles, X,
 } from "lucide-react";
 import type { DomainId, DomainScope, ZenoHealth, ZenoUpdateState } from "../types";
@@ -150,6 +150,14 @@ function SidebarBody({
       active: allActive && activeSegment === "done",
       count: doneCount > 0 ? doneCount : null,
       onClick: () => selectTodaySegment("done"),
+    },
+    {
+      key: "schedules",
+      label: t.shell.views.schedules,
+      Icon: CalendarClock,
+      active: activeView === "schedules",
+      count: null,
+      onClick: () => { onViewChange("schedules"); onCloseMobile?.(); },
     },
   ];
 

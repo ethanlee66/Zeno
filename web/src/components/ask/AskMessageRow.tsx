@@ -302,7 +302,7 @@ function MessageBody({ m, replyText, asking = false, canRetry, isCompact, chatPe
   }
   if (m.role === "user") {
     const thumb = isCompact ? "size-16" : "size-24";
-    const originHint = m.channel === "feishu_bot" || m.origin === "feishu_bot" ? t.fromFeishu : m.origin === "queue" ? t.fromQueue : m.origin === "subagents" ? t.fromSubagents : null;
+    const originHint = m.channel === "feishu_bot" || m.origin === "feishu_bot" ? t.fromFeishu : m.channel === "schedule" || m.origin === "schedule" ? t.fromSchedule : m.origin === "queue" ? t.fromQueue : m.origin === "subagents" ? t.fromSubagents : null;
     const images = imageAttachments(m.attachments), files = (m.attachments ?? []).filter((a) => a.kind === "file");
     return (
       <div className="group flex flex-col items-end gap-1">

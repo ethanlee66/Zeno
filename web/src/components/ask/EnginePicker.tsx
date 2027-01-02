@@ -16,12 +16,14 @@ export interface EnginePickerProps {
   onOpen?: () => void; disabled?: boolean;
   chatPermissionMode?: ChatPermissionMode; savingPermissionMode?: boolean;
   onSelectPermissionMode?: (next: ChatPermissionMode) => void; onOpenBrainSettings?: () => void;
+  /** Only the engine and the model: nothing about the chat permission. */
+  hidePermission?: boolean;
 }
 
 /** Ask Zeno's engine choice: the shared runner / model picker plus the chat permission menu. */
 export function EnginePicker({
   engines, value, onChange, onOpen, disabled,
-  chatPermissionMode, savingPermissionMode, onSelectPermissionMode, onOpenBrainSettings,
+  chatPermissionMode, savingPermissionMode, onSelectPermissionMode, onOpenBrainSettings, hidePermission = false,
 }: EnginePickerProps) {
   const t = useT().ask.engine;
   const catalog = engines?.catalog ?? null;
@@ -53,7 +55,7 @@ export function EnginePicker({
     ...effective,
     label: runnerLabel(effective.provider),
   };
-  const isLocalCli = effective.engine === "local_cli";
+  const showPermission = !hidePermission && effective.engine === "local_cli";
 
   return (
     <RunnerModelPicker
@@ -61,9 +63,9 @@ export function EnginePicker({
       runnerModels={catalog} value={selection} defaultSelection={defaultSelection}
       onChange={(next) => onChange(selectionToPref(next, engines))}
       onOpen={onOpen} disabled={disabled} providerNote={providerNote}
-      triggerExtra={isLocalCli && mode === "full_access" ? <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" /> : null}
-      tooltipExtra={isLocalCli ? getAccessBoundary(engine, mode).shortLabel : null}
-      footerExtra={(close) => (
+      triggerExtra={showPermission && mode === "full_access" ? <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" /> : null}
+      tooltipExtra={showPermission ? getAccessBoundary(engine, mode).shortLabel : null}
+      footerExtra={hidePermission ? undefined : (close) => (
         <ChatPermissionMenu
           engine={engine} mode={mode} saving={savingPermissionMode}
           onSelect={onSelectPermissionMode} onOpenBrainSettings={onOpenBrainSettings} onClosePicker={close}

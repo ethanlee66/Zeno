@@ -342,7 +342,7 @@ async fn route(app: &App, request: Request) -> Response {
     if let Err(r) = reject_forwarded(request.headers()).and_then(|()| guard(request.headers(), app.port)) { return r; }
     let path = request.uri().path();
     let want_gzip = http_opt::accepts_gzip(request.headers());
-    let exempt = path == "/api/chat/cancel" || path == "/api/wechat/routing/suggest/cancel" || path == "/api/chat/steer" || path == "/api/chat/attach" || path.starts_with("/api/chat/permission/") || path == "/api/chat/dispatch" || path == "/api/proposals/session/stream";
+    let exempt = path == "/api/chat/cancel" || path == "/api/wechat/routing/suggest/cancel" || path == "/api/chat/steer" || path == "/api/chat/attach" || path.starts_with("/api/chat/permission/") || path == "/api/chat/dispatch" || path == "/api/chat/schedule" || path == "/api/proposals/session/stream";
     let _permit = if exempt { None } else {
         let Ok(p) = app.permits.clone().try_acquire_owned() else { return error(503, "server busy"); };
         Some(p)
@@ -677,6 +677,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if held > 0 { println!("Ask Zeno queue: {held} session queue(s) paused after restart"); }
     // Dispatched work: repair after a restart, start what waits, harvest what ended and report it.
     zeno::ask::chat_followup::start_watcher(root.clone());
+    zeno::ask::scheduled::start(root.clone());
     let app = App {
         api: Api::new(&root), context: Arc::new(Mutex::new(Context::new(&root))),
         web, port,

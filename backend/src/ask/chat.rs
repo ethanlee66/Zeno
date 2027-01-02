@@ -5,7 +5,7 @@ use crate::{
         chat_log::record_chat_action, chat_permissions, chat_queue,
         chat_runlog::{Frame, RunLog, RunLogInit, Step, Subscriber},
         chat_runs::{RunFlags, active_run_logs, run_log, with_coord}, chat_turns,
-        records::chat::{ChatRecord, ChatSession, ChatThoughtRecord, ChatToolRecord, EnginePref, FOLLOWUP_CHANNEL, FollowupTurn, MAIN_SESSION_ID, ROLE_SUBAGENT_REPORT, SpawnItem, valid_session_id},
+        records::chat::{ChatRecord, ChatSession, ChatThoughtRecord, ChatToolRecord, EnginePref, FOLLOWUP_CHANNEL, FollowupTurn, MAIN_SESSION_ID, ROLE_SUBAGENT_REPORT, SCHEDULE_CHANNEL, ScheduledTurn, SpawnItem, valid_session_id},
     },
 };
 use serde_json::{Value, json};
@@ -43,7 +43,7 @@ pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_que
 pub(crate) use sessions::topic_domain;
 use cli::run_local_cli;
 use compaction::compact_main_outside_lock;
-use turn::{TurnCtx, TurnError, TurnState, close_steers, finalize_turn, prepare_turn, turn_metas};
+use turn::{Timing, TurnCtx, TurnError, TurnState, close_steers, finalize_turn, prepare_turn, turn_metas};
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 pub const CANCELLED_MARKER: &str = "（已中止生成）";
@@ -86,16 +86,16 @@ thread_local! {
 /// How a turn was started; see `drive`.
 #[derive(Default)]
 pub(crate) struct Launch {
-    /// `console` / `feishu_bot` / `queue` (`inbound_hook` for webhook turns).
+    /// `console` / `feishu_bot` / `queue` / `schedule` (`inbound_hook` for webhook turns).
     origin: String,
     /// Console stream: attached to the run log from seq 0 (frames before the log exists are sent to it directly).
     attach: Option<Subscriber>,
     /// Explicit permission sink (in-process callers); otherwise an interactive run routes approvals into its log.
     sink: Option<Arc<dyn chat_permissions::ChatEventSink>>,
-    /// The owner can answer tool approvals (console stream, queued turn) when the server's permission URL is set.
+    /// The owner can answer tool approvals (console stream, queued or scheduled turn) when the server's permission URL is set.
     interactive: bool,
     pre_claim: Option<RunCancel>,
-    queued: bool,
+    timing: Timing,
     /// Never registered for dispatching (`chat_turns`), e.g. a report turn. Interactive owner turns
     /// (console stream, queued message) register by default.
     no_spawn: bool,
@@ -125,10 +125,12 @@ impl LogSlot {
     /// Opens the run log (after the slot claim and every validation): registered for `/api/chat/active` and
     /// `/api/chat/attach`, console subscriber attached from seq 0, `run_started` first.
     fn open(&self, ctx: &TurnCtx, launch: &Launch) -> Arc<RunLog> {
-        let user = match &ctx.followup {
+        let mut user = match &ctx.followup {
             Some(f) => json!({"text": util::redact_secrets(&f.digest), "attachments": [], "role": ROLE_SUBAGENT_REPORT, "run_id": f.run_id, "spawns": f.spawns}),
             None => json!({"text": util::redact_secrets(&ctx.user_msg), "attachments": turn_metas(ctx)}),
         };
+        // A new topic is listed by its text while its first turn runs; a scheduled one has a name already.
+        if matches!(ctx.timing, Timing::Scheduled(_)) { user["title"] = json!(ctx.session.title); }
         let permission_url = launch.interactive.then(|| PERMISSION_URL.get().cloned()).flatten();
         let log = RunLog::start(RunLogInit {
             session_id: ctx.session_id.clone(), domain: ctx.domain.clone(), todo_id: ctx.effective_todo_id.clone(),
@@ -143,7 +145,7 @@ impl LogSlot {
 }
 
 fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch, slot: &LogSlot, emit: &mut dyn FnMut(&str, Value)) -> std::result::Result<bool, TurnError> {
-    let ctx = prepare_turn(root, body, ticket, launch.pre_claim.take(), launch.queued, launch.followup.take())?;
+    let ctx = prepare_turn(root, body, ticket, launch.pre_claim.take(), std::mem::take(&mut launch.timing), launch.followup.take())?;
     let log = slot.open(&ctx, launch);
     if let Some(f) = launch.on_start.take() { f(); }
     let sink = launch.sink.take().or_else(|| chat_permissions::ChatEventSink::permission_url(log.as_ref()).is_some().then(|| log.clone() as Arc<dyn chat_permissions::ChatEventSink>));
@@ -296,7 +298,7 @@ pub(crate) fn dispatch_next_queued(root: &Path, sid: &str) -> QueuedRun {
     if let Some(tid) = &item.todo_id { body["todo_id"] = json!(tid); }
     let ticket = ChatTicket::new(&body);
     let mut early_error = None;
-    let launch = Launch { origin: "queue".into(), interactive: true, pre_claim: Some(claim), queued: true, ..Default::default() };
+    let launch = Launch { origin: "queue".into(), interactive: true, pre_claim: Some(claim), timing: Timing::Queued, ..Default::default() };
     let started = drive(root, &body, &ticket, launch, &mut |ev, pl| if ev == "error" { early_error = Some(pl); });
     drop(permit);
     if started.is_none() {
@@ -306,37 +308,49 @@ pub(crate) fn dispatch_next_queued(root: &Path, sid: &str) -> QueuedRun {
     QueuedRun::Ran(started)
 }
 
-/// Result of [`dispatch_followup`].
-pub(crate) enum FollowupDispatch {
+/// Result of a turn the server starts by itself: [`dispatch_followup`], [`dispatch_scheduled`].
+pub(crate) enum Dispatched {
     NoPermit,
-    /// A turn holds the session (in this process or another): retried when it ends / on the next watcher tick.
+    /// A turn holds the session (in this process or another): tried again later.
     Busy,
-    /// The turn never started (validation failed): the error.
-    NotStarted(String),
+    /// The turn never started (validation failed).
+    NotStarted { code: String, error: String },
     /// The turn ran (`log`); `error` when it ended in an error.
     Ran { log: Arc<RunLog>, error: Option<String> },
 }
 
-/// Runs a report turn (`crate::ask::chat_followup`): a chat permit and the session claim like the
-/// queue dispatcher, then a turn with origin / channel `subagents` that is not interactive (in review mode tool
-/// approvals are auto-denied), keeps the owner's chat permission mode, cannot dispatch (but for `turn.crew`), never auto-starts a card, and
-/// stores `turn.digest` as a [`ROLE_SUBAGENT_REPORT`] record instead of an owner message.
-/// `on_start` runs once the turn has started.
-pub(crate) fn dispatch_followup(root: &Path, sid: &str, turn: FollowupTurn, on_start: Box<dyn FnOnce() + Send>) -> FollowupDispatch {
-    let Ok(permit) = chat_permits().try_acquire_owned() else { return FollowupDispatch::NoPermit };
-    let Some(claim) = RunCancel::try_claim(sid) else { return FollowupDispatch::Busy };
-    let body = json!({"session_id": sid, "message": turn.message, "domain": turn.domain, "channel": FOLLOWUP_CHANNEL});
-    let ticket = ChatTicket::new(&body);
-    let mut error: Option<Value> = None;
-    let launch = Launch { origin: FOLLOWUP_CHANNEL.into(), pre_claim: Some(claim), no_spawn: true, followup: Some(turn), on_start: Some(on_start), ..Default::default() };
-    let log = drive(root, &body, &ticket, launch, &mut |ev, pl| if ev == "error" { error = Some(pl); });
+/// Takes a chat permit and the session, then runs the turn.
+fn dispatch_turn(root: &Path, sid: &str, body: &Value, launch: Launch) -> Dispatched {
+    let Ok(permit) = chat_permits().try_acquire_owned() else { return Dispatched::NoPermit };
+    let Some(claim) = RunCancel::try_claim(sid) else { return Dispatched::Busy };
+    let ticket = ChatTicket::new(body);
+    let mut error = Value::Null;
+    let log = drive(root, body, &ticket, Launch { pre_claim: Some(claim), ..launch }, &mut |ev, pl| if ev == "error" { error = pl; });
     drop(permit);
-    let text = |e: &Option<Value>| e.as_ref().map(|e| redact(&s(&e["error"]), 200)).unwrap_or_default();
+    let text = redact(&s(&error["error"]), 200);
     match log {
-        None if error.as_ref().is_some_and(|e| e["code"] == "session_busy") => FollowupDispatch::Busy,
-        None => FollowupDispatch::NotStarted(text(&error)),
-        Some(log) => FollowupDispatch::Ran { error: (log.outcome().terminal.as_deref() != Some("done")).then(|| text(&error)), log },
+        None if error["code"] == "session_busy" => Dispatched::Busy,
+        None => Dispatched::NotStarted { code: s(&error["code"]), error: text },
+        Some(log) => Dispatched::Ran { error: (log.outcome().terminal.as_deref() != Some("done")).then_some(text), log },
     }
+}
+
+/// Runs a report turn (`crate::ask::chat_followup`), like the queue dispatcher: a turn with origin / channel
+/// `subagents` that is not interactive (in review mode tool approvals are auto-denied), keeps the owner's chat
+/// permission mode, cannot dispatch (but for `turn.crew`), never auto-starts a card, and stores `turn.digest` as a
+/// [`ROLE_SUBAGENT_REPORT`] record instead of an owner message. `on_start` runs once the turn has started.
+pub(crate) fn dispatch_followup(root: &Path, sid: &str, turn: FollowupTurn, on_start: Box<dyn FnOnce() + Send>) -> Dispatched {
+    let body = json!({"session_id": sid, "message": turn.message, "domain": turn.domain, "channel": FOLLOWUP_CHANNEL});
+    dispatch_turn(root, sid, &body, Launch { origin: FOLLOWUP_CHANNEL.into(), no_spawn: true, followup: Some(turn), on_start: Some(on_start), ..Default::default() })
+}
+
+/// Runs a scheduled task that is due (`crate::ask::scheduled`) as a turn of the owner in the task's own topic: tool
+/// approvals wait in the run log, and it may dispatch. `on_start` runs once the turn has started.
+pub(crate) fn dispatch_scheduled(root: &Path, turn: ScheduledTurn, on_start: Box<dyn FnOnce() + Send>) -> Dispatched {
+    let mut body = turn.engine.as_ref().map_or_else(|| json!({"engine": "default"}), |pref| json!(pref));
+    for (k, v) in [("session_id", &turn.session_id), ("message", &turn.prompt), ("domain", &turn.domain)] { body[k] = json!(v); }
+    body["channel"] = json!(SCHEDULE_CHANNEL);
+    dispatch_turn(root, &turn.session_id, &body, Launch { origin: SCHEDULE_CHANNEL.into(), interactive: true, timing: Timing::Scheduled(turn.title), on_start: Some(on_start), ..Default::default() })
 }
 
 /// Message + background of a hand-off: ONLY the owner's request this turn (text + delivered steers) and the step log.

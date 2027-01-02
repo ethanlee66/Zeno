@@ -105,6 +105,7 @@ pub(super) fn sweep_main_attachments(root: &Path) {
 
 fn live_session_title(log: &RunLog) -> String {
     if log.session_id == MAIN_SESSION_ID { return "Zeno 主会话".into(); }
+    if let Some(title) = log.user["title"].as_str() { return title.into(); }
     let raw = s(&log.user["text"]);
     if !raw.trim().is_empty() { return one_line(&util::redact_secrets(&raw), 40); }
     if let Some(name) = log.user["attachments"].as_array().and_then(|a| a.first()).map(|v| s(&v["name"])).filter(|n| !n.trim().is_empty()) {

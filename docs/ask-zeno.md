@@ -52,6 +52,16 @@ Zeno never starts work on its own: each hand-out follows from something you said
 
 If Zeno cannot hand out a piece it says why, for example: new work is paused, the runner does not allow it (**Allow Ask Zeno to hand out work**, see [runners](coding-runners.md)), or it is unclear which workspace the work belongs to. How the sessions run is described in [How dispatched work and to-do sessions run](task-sessions.md).
 
+## Scheduled tasks
+
+Zeno can do something at a later time or regularly: every day, on chosen weekdays, monthly, every few minutes or hours, or once. Tell it in a chat ("every weekday at 9, list what is due today"), or use **Scheduled tasks** in the console's sidebar, where you can also change, run, switch off and delete them.
+
+- Each task has a topic of its own; every run adds its result there, and a notification tells you. Runs start a fresh engine conversation but know the recent results in the topic.
+- A run has the same permissions and tools as your own messages in Ask Zeno, and can hand out work. In per-action review, an approval that nobody gives within 5 minutes is refused. A scheduled run cannot create or change scheduled tasks.
+- Tasks run only while Zeno is running and the computer is awake. What was missed runs once when it is back, however many times were missed.
+- Times are in the home time zone. If the chosen model is no longer available, the default one is used.
+- Only you can set tasks up, in the console or from a paired phone by telling Zeno; Feishu and webhook messages cannot. Tasks are stored in `state/scheduled_tasks.json`.
+
 ## Crews
 
 A crew is a permanent team for one repository: a lead you talk to, and members that do the work. Start one with the crew button next to **New thread**: pick a look, a name and the repository (it must be a registered Git repository), and the lead's chat opens.

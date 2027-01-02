@@ -24,6 +24,7 @@ const errors = {
     pickLocalDir: "Pick local folder",
     brain: "AI engine",
     schedules: "Schedules",
+    scheduledTasks: "Scheduled tasks",
     logs: "Log diagnostics",
     daemonRestart: "Restart background service",
     codingLoopConfig: "Runner settings",

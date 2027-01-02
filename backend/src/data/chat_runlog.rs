@@ -67,10 +67,10 @@ pub struct RunLog {
     pub session_id: String,
     pub domain: String,
     pub todo_id: Option<String>,
-    /// `console` / `feishu_bot` / `queue` (`inbound_hook` for webhook turns).
+    /// `console` / `feishu_bot` / `queue` / `schedule` (`inbound_hook` for webhook turns).
     pub origin: String,
     pub started_at: String,
-    /// `{text, attachments}` of the owner's message for this turn.
+    /// `{text, attachments}` (and the `title` of a scheduled task) of the owner's message for this turn.
     pub user: Value,
     started: Instant,
     permission_url: Option<String>,

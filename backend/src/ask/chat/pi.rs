@@ -15,7 +15,7 @@ use crate::{
     },
     data::{chat_runs::SteerMode, chat_turns},
     engines::brain::fast,
-    work::dispatch::tools as dispatch_tools,
+    work::{dispatch::tools as dispatch_tools, scheduled},
 };
 use serde_json::{Value, json};
 use std::{
@@ -59,6 +59,8 @@ fn dispatch(
         }))
     } else if tc.name == dispatch_tools::CREW {
         crate::work::dispatch::change_crew(root, spawn.map_or("", |g| g.nonce.as_str()), &tc.arguments)
+    } else if tc.name == scheduled::SCHEDULE {
+        scheduled::run_tool(root, spawn.map_or("", |g| g.nonce.as_str()), &tc.arguments)
     } else {
         execute_chat_tool(root, &ctx.domain, &ctx.session_id, &tc.name, &tc.arguments)
     };
@@ -274,6 +276,7 @@ pub(super) fn run(
     if spawn.is_some() {
         let report = ctx.crew.as_ref().is_some_and(|c| c.auto);
         tools.extend(dispatch_tools::turn_tools(root, ctx.loc, &ctx.session_id).into_iter().filter(|t| !(report && t.name == dispatch_tools::CREW)).map(tool_def));
+        if !report { tools.push(tool_def(scheduled::tool(ctx.loc))); }
     }
     let (records, chars, per_message) = if ctx.rewound {
         (rewind::HISTORY_RECORDS, rewind::HISTORY_CHARS, rewind::HISTORY_MSG_CHARS)
@@ -311,7 +314,7 @@ pub(super) fn run(
             slot.mode = SteerMode::Fast;
         }
     }
-    let mut prompt = engine_owner_text(ctx, &doc_blocks);
+    let mut prompt = engine_owner_text(root, ctx, &doc_blocks);
     for (id, text) in take_waiting_steers(ctx, st, emit) {
         prompt.push_str(&format!("\n{}", steer_engine_text(ctx.loc, &text)));
         deliver_steer(&mut st.steers, emit, id, text, &st.final_text);
@@ -371,8 +374,9 @@ pub(super) fn run(
                 };
                 calls += 1;
                 let signature = json!([tc.name, tc.arguments]).to_string();
-                // The same call again gets the first answer: the work must not be sent twice.
-                let receipt = matches!(tc.name.as_str(), dispatch_tools::DISPATCH | dispatch_tools::CREW);
+                // The same call again gets the first answer: the work must not be sent twice, nor a task made twice.
+                let receipt = matches!(tc.name.as_str(), dispatch_tools::DISPATCH | dispatch_tools::CREW)
+                    || (tc.name == scheduled::SCHEDULE && tc.arguments["action"] == "create");
                 let reply = if turn >= MAX_TOOL_TURNS {
                     json!({"ok":false,"text":"Tool denied: the tool budget for this turn is used up. Answer from the results above."})
                 } else if calls > 32

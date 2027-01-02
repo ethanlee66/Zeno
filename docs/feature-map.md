@@ -121,6 +121,12 @@
   - 有转写引擎时输入框显示麦克风按钮；没有引擎时不显示，输入框布局不变；`gemini-api` 用不了时按钮变灰并写明原因。
   - 切换到 Ask Zeno 视图或按下 `Cmd/Ctrl+J` 打开抽屉时，建议提示词、会话侧栏与输入框正常渲染；无引擎配置时明确提示而不崩溃。
 
+### 定时任务
+- **入口**：左侧导航「定时任务」（`view === "schedules"`，`web/src/components/schedules/SchedulesPage.tsx`），或在对话里让 Zeno 用 `zeno_schedule` 设置。
+- **行为**：每个任务有固定的话题（`session_id`），到点由 `zeno-server` 以主人的身份在该话题运行一轮；错过的时间补跑一次；话题正忙时稍后再试；一次性任务运行后自动停用；选定的模型不可用时改用默认模型。对话里的消息下方标「定时任务」，不能修改重发。定时运行中只能查看、不能增删改定时任务。删除任务保留话题。
+- **源码锚点**：`backend/src/data/scheduled_tasks.rs`（记录、下次时间）、`backend/src/work/scheduled.rs`（接口与对话工具）、`backend/src/ask/scheduled.rs`（执行）、`web/src/components/schedules/`。
+- **API 锚点**（手机不可用）：`GET /api/scheduled-tasks` 返回 `200` 与 `tasks`；`POST /api/scheduled-tasks/save`、`/enable`、`/run`、`/delete`；内容或时间无效返回 `400`，任务不存在返回 `404`，话题正忙时立即运行返回 `409`（`busy`）。`POST /api/chat/schedule`（`{nonce, action, …}`）只供本机 `zeno-mcp` 调用。
+
 ---
 
 ## 4. 数据源与工作区设置

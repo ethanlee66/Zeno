@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import {
-  AlarmClock, CheckCircle2, Home, Layers, PanelLeftOpen, Search, Settings, WandSparkles,
+  AlarmClock, CalendarClock, CheckCircle2, Home, Layers, PanelLeftOpen, Search, Settings, WandSparkles,
 } from "lucide-react";
 import { isSingleSpace, useDomains } from "../domains";
 import { useT } from "../i18n";
@@ -187,6 +187,17 @@ export function SidebarRail({
             </Tooltip>
           );
         })}
+        <Tooltip content={t.shell.views.schedules} side="right">
+          <button
+            type="button"
+            aria-label={t.shell.views.schedules}
+            aria-current={activeView === "schedules" ? "page" : undefined}
+            onClick={() => onViewChange("schedules")}
+            className={`${RAIL_BTN} ${activeView === "schedules" ? "bg-brand-tint text-brand" : "text-stone-500 hover:bg-pill/70 hover:text-stone-900"}`}
+          >
+            <CalendarClock className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </Tooltip>
 
         {!isSingleSpace(domains.list) && <div className="my-1 h-px w-6 shrink-0 bg-border-subtle" />}
 

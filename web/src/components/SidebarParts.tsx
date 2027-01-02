@@ -13,7 +13,7 @@ import type { SettingsSection } from "./SettingsModal";
 import { ZenoGlyph } from "./ZenoLogo";
 import { Button, Popover, PopoverContent, PopoverTrigger, Tooltip } from "./ui";
 
-export type NavView = "today" | "ask";
+export type NavView = "today" | "ask" | "schedules";
 export interface ScopeOption { id: DomainScope; label: string; count: number; }
 
 /** What the logo at the top of the sidebar shows for a moment when it begins. */

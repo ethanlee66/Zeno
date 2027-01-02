@@ -10,5 +10,6 @@ pub mod file_preview;
 pub mod open_in;
 pub mod proposals;
 pub mod reclaim;
+pub mod scheduled;
 pub mod sessions;
 pub mod worktrees;

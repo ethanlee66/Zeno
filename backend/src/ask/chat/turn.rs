@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     base::{
-        events::{self, redact}, i18n::Locale, prompts, usage::TokenUsage,
+        events::{self, redact}, i18n::Locale, prompts, tz, usage::TokenUsage,
         util::{self, Lock, Result, first_str, iso_now, s},
     },
     data::{
@@ -39,6 +39,18 @@ impl TurnError {
     pub(super) fn coded(c: &str, m: impl Into<String>) -> Self { Self(json!({"ok": false, "code": c, "error": m.into()})) }
 }
 
+/// When the owner wrote the message this turn answers. The engine is told (`engine_owner_text`); the stored message is
+/// the bare text.
+#[derive(Clone, Default, PartialEq)]
+pub(super) enum Timing {
+    #[default]
+    Now,
+    /// Before the reply ahead of it was finished.
+    Queued,
+    /// Long ago, for this moment: a run of the scheduled task of this name.
+    Scheduled(String),
+}
+
 pub(super) struct TurnCtx {
     pub(super) started: Instant,
     /// Prompt language of this data root (`runtime::locale`).
@@ -57,8 +69,7 @@ pub(super) struct TurnCtx {
     /// Main-session turn that sees only its workspace's records, so its native CLI session must not carry on into
     /// (or from) the owner's.
     pub(super) scoped_history: bool,
-    /// Dispatched from the server-side queue: the engine sees the owner's text framed as queued (see `engine_owner_text`).
-    queued: bool,
+    pub(super) timing: Timing,
     pub(super) effective_todo_id: Option<String>,
     pub(super) session: ChatSession,
     pub(super) system: String,
@@ -225,7 +236,7 @@ pub(super) fn take_waiting_steers(ctx: &TurnCtx, st: &mut TurnState, emit: &mut 
     vec![]
 }
 
-pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_claim: Option<RunCancel>, queued: bool, followup: Option<FollowupTurn>) -> std::result::Result<TurnCtx, TurnError> {
+pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_claim: Option<RunCancel>, timing: Timing, followup: Option<FollowupTurn>) -> std::result::Result<TurnCtx, TurnError> {
     let (started, raw_msg) = (Instant::now(), s(&body["message"]).trim().to_string());
     let bad_attachment = |e: String| TurnError::coded("invalid_attachment", e);
     let incoming = chat_attachments::parse_request(body).map_err(bad_attachment)?;
@@ -249,7 +260,7 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
         format!("s_{}", util::sha256(format!("{domain}|{}|{}|{user_msg}", iso_now(), SESSION_SEQ.fetch_add(1, Ordering::Relaxed)), 12))
     } else if valid_session_id(&req_sid) { req_sid } else { return Err(TurnError::coded("invalid_session_id", "session_id 格式无效")); };
 
-    let rewind = if queued || followup.is_some() { None } else { Rewind::parse(root, body)? };
+    let rewind = if timing != Timing::Now || followup.is_some() { None } else { Rewind::parse(root, body)? };
     let busy = || if rewind.is_some() { rewind::refusal(root, "run_active") } else { TurnError::coded("session_busy", "该会话仍在生成上一条回复，请先停止或稍后再试") };
     let run_cancel = match pre_claim {
         // The queue dispatcher claimed the slot itself (inside the coordinator lock) before taking the item.
@@ -262,7 +273,7 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     AFTER_CANCEL_REGISTER.with(|h| if let Some(hook) = h.borrow().as_ref() { hook(&session_id); });
 
     let (origin_channel, is_main, now_iso) = (first_str(body, &["channel"]).unwrap_or("desktop").to_string(), session_id == MAIN_SESSION_ID, iso_now());
-    let from_owner = origin_channel == "desktop";
+    let from_owner = origin_channel == "desktop" || matches!(timing, Timing::Scheduled(_));
     let is_external_channel = !from_owner && followup.is_none();
     let mut session = match store_chat::load(root, &session_id).map_err(TurnError::msg)? {
         // A topic keeps the workspace it belongs to, whatever the client sends.
@@ -274,6 +285,12 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
         None if is_main => new_main_session(&now_iso),
         None => ChatSession { id: session_id.clone(), domain: domain.clone(), todo_id: todo_id.clone(), created_at: now_iso.clone(), updated_at: now_iso.clone(), ..Default::default() },
     };
+    if let Timing::Scheduled(title) = &timing {
+        // Every run starts its own engine conversation: one that is resumed each day would grow without end. The
+        // topic's recent history still tells it about the runs before.
+        NativeHandle::default().store_in(&mut session);
+        if session.title.is_empty() { session.title = title.clone(); }
+    }
     if let Some(rw) = &rewind {
         if !from_owner { return Err(rewind::refusal(root, "rewind_unsupported")); }
         rw.shorten(root, &mut session)?;
@@ -342,7 +359,7 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     }
     Ok(TurnCtx {
         started, loc, now_iso, domain, session_id, is_main, user_msg, attachments, origin_channel, is_external_channel,
-        scoped_history: history_scope.is_some(), queued,
+        scoped_history: history_scope.is_some(), timing,
         effective_todo_id, session, system, convo_messages,
         cfg, pref, engine_notice, persona_json, rewound: rewind.is_some(), followup, crew, crew_block, _sess_lock, run_cancel,
     })
@@ -422,10 +439,14 @@ pub(super) fn engine_user_text(loc: Locale, user_msg: &str, atts: &[ChatAttachme
 
 pub(super) fn turn_metas(ctx: &TurnCtx) -> Vec<ChatAttachment> { ctx.attachments.iter().map(|a| a.meta.clone()).collect() }
 
-/// `engine_user_text` for this turn; a queued turn's text is framed as written before the previous reply finished.
-pub(super) fn engine_owner_text(ctx: &TurnCtx, extra: &[String]) -> String {
+/// `engine_user_text` for this turn, framed with its [`Timing`] and any crew lead block.
+pub(super) fn engine_owner_text(root: &Path, ctx: &TurnCtx, extra: &[String]) -> String {
     let mut text = engine_user_text(ctx.loc, &ctx.user_msg, &turn_metas(ctx), extra);
-    if ctx.queued { text.insert_str(0, prompts::text(ctx.loc, "chat.queued_prefix")); }
+    match &ctx.timing {
+        Timing::Now => {}
+        Timing::Queued => text.insert_str(0, prompts::text(ctx.loc, "chat.queued_prefix")),
+        Timing::Scheduled(title) => text.insert_str(0, &prompts::tr(ctx.loc, "chat.scheduled_prefix", &[("title", title), ("now", &tz::home_clock(root, chrono::Utc::now()))])),
+    }
     if !ctx.crew_block.is_empty() { text.push_str(&format!("\n\n{}", ctx.crew_block)); }
     text
 }

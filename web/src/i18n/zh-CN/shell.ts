@@ -11,7 +11,7 @@ const shell = {
   syncError: "同步异常",
   desktopSettingsFailed: "桌面端设置更新失败",
   scopeAll: "全部",
-  views: { today: "今日聚焦", ask: "问 Zeno" },
+  views: { today: "今日聚焦", ask: "问 Zeno", schedules: "定时任务" },
   shortcuts: {
     title: "键盘快捷键",
     moveSelection: "上下移动选中项",

@@ -1,4 +1,4 @@
-use crate::work::dispatch::tools as dispatch_tools;
+use crate::work::{dispatch::tools as dispatch_tools, scheduled};
 use crate::{
     base::{
         chat_rows, events::{array, date, message_domain, object}, rules, sources, util::{self, Result, choice, s},
@@ -260,6 +260,7 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
         "permission_prompt" => Ok(permission_prompt(api, args)),
         dispatch_tools::DISPATCH => Ok(send_dispatch(api, json!({"items": args["items"]}))),
         dispatch_tools::CREW => Ok(send_dispatch(api, json!({"crew": args}))),
+        scheduled::SCHEDULE => Ok(send_schedule(api, args)),
         dispatch_tools::OVERVIEW | dispatch_tools::READ_SESSION if !is_chat_run(api) => Ok(error(format!("{name} 仅限 Ask Zeno 对话调用"))),
         dispatch_tools::OVERVIEW => Ok(match call_scope(api) {
             Err(e) => error(e),
@@ -735,21 +736,34 @@ fn permission_prompt(api: &Api, args: &Value) -> Value {
     }
 }
 
+fn post_turn(url: &str, body: &Value) -> reqwest::Result<Value> {
+    reqwest::blocking::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(60)).build()?.post(url).json(body).send()?.json()
+}
+
 /// `zeno_dispatch` and `zeno_crew`: hands `body` to the console server with this turn's nonce; session, run and workspace come from
 /// the server's registry, never from here.
 fn send_dispatch(api: &Api, mut body: Value) -> Value {
     let a = &api.mcp_actor;
     if !a.can_dispatch() || !is_chat_run(api) { return dispatch_tools::answer(Err(("unknown_run", crate::base::i18n::t(&api.root, "dispatch.refused.unknown_run", &[])))); }
     body["nonce"] = json!(a.dispatch_nonce);
-    let ans = reqwest::blocking::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(60)).build()
-        .and_then(|c| c.post(&a.dispatch_url).json(&body).send()).and_then(|r| r.json::<Value>());
-    match ans {
+    match post_turn(&a.dispatch_url, &body) {
         Ok(v) if v["results"].is_array() => dispatch_tools::answer(Ok(v["results"].as_array().cloned().unwrap_or_default())),
         Ok(v) if v["ok"] == true => v,
         Ok(v) => json!({"ok": false, "code": v["code"], "error": v["error"]}),
         // The items may have been accepted: sending them again would do the work twice.
         Err(_) => error(crate::base::i18n::t(&api.root, "dispatch.unreachable", &[])),
     }
+}
+
+/// `zeno_schedule`, the same way; its endpoint is next to the one for dispatching.
+fn send_schedule(api: &Api, args: &Value) -> Value {
+    let a = &api.mcp_actor;
+    if !a.can_dispatch() || !is_chat_run(api) { return scheduled::unknown_run(&api.root); }
+    let mut body = args.clone();
+    if !body.is_object() { body = json!({}); }
+    body["nonce"] = json!(a.dispatch_nonce);
+    let url = a.dispatch_url.trim().trim_end_matches("/dispatch");
+    post_turn(&format!("{url}/schedule"), &body).unwrap_or_else(|_| error(crate::base::i18n::t(&api.root, "schedule.unreachable", &[])))
 }
 
 fn audit_chat_write(api: &Api, name: &str, domain: &str, args: &Value, out: &Value) {

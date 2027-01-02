@@ -380,7 +380,7 @@ fn phase1_event_router_reminders_and_housekeeping_dry_run() {
 }
 
 /// End-to-end dispatch without an LLM: the claude stub calls the real `zeno-mcp` `zeno_dispatch` with the dispatch
-/// channel from its per-run MCP config; the server starts the session on a fake runner.
+/// channel from its per-run MCP config; the server starts the session on a fake runner. `zeno_schedule` goes the same way.
 #[cfg(unix)]
 #[test]
 fn chat_dispatch_round_trip_through_zeno_mcp() {
@@ -397,6 +397,8 @@ nonce=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_DISPATCH_NONCE": *"\([^"]*\)".*/\1/p' "$
 url=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_DISPATCH_URL": *"\([^"]*\)".*/\1/p' "$cfg")
 sid=$(/usr/bin/sed -n '/"--chat-session"/{{n;s/.*"\([^"]*\)".*/\1/p;}}' "$cfg")
 res=$(printf '%s\n' '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zeno_dispatch","arguments":{{"items":[{{"new":{{"title":"E2E 子任务","acceptance":["列出三点","注明来源","给出结论"]}},"message":"整理资料"}}]}}}}}}' | ZENO_CHAT_DISPATCH_NONCE="$nonce" ZENO_CHAT_DISPATCH_URL="$url" '{mcp}' --root '{root}' --actor chat --chat-session "$sid")
+made=$(printf '%s\n' '{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"zeno_schedule","arguments":{{"action":"create","prompt":"Check the build","repeat":{{"kind":"interval","minutes":60}}}}}}}}' | ZENO_CHAT_DISPATCH_NONCE="$nonce" ZENO_CHAT_DISPATCH_URL="$url" '{mcp}' --root '{root}' --actor chat --chat-session "$sid")
+case "$made" in *next_at*) ;; *) res=;; esac
 case "$res" in *waiting*) r=QUEUED;; *) r=REFUSED;; esac
 printf '{{"is_error":false,"result":"%s","num_turns":1}}\n' "$r"
 "#, mcp = env!("CARGO_BIN_EXE_zeno-mcp"), root = r.display()), 60);
@@ -416,8 +418,11 @@ printf '{{"is_error":false,"result":"%s","num_turns":1}}\n' "$r"
     assert_eq!((&sent["state"], &sent["dispatch_id"]), (&json!("running"), &spawn["dispatch_id"]), "{sent}");
     let card = util::read_json(&r.join(format!("state/proposals/work/{}.json", sent["proposal_id"].as_str().unwrap())));
     assert_eq!((&card["status"], &card["approved_by"]), (&json!("executed"), &json!("chat_agent")));
+    let tasks = s.get_json("/api/scheduled-tasks")["tasks"].clone();
+    assert!(tasks[0]["prompt"] == "Check the build" && tasks[0]["domain"] == "work" && tasks[0]["has_topic"] == false && tasks[0]["next_at"].is_string(), "{tasks}");
     // The turn is over: its nonce no longer works, and forged ones never did.
     for nonce in ["f".repeat(32), String::new()] {
+        assert_eq!(s.post_json("/api/chat/schedule", &json!({"nonce": nonce, "action": "list"}))["code"], "unknown_run");
         assert_eq!(s.post_json("/api/chat/dispatch", &json!({"nonce": nonce, "items": [{"new": {"title": "x", "acceptance": ["a", "b", "c"]}, "message": "y"}]}))["code"], "unknown_run");
     }
     let foreign = s.raw(&format!("POST /api/chat/dispatch HTTP/1.1\r\nHost: evil.example:{}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}", s.port));

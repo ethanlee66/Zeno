@@ -161,6 +161,7 @@ const ask = {
   message: {
     fromFeishu: "来自飞书",
     fromQueue: "排队发送",
+    fromSchedule: "定时任务",
     fromSubagents: "子话题汇报",
     fold: "收起",
     stop: "停止",

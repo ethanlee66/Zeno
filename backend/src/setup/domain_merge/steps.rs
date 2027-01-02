@@ -1,6 +1,6 @@
 //! The merge steps (`STEPS`), one idempotent function per store, and their helpers.
 use super::{Rekey, Run, STATE_DIRS, ext, files_under, json_files, move_merge, norm, rel_of, rows, sessions};
-use crate::{base::{config::Domains, rules, util::{self, s}}, data::{records::scope::Scope, todos}, knowledge::memory};
+use crate::{base::{config::Domains, rules, util::{self, Lock, s}}, data::{records::scope::Scope, scheduled_tasks, todos}, knowledge::memory};
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}};
 
@@ -644,6 +644,8 @@ pub(super) fn step_session_queues(run: &mut Run) -> util::Result<()> {
 /// Top-level `state/*.json` stores, per-record directories and conversations ([`sessions`]): `domain` values rewritten;
 /// maps keyed by domain (dream cursors, coalescing state) re-keyed.
 pub(super) fn step_state_records(run: &mut Run) -> util::Result<()> {
+    // The one store here that zeno-server may be writing with no work of this workspace in flight.
+    let _scheduled = if run.live { Some(Lock::acquire(run.root, scheduled_tasks::LOCK)?) } else { None };
     let mut files: Vec<PathBuf> = json_files(&run.path("state"));
     for d in ["state/chat_queue", "state/chat_pending", "state/memory", "state/evolution"] { files.extend(json_files(&run.path(d))); }
     // Task groups of every store domain (`all/` = cross-workspace; another workspace's group may link a todo of `from`).

@@ -45,6 +45,7 @@ const GlobalSearchDialog = lazyPart(() => import("./components/GlobalSearchDialo
 const MessageContextDrawer = lazyPart(() => import("./components/MessageContextDrawer"), "MessageContextDrawer");
 const QuickAddDialog = lazyPart(() => import("./components/QuickAddDialog"), "QuickAddDialog");
 const RemoteAccessPanel = lazyPart(() => import("./components/settings/RemoteAccessPanel"), "RemoteAccessPanel");
+const SchedulesPage = lazyPart(() => import("./components/schedules/SchedulesPage"), "SchedulesPage");
 const SettingsModal = lazyPart(() => import("./components/SettingsModal"), "SettingsModal");
 const SourcesConfigPanel = lazyPart(() => import("./components/settings/SourcesConfigPanel"), "SourcesConfigPanel");
 const StatusPanel = lazyPart(() => import("./components/StatusPanel"), "StatusPanel");
@@ -424,7 +425,7 @@ export default function App() {
   const needDesktopTopBar = hasHealthAlerts || desktopPlatform === "win32" || desktopPlatform === "linux";
   const showTopBarOnDesktop = needDesktopTopBar ? "" : "lg:hidden";
   // Without alerts / window controls the bar only holds the scope pills, which single-space mode hides.
-  const showScopeBar = (view !== "ask" && !single) || needDesktopTopBar;
+  const showScopeBar = (view === "today" && !single) || needDesktopTopBar;
   const mobileReminderBell = data ? (
     <ReminderBell variant="dot" todos={data.todos} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo} />
   ) : undefined;
@@ -459,7 +460,7 @@ export default function App() {
           {showScopeBar && (
             <DomainScopeBar
               domainScope={domainScope} onScopeChange={setDomainScope} scopeOptions={scopeOptions}
-              showScopes={view !== "ask" && !single} hideScopesOnDesktop
+              showScopes={view === "today" && !single} hideScopesOnDesktop
               desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen}
               health={status?.health} onOpenSettings={openSettings} onDismissAlert={handleDismissAlert}
               className={showTopBarOnDesktop}
@@ -486,6 +487,14 @@ export default function App() {
             {data && view === "ask" && (
               <LazyPart>
                 <AskZenoWorkspace controller={askController} mode="page" domainScope={domainScope} onOpenMessage={openMessage} onToast={showToast} onTodoChanged={reloadData} onOpenTodo={openTodoFromAsk} layoutResetNonce={layoutResetNonce} />
+              </LazyPart>
+            )}
+            {view === "schedules" && (
+              <LazyPart>
+                <SchedulesPage
+                  engines={askController.engines} onOpenEngines={askController.refreshEngines}
+                  onOpenTopic={handleSelectSessionFromSearch} onRunsChanged={askController.refreshSessions} onToast={showToast}
+                />
               </LazyPart>
             )}
           </div>

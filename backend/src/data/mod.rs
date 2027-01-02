@@ -26,6 +26,7 @@ pub mod outbox;
 pub mod personas;
 pub mod projects;
 pub mod records;
+pub mod scheduled_tasks;
 pub(crate) mod session_queue;
 pub mod session_store;
 pub mod signals;
