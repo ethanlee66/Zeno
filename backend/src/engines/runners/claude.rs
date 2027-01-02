@@ -198,7 +198,6 @@ pub(crate) fn build_turn_args(
         "-p".into(),
         "--output-format".into(), "stream-json".into(),
         "--verbose".into(),
-        "--disable-slash-commands".into(),
         "--settings".into(), settings_json.into(),
         "--dangerously-skip-permissions".into(),
     ];
@@ -420,7 +419,7 @@ pub fn execute_turn(
             let args = build_turn_args(root, meta, &bin, &settings.to_string(), mcp_ref.map(|(p, _)| p));
             let (env, strip_env) = turn_env(root, meta);
             let out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
-                runtime::run_controlled(root, &args, 0.0, Some(&cwd), Some(prompt), &env, strip_env, ctl)
+                runtime::run_controlled(root, &args, 0.0, Some(&cwd), Some(&claude_pool::not_a_command(prompt)), &env, strip_env, ctl)
             });
             if let Some((path, _)) = mcp_ref {
                 runtime::unregister_cleanup_file(path);

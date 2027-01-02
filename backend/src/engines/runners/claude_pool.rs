@@ -158,7 +158,11 @@ pub fn with_thinking_summaries(mut settings: Value) -> Value {
     settings
 }
 
-fn user_message(text: &str) -> Value { json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}) }
+/// A message that begins with `/` starts on a new line: Claude Code would take it for one of its own commands, and
+/// `/clear` would empty the session behind Zeno's back. The model still loads a skill that is named like this.
+pub(super) fn not_a_command(text: &str) -> String { if text.starts_with('/') { format!("\n{text}") } else { text.into() } }
+
+fn user_message(text: &str) -> Value { json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": not_a_command(text)}]}}) }
 
 /// Builds a stream-json user input line for Claude.
 pub fn user_message_line(prompt: &str) -> String { format!("{}\n", user_message(prompt)) }
@@ -353,6 +357,12 @@ for line in sys.stdin:
             cnt = boot_counter.to_string_lossy()
         );
         crate::base::testkit::write_exec_script(dir, "mock-claude-pool.py", &script)
+    }
+
+    #[test]
+    fn a_message_is_never_a_command_of_the_cli() {
+        let sent = |text: &str| s(&user_message(text)["message"]["content"][0]["text"]);
+        assert_eq!((sent("/clear"), sent("a /clear")), ("\n/clear".into(), "a /clear".into()));
     }
 
     #[test]

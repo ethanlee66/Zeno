@@ -152,7 +152,8 @@ fn full_access_chat_uses_cli_bypass_without_zeno_restrictions() {
             assert!(!inv.args.iter().any(|a| a == flag), "{provider}: {flag}");
         }
         if provider == "claude" {
-            assert_eq!((values_after(&inv.args, "--tools"), values_after(&inv.args, "--setting-sources")), (vec!["default"], vec![""]));
+            assert_eq!((values_after(&inv.args, "--tools"), values_after(&inv.args, "--setting-sources")), (vec!["default"], vec!["user"]));
+            assert!(!inv.args.iter().any(|a| a == "--disable-slash-commands"), "the owner's skills are there");
             let doc: Value = serde_json::from_str(values_after(&inv.args, "--settings")[0]).unwrap();
             assert_eq!(doc["sandbox"]["enabled"], false);
             assert!(doc.get("permissions").is_none());
@@ -177,7 +178,7 @@ fn claude_chat_invocation_prompts_for_risky_calls() {
     assert!(!a.iter().any(|x| x == "dontAsk" || x == "--permission-prompts"));
     assert_eq!((values_after(a, "--add-dir"), values_after(a, "--mcp-config"), values_after(a, "--tools")),
         (vec!["/code/repo-a"], vec!["/tmp/chat-mcp.json"], vec![CLAUDE_CHAT_TOOLS]));
-    assert!(a.iter().any(|x| x == "--strict-mcp-config"));
+    assert!(a.iter().any(|x| x == "--strict-mcp-config") && a.iter().any(|x| x == "--disable-slash-commands"));
     let allowed = values_after(a, "--allowedTools")[0];
     for want in ["mcp__zeno__zeno_add_todo", "mcp__zeno__zeno_calendar_events", "mcp__zeno__zeno_draft_reply"] {
         assert!(allowed.contains(want));
