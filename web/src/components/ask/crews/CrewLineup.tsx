@@ -40,7 +40,7 @@ export function CrewLineup({ row, selected, openId, compact, note, end, onOpenLe
     <div className={cn(topicRowCls(selected, compact), "relative block", open && "bg-pill")}>
       <button
         type="button" aria-label={row.name} title={row.name} aria-current={selected ? "page" : undefined} onClick={onOpenLead}
-        className={cn("absolute inset-0 rounded-lg pt-3 pl-2", FOCUS)}
+        className={cn("absolute inset-0 flex items-start rounded-lg pt-[17px] pl-2", FOCUS)}
       >
         <BotFigure size={44} look={leadLook(row.id, row.logo)} />
       </button>

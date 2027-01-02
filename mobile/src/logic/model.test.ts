@@ -191,7 +191,7 @@ test("workspace colours must be plain hex", () => {
 });
 
 test("only a logo this app can draw is taken from the computer", () => {
-  const logo = encodeLogo(LOGO_PRESETS.heart);
+  const logo = encodeLogo(LOGO_PRESETS.note);
   assert.equal(parseLogo({ ok: true, logo }), logo);
   for (const bad of [null, {}, { logo: null }, { logo: "cobalt" }, { logo: logo.slice(1) }, { logo: 3 }, logo]) {
     assert.equal(parseLogo(bad), null);

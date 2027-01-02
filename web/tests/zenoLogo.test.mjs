@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { load } from "./load.mjs";
 
 const { createLogoMotion, restingPose } = await load("src/logo/zenoLogoMotion.ts");
-const { DEFAULT_LOGO, LOGO_PRESETS, MATERIAL_KEYS, PERSONALITY_KEYS, decodeLogo, encodeLogo } = await load("src/logo/logoStyle.ts");
+const { DEFAULT_LOGO, LOGO_PRESETS, MATERIAL_KEYS, PERSONALITY_KEYS, decodeLogo, encodeLogo, presetOf } = await load("src/logo/logoStyle.ts");
 const { LINE_POINTS, SIGNS, centred, lineFromHand, outlineOf, placeBot } = await load("src/logo/logoLine.ts");
 const { logoMarkup } = await load("src/logo/logoDrawing.ts");
 
@@ -202,16 +202,17 @@ test("a logo survives being written down, legacy z2 still decodes, and nonsense 
   }
   // Legacy z2 format (0 = smooth, 1 = fur, implicit classic personality) decodes cleanly.
   const good = encodeLogo(DEFAULT_LOGO);
-  const v2Fur = good.replace(/^z3-/, "z2-").replace("-10-", "-1-");
-  const v2Smooth = good.replace(/^z3-/, "z2-").replace("-10-", "-0-");
+  const v2Fur = good.replace(/^z3-/, "z2-").replace("-00-", "-1-");
+  const v2Smooth = good.replace(/^z3-/, "z2-").replace("-00-", "-0-");
   assert.deepEqual([decodeLogo(v2Fur).material, decodeLogo(v2Fur).personality], ["fur", "classic"]);
   assert.deepEqual([decodeLogo(v2Smooth).material, decodeLogo(v2Smooth).personality], ["smooth", "classic"]);
 
   const drawn = { ...DEFAULT_LOGO, tile: "#7a1fd0", line: lineFromHand(Array.from({ length: 60 }, (_, i) => ({ x: 20 + i, y: 50 + 20 * Math.sin(i / 9), press: 1 }))) };
   const read = decodeLogo(encodeLogo(drawn));
+  assert.equal(encodeLogo({ ...read, tile: "#123456" }).slice(-225), encodeLogo(drawn).slice(-225), "a line that was read is written down as it was");
   assert.equal(read.tile, "#7a1fd0");
   drawn.line.points.forEach((p, i) => assert.ok(Math.hypot(p[0] - read.line.points[i][0], p[1] - read.line.points[i][1]) < 0.5));
-  for (const bad of [null, "", "z2-", "z3-", good.slice(0, -1), good.replace("z3-", "z4-"), good.replace("-10-", "-90-"), good.replace("-10-", "-19-"), good.replace("ef4023", "url(x)"), good.replace("ef4023", "accent"), good.replace("ffffff", "fffff"), `${good}"><script>`]) assert.equal(decodeLogo(bad), null);
+  for (const bad of [null, "", "z2-", "z3-", good.slice(0, -1), good.replace("z3-", "z4-"), good.replace("-00-", "-90-"), good.replace("-00-", "-19-"), good.replace("ef4023", "url(x)"), good.replace("ef4023", "accent"), good.replace("ffffff", "fffff"), `${good}"><script>`]) assert.equal(decodeLogo(bad), null);
 });
 
 test("all personalities settle cleanly to rest and sleep when unfocused", () => {
@@ -230,11 +231,11 @@ test("all personalities settle cleanly to rest and sleep when unfocused", () => 
   }
 });
 
-test("mecha suit-up and visor toggle animate cleanly after idle and settle to rest", () => {
+test("a mecha that is poked puts its suit on again and settles to rest", () => {
   const style = LOGO_PRESETS.mecha;
   const motion = createLogoMotion(0, style, null, () => 0.5);
   play(motion, 0, 3, AWAY);
-  motion.suitUp(3_000);
+  motion.poke(undefined, 3_000);
   let sawOpenShell = false, sawOpenFace = false, peakFlash = 0;
   const { last } = play(motion, 3_000, 10, AWAY, (pose) => {
     sawOpenShell ||= pose.armorShell > 0.5;
@@ -245,12 +246,14 @@ test("mecha suit-up and visor toggle animate cleanly after idle and settle to re
   assert.equal(last.pose.armorShell, 0);
   assert.equal(last.pose.armorFace, 0);
   assert.equal(last.wait, Infinity);
+});
 
-  const opened = play(motion, 13_000, 4, { ...AWAY, visorOpen: true }).last;
-  assert.ok(opened.pose.armorFace > 0.95 && opened.wait === Infinity);
-  const closed = play(motion, 17_000, 5, { ...AWAY, visorOpen: false }).last;
-  assert.equal(closed.pose.armorFace, 0);
-  assert.equal(closed.wait, Infinity);
+test("only a line that says so passes in front of the bot, also after it was written down", () => {
+  const planet = decodeLogo(encodeLogo(LOGO_PRESETS.planet));
+  for (const material of MATERIAL_KEYS) {
+    assert.match(logoMarkup({ ...planet, material }, "a", "fine"), /data-bot[^]*data-front/, material);
+    assert.doesNotMatch(logoMarkup({ ...DEFAULT_LOGO, material }, "a", "fine"), /data-front/, material);
+  }
 });
 
 test("a hand-drawn line becomes even and fits, and the bot stands clear of it", () => {

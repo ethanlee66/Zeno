@@ -38,7 +38,7 @@ const crews = {
   name: "名字",
   logo: "形象",
   shape: "外形",
-  shapes: { bear: "圆耳", plain: "圆圆", cat: "尖耳", sprout: "小芽", curl: "卷毛", bunny: "长耳" },
+  shapes: { bear: "圆耳", plain: "圆圆", cat: "尖耳", sprout: "小芽", curl: "卷毛", bunny: "长耳", drop: "水滴" },
   color: "颜色",
   changeLogo: "更换",
   done: "完成",

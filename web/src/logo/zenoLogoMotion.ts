@@ -37,8 +37,6 @@ export interface LogoInput {
   sleepy?: boolean;
   /** Runs occasional personality idle quirks (only for primary brand/studio logos so per-message icons stay idle). */
   expressive?: boolean;
-  /** Mecha faceplate held open to reveal Zeno inside the helmet. */
-  visorOpen?: boolean;
   hovered: boolean;
   /** The window has focus. Without it the logo does not blink or look around. */
   focused: boolean;
@@ -132,7 +130,7 @@ const RETURN_SECONDS = 0.5, GLINT_SECONDS = 0.65, SUITUP_SECONDS = 1.25;
 const pointAt = ({ points }: Line, share: number): Point => points[Math.round(clamp(share, 0, 1) * (points.length - 1))]!;
 
 /** The pose a logo rests in, for pictures and for logos that never move. */
-export function restingPose(style: MotionStyle, shownSign: LogoSign | null = null, visorOpen = false): LogoPose {
+export function restingPose(style: MotionStyle, shownSign: LogoSign | null = null): LogoPose {
   const { line, bot } = style;
   const prof = PROFILES[style.personality ?? "classic"];
   const sign = shownSign && SIGNS[shownSign], shown = sign?.line ?? line, at = sign?.bot ?? bot, eyes: Eyes = sign?.eyes ?? prof.rest, squash = sign?.squash ?? 1;
@@ -140,7 +138,7 @@ export function restingPose(style: MotionStyle, shownSign: LogoSign | null = nul
   return {
     yaw: eyes.yaw, pitch: eyes.pitch, roll: eyes.roll, eyeL: lid, eyeR: lid, happy: eyes.happy ?? 0, closed: eyes.closed ?? 0, worry: eyes.worry ?? 0,
     x: at.x, y: at.y + (1 - squash) * at.r, r: at.r, sx: 1 / Math.sqrt(squash), sy: squash, spin: 0, glow: REST_GLOW,
-    glint: 0, armorShell: 0, armorFace: style.material === "mecha" && !shownSign && visorOpen ? 1 : 0, armorFlash: 0, visorPower: shownSign === "asleep" ? 0.18 : 1,
+    glint: 0, armorShell: 0, armorFace: 0, armorFlash: 0, visorPower: shownSign === "asleep" ? 0.18 : 1,
     face: null, faceOpen: 0, faceDrop: 0, faceAge: 0,
     lineX: Float64Array.from(shown.points, (p) => p[0]), lineY: Float64Array.from(shown.points, (p) => p[1]), lineW: Float64Array.from(shown.widths),
   };
@@ -182,7 +180,7 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
   let reaction: ZenoReactionKind | null = null, reactionAt = 0, reactionCycle = 0, reactionHopped = false, wasHovered = false, hoverSince = -Infinity;
   let followUntil = -1, waveAt = -Infinity, touchedAt = 0, glintAt = -Infinity;
   let tsunPeekAt = -Infinity, tsunLastSide = 1;
-  let suitUpAt = -Infinity, suitUpPhase = 0, wasVisorOpen = false;
+  let suitUpAt = -Infinity, suitUpPhase = 0;
   // A sign that is there from the start is no news: it stands still, or is not shown at all when it is a brief one.
   let sign = startSign, covered: LogoSign | null = null, signAt = -Infinity, shown: LogoSign | "busy" | null = startSign === "done" ? null : startSign;
   let morphAt = -Infinity, busySince = 0;
@@ -197,9 +195,8 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
     const j = MATERIAL_PHYS[matOf()].jiggle;
     sp.sx.vel += sxV * j; sp.sy.vel += syV * j; sp.y.vel += yV;
   };
-  const startSuitUp = (nowMs?: number) => {
+  const startSuitUp = () => {
     if (matOf() !== "mecha") return;
-    syncClock(nowMs);
     suitUpAt = elapsed; suitUpPhase = 1; touchedAt = elapsed;
     sp.armorShell.val = 1; sp.armorFace.val = 1; sp.visorPower.val = 0.12;
     sp.spin.target += 360; sp.y.vel -= 24; waveAt = elapsed;
@@ -244,7 +241,6 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
   }
 
   return {
-    suitUp: startSuitUp,
     poke(forced?: ZenoReactionKind, nowMs?: number) {
       syncClock(nowMs);
       touchedAt = elapsed; glintAt = elapsed; reactionHopped = false;
@@ -297,7 +293,7 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
     draw(next: { line: Line; tip: Point } | null) { drawing = next; if (next) morphAt = -Infinity; },
 
     step(nowMs: number, input: LogoInput): LogoStep {
-      const { quiet = false, expressive = false, visorOpen = false, small = false, hovered, focused, pointer } = input;
+      const { quiet = false, expressive = false, small = false, hovered, focused, pointer } = input;
       const dt = clamp((nowMs - lastMs) / 1000, 0.001, 0.05);
       lastMs = nowMs; elapsed = (nowMs - startMs) / 1000;
       const pers = persOf(), mat = matOf(), prof = PROFILES[pers];
@@ -319,13 +315,7 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
       if (!hovered && wasHovered && pers === "tsundere" && idle) tsunPeekAt = elapsed;
       wasHovered = hovered;
 
-      const suitAge = elapsed - suitUpAt, suitingUp = mat === "mecha" && suitAge >= 0 && suitAge < SUITUP_SECONDS && !visorOpen;
-      if (mat === "mecha" && visorOpen !== wasVisorOpen && !suitingUp) {
-        touchedAt = elapsed;
-        if (!visorOpen) { sp.armorFace.vel -= 6.5; sp.armorFlash.val = 0.78; impulse(2.2, -2, 14); glintAt = elapsed; waveAt = elapsed; }
-        else impulse(1.2, -1, -14);
-      }
-      wasVisorOpen = mat === "mecha" && visorOpen;
+      const suitAge = elapsed - suitUpAt, suitingUp = mat === "mecha" && suitAge >= 0 && suitAge < SUITUP_SECONDS;
 
       let eyes: Eyes = as?.eyes ? { ...as.eyes } : { ...prof.rest };
       let eyeL = as ? 1 : prof.rest.lid, eyeR = eyeL;
@@ -335,7 +325,7 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
       let widthAt = (i: number) => widths[i]!, playing = false, squashed = 1;
       let glowTarget = current === "busy" ? 0.58 : hovered || reaction ? 0.62 : REST_GLOW;
 
-      let shellTarget = 0, faceTarget = mat === "mecha" && visorOpen ? 1 : 0, visorTarget = current === "asleep" ? 0.18 : 1;
+      let shellTarget = 0, faceTarget = 0, visorTarget = current === "asleep" ? 0.18 : 1;
       if (suitingUp) {
         playing = true;
         if (suitAge < 0.34) { shellTarget = 1; faceTarget = 1; visorTarget = 0.12; eyes = { yaw: 0, pitch: -0.05, roll: 0 }; glowTarget = 0.66; }
@@ -511,7 +501,7 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
       if (atRest(sp.spin)) sp.spin.val = sp.spin.target = 0;
       const lineMoves = !drawing && stepLine(points, widthAt, dt, current === "busy");
 
-      const glintActive = (mat === "metal" || mat === "mecha") && elapsed - glintAt >= 0 && elapsed - glintAt < GLINT_SECONDS;
+      const glintActive = mat === "mecha" && elapsed - glintAt >= 0 && elapsed - glintAt < GLINT_SECONDS;
       const pose: LogoPose = {
         yaw: sp.yaw.val, pitch: sp.pitch.val, roll: sp.roll.val, eyeL: clamp(sp.eyeL.val, 0.06, 1.15), eyeR: clamp(sp.eyeR.val, 0.06, 1.15),
         happy: clamp(sp.happy.val, 0, 1), closed: clamp(sp.closed.val, 0, 1), worry: sp.worry.val, x: sp.x.val, y: sp.y.val, r: sp.r.val, sx: sp.sx.val, sy: sp.sy.val,

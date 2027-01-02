@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { STANDARD_COLOR } from "../logo/themeColors.ts";
 import { brandTokens, NEUTRAL } from "./tokens.ts";
@@ -74,9 +74,6 @@ test("every other colour gives the same set, in colours the phone can read", () 
   assert.equal(brandTokens("#2563eb").light.brand, "#2563eb");
 });
 
-test("the phone draws the logo with the console's own files", () => {
-  // This one only stands in for the console's; `crews.test.ts` compares what is drawn with it.
-  const files = readdirSync(new URL("../logo", import.meta.url)).filter((file) => file !== "zenoLogoMotion.ts");
-  assert.ok(files.includes("themeColors.ts") && files.includes("logoStyle.ts"));
-  for (const file of files) assert.equal(read(`../logo/${file}`), read(`../../../web/src/logo/${file}`), file);
+test("the phone reads a look with the console's own files", () => {
+  for (const file of ["logoEyes.ts", "logoLine.ts", "logoStyle.ts", "themeColors.ts"]) assert.equal(read(`../logo/${file}`), read(`../../../web/src/logo/${file}`), file);
 });

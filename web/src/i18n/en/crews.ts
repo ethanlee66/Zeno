@@ -39,7 +39,7 @@ const crews: Messages["crews"] = {
   name: "Name",
   logo: "Look",
   shape: "Shape",
-  shapes: { bear: "Round ears", plain: "Round", cat: "Pointed ears", sprout: "Sprout", curl: "Curl", bunny: "Long ears" },
+  shapes: { bear: "Round ears", plain: "Round", cat: "Pointed ears", sprout: "Sprout", curl: "Curl", bunny: "Long ears", drop: "Drop" },
   color: "Color",
   changeLogo: "Change",
   done: "Done",

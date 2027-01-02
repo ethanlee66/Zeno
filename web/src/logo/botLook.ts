@@ -1,33 +1,34 @@
-import { contrast, mix } from "./themeColors.ts";
+import { mix } from "./themeColors.ts";
+import type { SoftMaterial, SoftShape } from "./softBody.ts";
 
-/** A bot of a crew is one line in its own colour. What it looks like is kept as one short text, see `encodeBot`. */
-export const BOT_SHAPES = ["bear", "plain", "cat", "sprout", "curl", "bunny"] as const;
+/** A bot of a crew has the same soft body as Zeno, in a shape, a colour and a material of its own. What it looks like is kept as one short text, see `encodeBot`. */
+export const BOT_SHAPES = ["bear", "plain", "cat", "sprout", "curl", "bunny", "drop"] as const satisfies readonly SoftShape[];
 export type BotShape = (typeof BOT_SHAPES)[number];
+export const BOT_MATERIALS = ["smooth", "fur", "metal", "slime"] as const satisfies readonly SoftMaterial[];
+export type BotMaterial = (typeof BOT_MATERIALS)[number];
 /** The colours offered at once; any other comes from the palette. */
-export const BOT_COLORS = { amber: "#c97a12", cobalt: "#2f6fd6", rose: "#d64f79", emerald: "#16825c", violet: "#6f4fd0", teal: "#0f7f94" } as const;
+export const BOT_COLORS = { amber: "#f29a0c", cobalt: "#2f74f5", rose: "#ee5488", emerald: "#0fa371", violet: "#7c5cf0", teal: "#0aa2b8" } as const;
 
 export interface BotLook {
   shape: BotShape;
   /** `#rrggbb`. */
   color: string;
-  /** The body of a lead is filled, that of a member is not. */
+  material: BotMaterial;
+  /** A lead is white on a tile of its colour and has a line like Zeno; a member has its colour itself, on a pale tile. */
   lead?: boolean;
 }
 
-export const encodeBot = ({ shape, color }: BotLook): string => `b1-${shape}-${color.slice(1).toLowerCase()}`;
+/** `b1-<shape>-<rrggbb>`, and the material behind it unless that is the usual one. */
+export const encodeBot = ({ shape, color, material }: BotLook): string => `b1-${shape}-${color.slice(1).toLowerCase()}${material === "smooth" ? "" : `-${material}`}`;
 
 /** null: not a bot's look, or one of a later version. */
 export function decodeBot(text: string): BotLook | null {
-  const [, shape, color] = /^b1-([a-z]+)-([0-9a-f]{6})$/.exec(text) ?? [];
-  const known = BOT_SHAPES.find((s) => s === shape);
-  return known ? { shape: known, color: `#${color}` } : null;
+  const [, shapeText, color, materialText = "smooth"] = /^b1-([a-z]+)-([0-9a-f]{6})(?:-([a-z]+))?$/.exec(text) ?? [];
+  const shape = BOT_SHAPES.find((s) => s === shapeText), material = BOT_MATERIALS.find((m) => m === materialText);
+  return shape && material ? { shape, color: `#${color}`, material } : null;
 }
 
 const NIGHT = "#1b1c20";
-/** The colour as it is drawn by day and by night: a pale or a dark one moves until it can be seen. */
-export function inksOf(color: string): { day: string; night: string } {
-  let day = color, night = mix(color, "#ffffff", 0.38);
-  while (contrast(day, "#ffffff") < 3) day = mix(day, "#000000", 0.06);
-  while (contrast(night, NIGHT) < 4.5) night = mix(night, "#ffffff", 0.08);
-  return { day, night };
-}
+/** The tile a member stands on, from its top left to its bottom right: pale by day, deep by night. */
+export const memberTile = (color: string, night: boolean): [string, string, string] =>
+  (night ? [0.6, 0.68, 0.76] : [0.88, 0.82, 0.75]).map((m) => mix(color, night ? NIGHT : "#ffffff", m)) as [string, string, string];

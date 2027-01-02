@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { BOT_FIGURES, BOT_SIGNS, botEyes } from "../logo/botDrawing.ts";
+import { BOT_FIGURES } from "../logo/botDrawing.ts";
+import { BOT_COLORS, BOT_SHAPES, decodeBot } from "../logo/botLook.ts";
 import { parseTopics } from "./chat.ts";
 import { leadLook, lengthOf, memberLook } from "./crewLooks.ts";
 import { childrenNews, crewNews, crewRows, memberMark, partOf, topicsNews } from "./crews.ts";
@@ -116,16 +117,16 @@ test("the list that has what was opened last", () => {
 
 const consoleFile = (path: string) => new URL(`../../../web/src/${path}`, import.meta.url);
 
-test("bots are drawn with the console's numbers", async () => {
-  const web = await import(consoleFile("logo/botDrawing.ts").href);
-  assert.deepEqual({ figures: BOT_FIGURES, signs: BOT_SIGNS }, { figures: web.BOT_FIGURES, signs: web.BOT_SIGNS });
-  for (const [x, y, grow] of [[0, 3, undefined], [0, 21, 0.52]] as const) assert.deepEqual(botEyes(x, y, grow), web.botEyes(x, y, grow));
+test("the phone knows every look the console can give a bot", async () => {
+  const web = await import(consoleFile("logo/botLook.ts").href);
+  assert.deepEqual({ shapes: BOT_SHAPES, colors: BOT_COLORS }, { shapes: web.BOT_SHAPES, colors: web.BOT_COLORS });
+  for (const shape of BOT_SHAPES) for (const material of web.BOT_MATERIALS) assert.deepEqual(decodeBot(web.encodeBot({ shape, color: "#2f74f5", material })), { shape, color: "#2f74f5" });
 });
 
 test("a bot without a chosen look gets the one the console gives it", () => {
   const pick = (source: string) => {
     const lines = source.split("\n").map((l) => l.trim());
-    return [lines.find((l) => l.startsWith("const n = ")), lines.find((l) => l.startsWith("look = "))];
+    return [lines.find((l) => l.startsWith("const n = ")), lines.find((l) => l.startsWith("look = "))?.replace(', material: "smooth"', "")];
   };
   const own = pick(readFileSync(new URL("crewLooks.ts", import.meta.url), "utf8"));
   assert.ok(own.every(Boolean));

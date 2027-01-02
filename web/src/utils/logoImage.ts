@@ -1,4 +1,4 @@
-import { logoMarkup, logoPainter, logoStencil } from "../logo/logoDrawing";
+import { logoBody, logoMarkup, logoPainter, logoStencil } from "../logo/logoDrawing";
 import { DEFAULT_LOGO, encodeLogo, type LogoStyle } from "../logo/logoStyle";
 import { restingPose } from "../logo/zenoLogoMotion";
 
@@ -8,6 +8,9 @@ import { restingPose } from "../logo/zenoLogoMotion";
 const KEY_IMAGE = "zeno.pref.logoImage";
 let current = "/favicon.svg";
 export const logoImageUrl = (): string => current;
+
+/** Pictures are used outside the page too, so the body goes into them. */
+const markupOf = (style: LogoStyle, id: string, detail: "fine" | "coarse") => logoMarkup(style, id, detail, logoBody(style, detail)?.embedded);
 
 function drawnSvg(style: LogoStyle, inner: string, detail: "fine" | "coarse", viewBox: string, size: number): string {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -38,7 +41,7 @@ async function shareWithDesktop(style: LogoStyle): Promise<void> {
   try {
     if (encodeLogo(style) === encodeLogo(DEFAULT_LOGO)) { await setLogo(null); return; }
     // macOS icons keep a margin; the menu bar shows 18 points, drawn at twice that.
-    const app = await toPng(drawnSvg(style, logoMarkup(style, "app", "fine"), "fine", "-12 -12 124 124", 512), 512);
+    const app = await toPng(drawnSvg(style, markupOf(style, "app", "fine"), "fine", "-12 -12 124 124", 512), 512);
     const tray = await toPng(drawnSvg(style, logoStencil(style, "tray"), "coarse", "4 4 92 92", 36), 36);
     await setLogo({ app, tray });
   } catch { sent = null; }
@@ -47,7 +50,7 @@ async function shareWithDesktop(style: LogoStyle): Promise<void> {
 /** Called whenever the look may have changed. Does nothing when the picture stays the same. */
 export function shareLogoImage(style: LogoStyle): void {
   if (typeof document === "undefined") return;
-  const url = drawnSvg(style, logoMarkup(style, "icon", "coarse"), "coarse", "0 0 100 100", 128);
+  const url = drawnSvg(style, markupOf(style, "icon", "coarse"), "coarse", "0 0 100 100", 128);
   if (url !== current) {
     current = url;
     document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.setAttribute("href", url);

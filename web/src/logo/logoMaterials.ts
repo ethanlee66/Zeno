@@ -1,18 +1,10 @@
-/** Shared pure-SVG geometry for logo materials (`metal`, `slime`, `mecha`) and 3D mecha head projection. No DOM. */
+/** SVG geometry of the mecha material with the projection of its head, and the outline of a slime body. No DOM. */
 
 export const SLIME_BODY =
   "M0 -25.6 C16.6 -25.6,28.5 -13.2,28.6 3.8 C28.6 18.6,18.2 27.2,0 27.2 C-18.2 27.2,-28.6 18.6,-28.6 3.8 C-28.5 -13.2,-16.6 -25.6,0 -25.6 Z";
-export const SLIME_GLOSS_MAIN =
-  "M-17.8 -11.4 C-14.4 -18.8,-5.2 -22.4,2.4 -20.6 C4.4 -20.0,3.8 -16.8,0.6 -16.8 C-4.6 -16.8,-10.8 -13.6,-13.8 -8.2 C-15.4 -5.4,-19.6 -7.6,-17.8 -11.4 Z";
-export const SLIME_CAUSTIC =
-  "M-17 16.5 C-9 23.2,9.5 24.4,19.2 15.8 C22.5 12.8,24.4 7.8,24.8 2.8 C25.6 14.5,16.5 25.4,0 25.4 C-10.2 25.4,-16.6 21.8,-17 16.5 Z";
 
-export const METAL_CRESCENT =
+export const MECHA_CRESCENT =
   "M-19.2 -11.2 C-14.8 -20.4,-4.4 -24.8,6.2 -22.6 C1.2 -19.6,-5.8 -16.8,-11.0 -11.4 C-14.4 -7.8,-17.2 -3.2,-18.8 1.2 C-21.6 -3.0,-21.4 -7.4,-19.2 -11.2 Z";
-export const METAL_HORIZON =
-  "M-30 5.5 C-12 0.5,12 1.5,30 7.5 L30 16.5 C12 11.5,-12 11.0,-30 15.5 Z";
-export const METAL_RIM_BOUNCE =
-  "M-15.2 18.8 C-5.8 24.2,7.6 23.6,16.6 16.4 C21.0 12.6,23.2 8.0,24.6 2.8 C24.0 12.8,17.4 23.2,2.2 25.0 C-5.6 25.8,-11.8 23.2,-15.2 18.8 Z";
 
 /** Four seamless outer nano-armor quadrants forming the full `r = 27.5` helmet sphere. */
 export const MECHA_SHELLS = {

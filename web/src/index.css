@@ -192,19 +192,15 @@
   }
 }
 
-/* The bots of a crew, see `BotFigure`: each is one line, and what it does is written with it. */
-.zeno-bot { color: var(--bot-day); overflow: visible; }
-:root[data-theme="dark"] .zeno-bot { color: var(--bot-night); }
+/* The bots of a crew, see `BotFigure`. */
+.zeno-bot-works { stroke-dasharray: 0.3 0.7; }
 .zeno-bot-leaves { opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
-  .zeno-bot-writes, .zeno-bot-works { stroke-dasharray: 1 1.2; }
-  .zeno-bot-writes { animation: zeno-bot-write 700ms var(--ease-out-strong) backwards; }
   /* Work can go on for hours: about 20 frames a second are enough. */
-  .zeno-bot-works { animation: zeno-bot-work 2.4s steps(36) infinite; }
+  .zeno-bot-works { animation: zeno-bot-work 1.8s steps(36) infinite; }
   .zeno-bot-leaves { animation: zeno-bot-leave 2.4s linear; }
-  .zeno-bot-returns { animation: zeno-bot-return 2.4s linear; }
+  .zeno-bot-hops { transform-box: fill-box; transform-origin: 50% 100%; animation: zeno-bot-hop 420ms var(--ease-out-strong); }
 }
-@keyframes zeno-bot-write { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-@keyframes zeno-bot-work { 0% { stroke-dashoffset: 1; } 75%, 100% { stroke-dashoffset: 0; } }
+@keyframes zeno-bot-work { to { stroke-dashoffset: -1; } }
 @keyframes zeno-bot-leave { 0%, 88% { opacity: 1; } 100% { opacity: 0; } }
-@keyframes zeno-bot-return { 0%, 88% { opacity: 0; } 100% { opacity: 1; } }
+@keyframes zeno-bot-hop { 30% { transform: translateY(-9%) scale(0.97, 1.04); } 65% { transform: scale(1.03, 0.97); } }

@@ -2,7 +2,11 @@
 
 export const LINE_POINTS = 72;
 export type Point = [x: number, y: number];
-export interface Line { points: Point[]; widths: number[] }
+export interface Line {
+  points: Point[]; widths: number[];
+  /** From which to which share of its way the line passes in front of the bot. Only ready-made lines do. */
+  front?: readonly [from: number, to: number];
+}
 
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
@@ -43,7 +47,10 @@ export function pointsOfPath(d: string): Point[] {
 const widthsOf = (width: number, tapered: boolean, count = LINE_POINTS): number[] =>
   Array.from({ length: count }, (_, i) => (tapered ? width * (0.18 + 0.95 * Math.sin(Math.PI * ((i / (count - 1)) * 0.94 + 0.03)) ** 0.6) : width));
 
-export const lineOf = (d: string, width: number, tapered = false): Line => ({ points: pointsOfPath(d), widths: widthsOf(width, tapered) });
+/** `width`: the same all along, or what it is at each share of the way. */
+export const lineOf = (d: string, width: number | ((share: number) => number), tapered = false): Line => ({
+  points: pointsOfPath(d), widths: typeof width === "number" ? widthsOf(width, tapered) : Array.from({ length: LINE_POINTS }, (_, i) => width(i / (LINE_POINTS - 1))),
+});
 
 /** What the line stands for when it is not the owner's own line. */
 export type LogoSign = "waiting" | "done" | "failed" | "asleep";
@@ -60,7 +67,7 @@ export const SIGNS: Record<LogoSign, SignPose> = {
 
 export const fixed = (v: number) => (Math.round(v * 100) / 100).toString();
 
-/** The filled outline of a line. Ends and sharp corners get a round joint, the rest is one strip. */
+/** The filled outline of a line. Ends and bends get a round joint, the rest is one strip. */
 export function outlineOf(x: ArrayLike<number>, y: ArrayLike<number>, w: ArrayLike<number>, step = 1): string {
   const n = x.length, at: number[] = [];
   for (let i = 0; i < n; i += step) at.push(i);
@@ -69,21 +76,25 @@ export function outlineOf(x: ArrayLike<number>, y: ArrayLike<number>, w: ArrayLi
     const d = Math.atan2(y[c]! - y[b]!, x[c]! - x[b]!) - Math.atan2(y[b]! - y[a]!, x[b]! - x[a]!);
     return Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
   };
-  let d = "", edge: [string, string] | null = null, wasDrawn = false;
+  /** The two sides of the line at `i`, where it runs from `a` to `b`. */
+  const sides = (i: number, a: number, b: number): [string, string] => {
+    const dx = x[b]! - x[a]!, dy = y[b]! - y[a]!, k = w[i]! / 2 / (Math.hypot(dx, dy) || 1);
+    return [`${fixed(x[i]! + dy * k)} ${fixed(y[i]! - dx * k)}`, `${fixed(x[i]! - dy * k)} ${fixed(y[i]! + dx * k)}`];
+  };
+  let d = "", edge: [string, string] | null = null;
   at.forEach((i, k) => {
     const before = at[k - 1] ?? i, after = at[k + 1] ?? i, r = w[i]! / 2;
-    if (r < 0.12) { edge = null; wasDrawn = false; return; }
-    const dx = x[after]! - x[before]!, dy = y[after]! - y[before]!, l = Math.hypot(dx, dy) || 1;
-    const nx = (-dy / l) * r, ny = (dx / l) * r;
-    const left = `${fixed(x[i]! - nx)} ${fixed(y[i]! - ny)}`, right = `${fixed(x[i]! + nx)} ${fixed(y[i]! + ny)}`;
-    if (edge) d += `M${edge[0]}L${left}L${right}L${edge[1]}Z`;
-    const last = k === at.length - 1 || w[after]! / 2 < 0.12;
-    if (!wasDrawn || last || turn(before, i, after) > 0.3) {
+    if (r < 0.12) { edge = null; return; }
+    const last = k === at.length - 1 || w[after]! / 2 < 0.12, bend = Boolean(edge) && !last && turn(before, i, after) > 0.2;
+    // On both sides of a bend the strip keeps its own direction: it then meets the joint without a step.
+    const end = sides(i, before, bend ? i : after);
+    if (edge) d += `M${edge[0]}L${end[0]}L${end[1]}L${edge[1]}Z`;
+    if (!edge || last || bend) {
       const c = r * 0.5523, X = x[i]!, Y = y[i]!;
       const [a, b, t, m] = [fixed(X - r), fixed(X + r), fixed(Y - r), fixed(Y + r)];
       d += `M${a} ${fixed(Y)}C${a} ${fixed(Y - c)} ${fixed(X - c)} ${t} ${fixed(X)} ${t}C${fixed(X + c)} ${t} ${b} ${fixed(Y - c)} ${b} ${fixed(Y)}C${b} ${fixed(Y + c)} ${fixed(X + c)} ${m} ${fixed(X)} ${m}C${fixed(X - c)} ${m} ${a} ${fixed(Y + c)} ${a} ${fixed(Y)}Z`;
     }
-    edge = [left, right]; wasDrawn = true;
+    edge = bend ? sides(i, i, after) : end;
   });
   return d || "M0 0";
 }

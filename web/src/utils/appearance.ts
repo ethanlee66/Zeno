@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { DEFAULT_LOGO, TILE_COLORS, decodeLogo, encodeLogo, type LogoStyle } from "../logo/logoStyle";
+import { DEFAULT_LOGO, TILE_COLORS, decodeLogo, encodeLogo, presetOf, type LogoStyle } from "../logo/logoStyle";
 import { STANDARD_COLOR, themeColors } from "../logo/themeColors";
 import { shareLogoImage } from "./logoImage";
 
@@ -16,6 +16,7 @@ export interface AppearancePrefs {
 const KEY_THEME = "zeno.pref.theme";
 const KEY_DENSITY = "zeno.pref.density";
 const KEY_LOGO = "zeno.pref.logo";
+const KEY_OWN_LOGO = "zeno.pref.ownLogo";
 /** `index.html` and the pages of the other windows put it in place before they start. */
 const KEY_THEME_CSS = "zeno.pref.themeCss";
 
@@ -51,6 +52,12 @@ function readLogo(): LogoStyle {
   try { text = localStorage.getItem(KEY_LOGO); } catch { /* ignore */ }
   if (text !== logoText) { logoText = text; logoRead = decodeLogo(text) ?? DEFAULT_LOGO; }
   return logoRead;
+}
+
+/** The last look that was none of the ready-made ones, to come back to; null: there was none. */
+export function readOwnLogo(): LogoStyle | null {
+  if (!presetOf(currentPrefs.logo)) return currentPrefs.logo;
+  try { return decodeLogo(localStorage.getItem(KEY_OWN_LOGO)); } catch { return null; }
 }
 
 export function readAppearancePrefs(): AppearancePrefs {
@@ -145,8 +152,7 @@ const listeners = new Set<Listener>();
 let currentPrefs: AppearancePrefs = readAppearancePrefs();
 
 function broadcast(next: AppearancePrefs) {
-  // A drawn line loses a little each time it is written down, so only a new one is.
-  const newLogo = next.logo !== currentPrefs.logo;
+  const newLogo = next.logo !== currentPrefs.logo, left = !presetOf(currentPrefs.logo) && presetOf(next.logo) ? logoText : null;
   currentPrefs = next;
   applyAppearancePrefs(next);
   try {
@@ -155,6 +161,7 @@ function broadcast(next: AppearancePrefs) {
     if (newLogo) {
       logoRead = next.logo;
       localStorage.setItem(KEY_LOGO, logoText = encodeLogo(next.logo));
+      if (left) localStorage.setItem(KEY_OWN_LOGO, left);
     }
   } catch { /* ignore */ }
   for (const fn of listeners) fn(next);
@@ -180,6 +187,14 @@ export function rereadAppearance(): void {
 }
 
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
+/** The theme may also change with the system, without a new choice. */
+function subscribeTheme(notify: () => void): () => void {
+  const observer = new MutationObserver(notify);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  return () => observer.disconnect();
+}
+/** Dark mode, for what is drawn and not styled. */
+export const useIsNight = (): boolean => useSyncExternalStore(subscribeTheme, () => document.documentElement.dataset.theme === "dark", () => false);
 /** The look of Zeno the owner chose. */
 export const useLogoStyle = (): LogoStyle => useSyncExternalStore(subscribe, () => currentPrefs.logo);
 

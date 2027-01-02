@@ -35,31 +35,11 @@ function rim(radius: number, count: number, length: number, width: number, seed:
   return d;
 }
 
-function coat(radius: number, count: number, length: number, width: number, seed: number): string {
-  const random = randomFrom(seed);
-  let d = "";
-  for (let i = 0; i < count; i++) {
-    const q = Math.sqrt(0.06 + 0.94 * random()) * radius * 0.98, a = random() * Math.PI * 2;
-    const x = Math.cos(a) * q, y = Math.sin(a) * q, away = Math.atan2(y + 9, x - 2);
-    d += hair(x, y, away + lean(away + q * 0.08) * 1.1 + (random() - 0.5) * 0.4, length * (0.6 + random() * 0.7) * (0.45 + (0.55 * q) / radius), width, lean(away) * 1.4 + (random() - 0.5) * 0.4);
-  }
-  return d;
-}
-
-export interface Fur { radius: number; under: string; edge: string; shade: string; light: string }
-
-/** The bot's body is 27.5 wide at the middle; with fur it is smaller and the hairs make up for it. */
+/** The radius of the body. */
 export const BODY = 27.5;
-let fine: Fur | null = null, coarse: Fur | null = null;
-/** `coarse`: for small logos, where single hairs would only blur. */
-export function furOf(detail: "fine" | "coarse"): Fur {
-  if (detail === "coarse") return (coarse ??= { radius: 24.6, under: "", edge: rim(24.6, 84, 5, 1.15, 3), shade: "", light: "" });
-  const radius = 24;
-  return (fine ??= {
-    radius, under: rim(radius, 260, 6.2, 0.42, 11), edge: rim(radius, 420, 5.4, 0.42, 3),
-    shade: coat(radius, 460, 6.5, 0.26, 7), light: coat(radius, 460, 6.5, 0.26, 9),
-  });
-}
+let edge = "";
+/** The outline of a furry body for the menu bar: smaller than a smooth one, the hairs make up for it. */
+export const furOutline = () => ({ radius: 24.6, edge: (edge ||= rim(24.6, 84, 5, 1.15, 3)) });
 
 const LINE_HAIRS = 8;
 const lineHairs = (() => {
