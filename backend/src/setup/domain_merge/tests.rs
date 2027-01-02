@@ -122,6 +122,8 @@ fn seed(step: &str, r: &Path) {
         "state_records" => {
             seed_chat(r, json!({"id": "s_fam00001", "domain": "family", "messages": [{"role": "user", "content": "hi",
                 "attachments": [{"path": "state/attachments/family/abcd/manifest.json"}, {"path": r.join("inbox/house/notes.md").to_string_lossy()}]}]}));
+            w(r, "state/scheduled_tasks.json", json!({"tasks": [{"id": "st_fam01", "title": "Groceries", "prompt": "List what is missing", "domain": "family", "repeat": {"kind": "interval", "minutes": 60},
+                "enabled": false, "session_id": "s_fam00001", "created_at": "2026-12-20T10:00:00+08:00", "updated_at": "2026-12-20T10:00:00+08:00"}]}));
             w(r, "state/chat_pending/s_fam00001.json", json!({"domain": "family", "items": []}));
             w(r, "state/evolution/e_1.json", json!({"id": "e_1", "kind": "memory_update", "scope": "family", "target": "domain_memory"}));
             w(r, "state/notes_export.json", json!({"family": "2026-12-20T10:00:00+08:00"}));
@@ -355,6 +357,9 @@ fn completeness_every_store_is_moved_or_rewritten() {
     assert!(util::read_json(&r.join("state/notes_export.json"))["personal"].is_string());
     // Backup holds every touched original; a second run finds nothing to merge.
     let backup = r.join(&res.backup);
+    let tasks = crate::data::scheduled_tasks::list(r).unwrap();
+    assert_eq!((tasks[0].domain.as_str(), tasks[0].session_id.as_str(), chat(r, "s_fam00001").header["domain"].as_str()), ("personal", "s_fam00001", Some("personal")));
+    assert!(backup.join("files/state/scheduled_tasks.json").is_file());
     for rel in ["files/todos/family.md", "files/config/sources.json", "files/config/domains.json", "files/inbox/house/notes.md", &format!("files/{}", mem_rel("family")), JOURNAL] {
         assert!(backup.join(rel).exists(), "{rel}");
     }

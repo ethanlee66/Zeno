@@ -1,6 +1,6 @@
 //! Timezone resolution supporting fixed offsets and system zoneinfo (TZif) without external crates.
 use crate::base::{runtime, timestamps, util::s};
-use chrono::{DateTime, FixedOffset, Local, Offset};
+use chrono::{DateTime, FixedOffset, Local, Offset, Utc};
 use std::{collections::HashMap, fs, path::Path, sync::{LazyLock, Mutex}};
 
 static TZ_CACHE: LazyLock<Mutex<HashMap<String, Option<Vec<u8>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -66,6 +66,11 @@ fn local_offset_for(utc_ts: i64) -> FixedOffset {
 
 pub fn home_offset(root: &Path, utc_ts: i64) -> FixedOffset {
     parse_offset(&s(&runtime::config(root)["home_timezone"]), utc_ts).unwrap_or_else(|| local_offset_for(utc_ts))
+}
+
+/// `at` on the clocks of the home time zone, `YYYY-MM-DD HH:MM`.
+pub fn home_clock(root: &Path, at: DateTime<Utc>) -> String {
+    at.with_timezone(&home_offset(root, at.timestamp())).format("%Y-%m-%d %H:%M").to_string()
 }
 
 pub fn display_offset(root: &Path, utc_ts: i64) -> FixedOffset {

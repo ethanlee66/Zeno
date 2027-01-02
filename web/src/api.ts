@@ -7,7 +7,7 @@ import type {
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, OverviewStatus, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnRow, ChildView, DispatchView,
   RemoteCheckChannel, RemoteCheckResponse, RemoteConfig, RemotePairingResponse, RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse,
   RemoteTailscaleServeResponse,
-  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskInputRef, TodoArtifactDoc, TodoCard, WorkspaceKind,
+  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, ScheduledTask, ScheduledTaskPayload, SchedulesConfig, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskInputRef, TodoArtifactDoc, TodoCard, WorkspaceKind,
   HtmlViewPage, HtmlViewQuery, TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatChatsResponse, WechatPatch, WechatPluginCheck, WechatPluginInstalled, WechatRoutingEntry,
   WechatRoutingSuggestRequest, WechatRoutingSuggestResponse,
 } from "./types";
@@ -269,6 +269,15 @@ export const pollGithubDeviceFlow = (payload: { client_id: string; device_code: 
 
 export const fetchSchedules = () => get<OkErr & { schedules: SchedulesConfig; event_state?: Record<string, string> }>("/api/schedules", undefined, "schedules");
 export const saveSchedules = (schedules: SchedulesConfig) => post<OkErr & { schedules: SchedulesConfig }>("/api/schedules", { schedules });
+/** Pass `true` after a change, see {@link polledLoader}. */
+export const fetchScheduledTasks = polledLoader<OkErr & { tasks: ScheduledTask[] }>("/api/scheduled-tasks", pollError);
+type ScheduledTaskRes = OkErr & { task: ScheduledTask };
+export const saveScheduledTask = (payload: ScheduledTaskPayload) => post<ScheduledTaskRes>("/api/scheduled-tasks/save", payload, "scheduledTasks");
+export const enableScheduledTask = (id: string, enabled: boolean) => post<ScheduledTaskRes>("/api/scheduled-tasks/enable", { id, enabled }, "scheduledTasks");
+/** Starts it now; the planned times stay. */
+export const runScheduledTask = (id: string) => post<ScheduledTaskRes>("/api/scheduled-tasks/run", { id }, "scheduledTasks");
+/** Keeps its topic. */
+export const deleteScheduledTask = (id: string) => post<OkErr>("/api/scheduled-tasks/delete", { id }, "scheduledTasks");
 export const fetchRuntimeSettings = () => get<RuntimeSettingsResponse>("/api/settings/runtime", undefined, "runtimeSettings");
 export const saveRuntimeSettings = (config: Partial<RuntimeSettingsConfig>) => post<RuntimeSettingsResponse>("/api/settings/runtime", { config }, "runtimeSettings");
 export const fetchSettingsInfo = () => get<SettingsInfoResponse>("/api/settings/info", undefined, "settingsInfo");

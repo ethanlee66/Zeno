@@ -1,0 +1,66 @@
+// Scheduled tasks: requests Zeno runs by itself at set times.
+const DAYS = ["一", "二", "三", "四", "五", "六", "日"];
+
+const schedules = {
+  create: "新建",
+  createTitle: "新建定时任务",
+  editTitle: "编辑定时任务",
+  empty: "还没有定时任务",
+  examples: {
+    unread: { label: "每天早上汇总昨晚的未读消息", prompt: "汇总昨晚到现在的未读消息，列出需要我处理的" },
+    week: { label: "每周五整理本周完成的待办", prompt: "整理本周完成的待办，按工作区分组" },
+    stale: { label: "每月 1 日清点拖了很久的待办", prompt: "列出超过一个月没有进展的待办，说明各自卡在哪里" },
+  },
+  loadFailed: "加载定时任务失败",
+  saveFailed: "保存失败",
+  enableFailed: "启用失败",
+  disableFailed: "停用失败",
+  runFailed: "运行失败",
+  deleteFailed: "删除失败",
+  enable: (title: string) => `启用「${title}」`,
+  openTopic: "打开话题",
+  runNow: "立即运行",
+  deleteTitle: (title: string) => `删除「${title}」？`,
+  deleteKeepsTopic: "它的话题会保留。",
+  running: "运行中",
+  next: (when: string) => `下次 ${when}`,
+  done: (when: string) => `${when} 完成`,
+  failed: (when: string) => `${when} 失败`,
+  stopped: (when: string) => `${when} 已停止`,
+  day: { today: "今天", tomorrow: "明天", yesterday: "昨天" },
+  /** `year` only when it is not the current one. */
+  date: (year: number | null, month: number, day: number) => `${year === null ? "" : `${year}年`}${month}月${day}日`,
+  repeat: {
+    daily: (time: string) => `每天 ${time}`,
+    workdays: (time: string) => `工作日 ${time}`,
+    weekly: (days: number[], time: string) => `每周${days.map((d) => DAYS[d - 1]).join("、")} ${time}`,
+    monthly: (day: number, time: string) => `每月 ${day} 日 ${time}`,
+    hours: (n: number) => (n === 1 ? "每小时" : `每 ${n} 小时`),
+    minutes: (n: number) => `每 ${n} 分钟`,
+  },
+  form: {
+    prompt: "要做什么",
+    repeat: "重复",
+    kinds: { daily: "每天", weekly: "每周", monthly: "每月", interval: "每隔", once: "一次" },
+    time: "时间",
+    weekdays: DAYS,
+    weekdayAria: (d: number) => `周${DAYS[d - 1]}`,
+    workdays: "工作日",
+    dayOfMonth: "日期",
+    dayOption: (n: number) => `${n} 日`,
+    interval: "间隔",
+    units: { minutes: "分钟", hours: "小时" },
+    name: "名称",
+    optional: "可选",
+    workspace: "工作区",
+    model: "模型",
+  },
+  issue: {
+    prompt: "写下要做什么",
+    days: "至少选一天",
+    interval: "间隔需在 5 分钟到 7 天之间",
+    past: "这个时间已经过去",
+  },
+};
+
+export default schedules;

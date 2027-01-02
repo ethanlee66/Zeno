@@ -15,7 +15,7 @@ use crate::{
     },
     data::{chat_runs::SteerMode, chat_turns},
     engines::brain::fast,
-    work::dispatch::tools as dispatch_tools,
+    work::{dispatch::tools as dispatch_tools, scheduled},
 };
 use serde_json::{Value, json};
 use std::{
@@ -57,6 +57,8 @@ fn dispatch(
                 })
                 .collect()
         }))
+    } else if tc.name == scheduled::SCHEDULE {
+        scheduled::run_tool(root, spawn.map_or("", |g| g.nonce.as_str()), &tc.arguments)
     } else {
         execute_chat_tool(root, &ctx.domain, &ctx.session_id, &tc.name, &tc.arguments)
     };
@@ -270,7 +272,7 @@ pub(super) fn run(
 
     let mut tools = chat_tools(ctx.loc);
     if spawn.is_some() {
-        tools.push(tool_def(dispatch_tools::dispatch_tool(ctx.loc)));
+        tools.extend([dispatch_tools::dispatch_tool(ctx.loc), scheduled::tool(ctx.loc)].map(tool_def));
     }
     let (records, chars, per_message) = if ctx.rewound {
         (rewind::HISTORY_RECORDS, rewind::HISTORY_CHARS, rewind::HISTORY_MSG_CHARS)
@@ -308,7 +310,7 @@ pub(super) fn run(
             slot.mode = SteerMode::Fast;
         }
     }
-    let mut prompt = engine_owner_text(ctx, &doc_blocks);
+    let mut prompt = engine_owner_text(root, ctx, &doc_blocks);
     for (id, text) in take_waiting_steers(ctx, st, emit) {
         prompt.push_str(&format!("\n{}", steer_engine_text(ctx.loc, &text)));
         deliver_steer(&mut st.steers, emit, id, text, &st.final_text);
@@ -368,8 +370,9 @@ pub(super) fn run(
                 };
                 calls += 1;
                 let signature = json!([tc.name, tc.arguments]).to_string();
-                // The same call again gets the first answer: the work must not be sent twice.
-                let receipt = tc.name == dispatch_tools::DISPATCH;
+                // The same call again gets the first answer: the work must not be sent twice, nor a task made twice.
+                let receipt = tc.name == dispatch_tools::DISPATCH
+                    || (tc.name == scheduled::SCHEDULE && tc.arguments["action"] == "create");
                 let reply = if turn >= MAX_TOOL_TURNS {
                     json!({"ok":false,"text":"Tool denied: the tool budget for this turn is used up. Answer from the results above."})
                 } else if calls > 32

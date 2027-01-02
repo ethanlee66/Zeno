@@ -1,5 +1,5 @@
-//! Which chat turns may dispatch. Every interactive owner turn (console stream or queued
-//! message, any engine, any chat permission mode) registers the nonce of its topic here while it runs, bound to
+//! Which chat turns may dispatch. Every interactive owner turn (console stream, queued
+//! message or scheduled task, any engine, any chat permission mode) registers the nonce of its topic here while it runs, bound to
 //! {session, run, workspace, to-do, origin}. The turn's `zeno-mcp` gets the nonce and [`url`] through its environment and posts them
 //! back; Fast Brain passes its own in process. The model never supplies the binding, and a report turn, Feishu or a
 //! webhook has no nonce, so none of them can dispatch.
@@ -18,7 +18,7 @@ pub struct TurnBinding {
     /// The turn's domain, or `all`.
     pub domain: String,
     pub todo_id: Option<String>,
-    /// `console` / `queue` …
+    /// `console` / `queue` / `schedule` …
     pub origin: String,
 }
 

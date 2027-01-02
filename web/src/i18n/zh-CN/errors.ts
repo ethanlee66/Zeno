@@ -24,6 +24,7 @@ const errors = {
     pickLocalDir: "选择本地目录",
     brain: "AI 引擎",
     schedules: "定时节奏",
+    scheduledTasks: "定时任务",
     logs: "日志排障",
     daemonRestart: "重启后台服务",
     codingLoopConfig: "执行器设置",

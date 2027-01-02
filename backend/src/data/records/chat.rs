@@ -131,6 +131,8 @@ pub struct ChatRecord {
 pub const ROLE_SUBAGENT_REPORT: &str = "subagent_report";
 /// Channel / run-log origin of a report turn.
 pub const FOLLOWUP_CHANNEL: &str = "subagents";
+/// Channel / run-log origin of a run of a scheduled task (`crate::ask::scheduled`).
+pub const SCHEDULE_CHANNEL: &str = "schedule";
 
 /// Work a reply sent off, or a report covers (`crate::work::dispatch`). Without `dispatch_id`: a record from before
 /// dispatches existed.
@@ -169,6 +171,18 @@ pub struct FollowupTurn {
     pub extra_read_dirs: Vec<PathBuf>,
 }
 
+/// One run of a scheduled task, for the chat that carries it out.
+#[derive(Clone, Debug, Default)]
+pub struct ScheduledTurn {
+    pub session_id: String,
+    pub domain: String,
+    /// Names the topic when this run creates it.
+    pub title: String,
+    pub prompt: String,
+    /// `None`: the default engine, whatever the topic used before.
+    pub engine: Option<EnginePref>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeResumeContext {
     pub permission_mode: ChatPermissionMode,
@@ -185,7 +199,7 @@ pub struct NativeResumeContext {
 
 /// Raised when the chat rules change what Zeno may do: a resumed native session only knows the rules it was started
 /// with, so older ones start afresh (with the conversation's history).
-pub(crate) const RULES_REV: u32 = 2;
+pub(crate) const RULES_REV: u32 = 3;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NativeHandle {

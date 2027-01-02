@@ -156,11 +156,13 @@ fn dispatch_is_only_for_registered_chat_turns_and_the_read_tools_for_every_chat_
         api.mcp_actor = actor;
         assert!(!listed(&mut api, "zeno_dispatch"));
         assert_eq!(call(&mut api, "zeno_dispatch", args.clone())["code"], "unknown_run");
+        assert!(!listed(&mut api, "zeno_schedule") && call(&mut api, "zeno_schedule", json!({"action": "list"}))["code"] == "unknown_run");
     }
     for (actor, chat_env) in [("chat", false), ("", true)] {
         api.mcp_actor = channel(McpActor { actor: actor.into(), chat_env, ..chat("s_chat01") });
         // The console did not answer: the items may have arrived, so the model has to look before sending again.
         assert!(listed(&mut api, "zeno_dispatch") && s(&call(&mut api, "zeno_dispatch", args.clone())["error"]).contains("zeno_work_overview"), "{actor:?}");
+        assert!(listed(&mut api, "zeno_schedule") && s(&call(&mut api, "zeno_schedule", json!({"action": "list"}))["error"]).contains("action=list"), "{actor:?}");
     }
     let tid = s(&crate::data::todos::Todos::new(root.path()).add("personal", "triage", "P1", "整理照片", &json!({})).unwrap()["todo"]["id"]);
     for (event, name) in [("", "zeno_work_overview"), ("", "zeno_read_session"), ("e1", "zeno_work_overview"), ("e1", "zeno_read_session")] {

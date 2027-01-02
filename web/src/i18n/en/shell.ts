@@ -12,7 +12,7 @@ const shell = {
   syncError: "Sync error",
   desktopSettingsFailed: "Failed to update desktop settings",
   scopeAll: "All",
-  views: { today: "Today", ask: "Ask Zeno" },
+  views: { today: "Today", ask: "Ask Zeno", schedules: "Scheduled tasks" },
   shortcuts: {
     title: "Keyboard shortcuts",
     moveSelection: "Move selection up / down",

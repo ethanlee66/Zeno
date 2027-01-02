@@ -327,7 +327,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     let pipe = (run_cfg.provider == "claude").then(|| Arc::new(chat_runs::ClaudeSteerPipe::default()));
     let early = take_waiting_steers(ctx, st, emit);
     ctx.steer().mode = pipe.clone().map_or(SteerMode::Unsupported, SteerMode::Claude);
-    let mut owner_text = engine_owner_text(ctx, &attachment_lines);
+    let mut owner_text = engine_owner_text(root, ctx, &attachment_lines);
     for (id, text) in early {
         owner_text.push_str(&format!("\n\n{}", steer_engine_text(ctx.loc, &text)));
         deliver_steer(&mut st.steers, emit, id, text, "");

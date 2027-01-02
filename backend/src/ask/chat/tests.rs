@@ -17,7 +17,7 @@ use crate::{
         session_store::{self, chat as store_chat}, todos::Todos,
     },
     engines::{brain, runners::{ModelCatalog, registry}, task_models},
-    work::{dispatch::tools as dispatch_tools, proposals},
+    work::{dispatch::tools as dispatch_tools, proposals, scheduled},
 };
 use serde_json::{Value, json};
 use std::{
@@ -2018,9 +2018,9 @@ fn zh_prompt_snapshots() {
     snap("chat_turn_prompts", &[fast_system_text(Locale::ZhCn, "SYS"), cli_turn_prompt(Locale::ZhCn, "SYS", "RET", "PERM", "H", "O"), cli_turn_prompt(Locale::ZhCn, "SYS", "", "PERM", "", "O")].join("\n=====\n"), None);
     let steps: Vec<Step> = (0..3).map(|i| Step { id: format!("t{i}"), name: format!("Bash{i}"), summary: if i == 1 { String::new() } else { format!("ok {i}") } }).collect();
     snap("chat_handoff", &[handoff_text(Locale::ZhCn, "改一下表格", &["顺便改标题".into()], &steps), handoff_text(Locale::ZhCn, "x", &[], &[])].join("\n=====\n"), None);
-    snap("chat_tools", &serde_json::to_string_pretty(&chat_tools(Locale::ZhCn).iter().chain([&tool_def(dispatch_tools::dispatch_tool(Locale::ZhCn))]).map(|t| json!({"name": t.name, "description": t.description, "parameters": t.parameters})).collect::<Vec<_>>()).unwrap(), None);
+    snap("chat_tools", &serde_json::to_string_pretty(&chat_tools(Locale::ZhCn).iter().chain(&[dispatch_tools::dispatch_tool(Locale::ZhCn), scheduled::tool(Locale::ZhCn)].map(tool_def)).map(|t| json!({"name": t.name, "description": t.description, "parameters": t.parameters})).collect::<Vec<_>>()).unwrap(), None);
     let persona = crate::data::personas::builtin_defaults(r).personas.remove(1);
-    snap("chat_consts", &[prompts::text(Locale::ZhCn, "chat.image_only"), prompts::text(Locale::ZhCn, "chat.file_only"), prompts::text(Locale::ZhCn, "chat.mixed_only"), prompts::text(Locale::ZhCn, "chat.steer_prefix"), prompts::text(Locale::ZhCn, "chat.handoff.note"), prompts::text(Locale::ZhCn, "chat.queued_prefix"), &persona_block(Locale::ZhCn, &persona), &steer_engine_text(Locale::ZhCn, "补充")].join("\n=====\n"), None);
+    snap("chat_consts", &[prompts::text(Locale::ZhCn, "chat.image_only"), prompts::text(Locale::ZhCn, "chat.file_only"), prompts::text(Locale::ZhCn, "chat.mixed_only"), prompts::text(Locale::ZhCn, "chat.steer_prefix"), prompts::text(Locale::ZhCn, "chat.handoff.note"), prompts::text(Locale::ZhCn, "chat.queued_prefix"), prompts::text(Locale::ZhCn, "chat.scheduled_prefix"), &persona_block(Locale::ZhCn, &persona), &steer_engine_text(Locale::ZhCn, "补充")].join("\n=====\n"), None);
     let small = chat_attachments::upload(r, "s_snap0001", "备注.txt", "第一行\n第二行".as_bytes()).unwrap();
     let empty = chat_attachments::upload(r, "s_snap0001", "空.txt", b"   ").unwrap();
     let mut atts = chat_attachments::resolve(r, "s_snap0001", &[small.meta.id, empty.meta.id]).unwrap();
@@ -2044,7 +2044,7 @@ fn en_prompts() {
     for (i, cfg) in [brain::BrainConfig { chat_permission_mode: ChatPermissionMode::FullAccess, ..Default::default() }, brain::BrainConfig { provider: "claude".into(), ..Default::default() }, brain::BrainConfig::default()].iter().enumerate() {
         en(&format!("perm{i}"), cli_permission_rules(loc, cfg, i == 1));
     }
-    for k in ["chat.dispatch.on", "chat.dispatch.off", "chat.perm.external.full", "chat.perm.external.sandbox", "chat.perm.external.read_only"] { en(k, prompts::text(loc, k)); }
+    for k in ["chat.dispatch.on", "chat.dispatch.off", "chat.perm.external.full", "chat.perm.external.sandbox", "chat.perm.external.read_only", "chat.scheduled_prefix"] { en(k, prompts::text(loc, k)); }
     let (sys, user) = compact_messages(loc, None, "- x");
     en("compact", &format!("{sys}\n{user}"));
     let turn = cli_turn_prompt(loc, "SYS", "", "PERM", "", "O");
@@ -2052,7 +2052,7 @@ fn en_prompts() {
     assert!(turn.contains("(new conversation)") && !turn.contains("zeno_session_proposal"));
     en("fast_system", &fast_system_text(loc, "SYS"));
     en("handoff", &handoff_text(loc, "edit the sheet", &["also the title".into()], &[Step { id: "t1".into(), name: "Bash".into(), summary: String::new() }]));
-    en("tools", &serde_json::to_string(&chat_tools(loc).iter().map(|t| json!({"d": t.description, "p": t.parameters})).collect::<Vec<_>>()).unwrap());
+    en("tools", &serde_json::to_string(&chat_tools(loc).iter().chain(&[dispatch_tools::dispatch_tool(loc), scheduled::tool(loc)].map(tool_def)).map(|t| json!({"d": t.description, "p": t.parameters})).collect::<Vec<_>>()).unwrap());
     let rec = |role: &str| ChatRecord { role: role.into(), content: "text".into(), at: "2026-12-05T10:00:00+08:00".into(), attachments: vec![ChatAttachment { name: "a.png".into(), ..Default::default() }], ..Default::default() };
     en("history", &[history_content(loc, &rec("user")), deterministic_digest_lines(loc, &[rec("user"), rec("assistant")]).join("\n"), retrieval_section(loc, &["- x".into()])].join("\n"));
     en("consts", &[engine_user_text(loc, "", &[ChatAttachment { name: "a.png".into(), ..Default::default() }], &[]), steer_engine_text(loc, "more"), persona_block(loc, &crate::data::personas::builtin_defaults(r).personas[1])].join("\n"));
@@ -2716,7 +2716,7 @@ fn a_report_turn_keeps_the_owners_permission_mode_and_engine_session() {
     };
     let report = |sid: &str| {
         let turn = FollowupTurn { run_id: "r_1".into(), domain: "personal".into(), message: "请核对".into(), digest: "- 调研 · 已完成".into(), ..Default::default() };
-        assert!(matches!(dispatch_followup(r, sid, turn, Box::new(|| {})), FollowupDispatch::Ran { error: None, .. }));
+        assert!(matches!(dispatch_followup(r, sid, turn, Box::new(|| {})), Dispatched::Ran { error: None, .. }));
         last_args()
     };
     let (full, resumed) = ("--dangerously-skip-permissions", "--resume agy-conv-7");

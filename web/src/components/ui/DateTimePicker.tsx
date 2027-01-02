@@ -103,12 +103,12 @@ export interface TimePickerProps { value: string; onChange: (hhmm: string) => vo
 export function TimePicker({ value, onChange, optional = true }: TimePickerProps) {
   const t = useT();
   const hourOptions = useMemo<SelectOption[]>(() => HOURS.map((s) => ({ value: s, label: t.common.date.hourOption(s) })), [t]);
-  const minuteOptions = useMemo<SelectOption[]>(() => MINUTES.map((s) => ({ value: s, label: t.common.date.minuteOption(s) })), [t]);
-  const [hh, mm] = useMemo(() => {
-    const m = value.match(/^(\d{2}):(\d{2})$/);
-    if (!m) return ["09", "00"];
-    return [m[1], String(Math.min(55, Math.round(Number(m[2]) / 5) * 5)).padStart(2, "0")];
-  }, [value]);
+  const [, hh, mm] = value.match(/^(\d{2}):(\d{2})$/) ?? ["", "09", "00"];
+  // A time set elsewhere (in a chat) may lie between the steps: it is offered as well, so it shows and stays.
+  const minuteOptions = useMemo<SelectOption[]>(
+    () => (MINUTES.includes(mm) ? MINUTES : [...MINUTES, mm].sort()).map((s) => ({ value: s, label: t.common.date.minuteOption(s) })),
+    [t, mm],
+  );
 
   return (
     <div className="space-y-1.5">

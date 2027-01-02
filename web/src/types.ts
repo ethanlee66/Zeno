@@ -646,12 +646,31 @@ export interface ChatEnginePref { engine: "local_cli" | "fast_brain"; provider: 
 /** `catalog` is the document of `GET /api/runners/models`, with the programs Zeno runs itself first. `default` is the one of non-code task sessions, unless a plugin runs those. */
 export interface ChatEngines { default: ChatEnginePref | null; catalog: RunnerModelsResponse | null; chat_permission_mode?: ChatPermissionMode; }
 
+/** When a scheduled task runs, in the wall clock of the home time zone. `days`: ISO weekdays, 1 = Monday; all seven = every day. */
+export type ScheduledRepeat =
+  | { kind: "once"; at: string }
+  | { kind: "weekly"; days: number[]; time: string }
+  | { kind: "monthly"; day: number; time: string }
+  | { kind: "interval"; minutes: number };
+export interface ScheduledRun { started_at: string; finished_at: string | null; state: "running" | "done" | "failed" | "stopped"; error: string | null; }
+/** A request Zeno runs by itself at set times, every time in the task's own topic. */
+export interface ScheduledTask {
+  id: string; title: string; prompt: string; domain: DomainScope; repeat: ScheduledRepeat; engine: ChatEnginePref | null; enabled: boolean;
+  /** Its topic, fixed from the start; `has_topic`: it exists by now. */
+  session_id: string; has_topic: boolean;
+  next_at: string | null; running: boolean; last_run: ScheduledRun | null; created_at: string; updated_at: string;
+}
+/** Without `id`: a new task. */
+export interface ScheduledTaskPayload {
+  id?: string; title: string; prompt: string; domain: DomainScope; repeat: ScheduledRepeat; engine: ChatEnginePref | null; enabled?: boolean;
+}
+
 /** `delivered`: the engine took it into the running reply; `deferred`: too late, queue it; `dropped`: never reached it. */
 export type ChatSteerStatus = "delivered" | "deferred" | "dropped";
 export type ChatSteerRefusal = "unsupported" | "pending_permission" | "has_pending_approval" | "has_attachments" | "no_active_run" | "deferred" | "steer_limit" | "too_long";
 export type ChatSteerResult = { ok: true; steer_id: string; mode: "steer" } | { ok: false; code?: ChatSteerRefusal; error?: string };
-/** Who started a chat run: the console, the private Feishu bot, the server-side queue dispatcher, or a report on child topics. */
-export type ChatRunOrigin = "console" | "feishu_bot" | "queue" | "subagents";
+/** Who started a chat run: the console, the private Feishu bot, the server-side queue dispatcher, a report on child topics, or a scheduled task. */
+export type ChatRunOrigin = "console" | "feishu_bot" | "queue" | "subagents" | "schedule";
 /** A report run's user side is the batch report (`role: "subagent_report"`, `text` = digest). */
 export interface ChatRunUser { text: string; attachments?: ChatAttachmentMeta[]; role?: "user" | "subagent_report"; run_id?: string; spawns?: SpawnItem[]; }
 /** First frame of every run (`run_started`). */

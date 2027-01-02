@@ -162,6 +162,7 @@ const ask = {
   message: {
     fromFeishu: "From Feishu",
     fromQueue: "Sent from queue",
+    fromSchedule: "Scheduled task",
     fromSubagents: "Child thread report",
     fold: "Collapse",
     stop: "Stop",
