@@ -474,9 +474,14 @@ fn a_to_do_is_listed_under_the_topic_that_sent_to_it_last() {
     assert_eq!(api::rename_api(r, &json!({"id": t.child_id, "title": "供应商调研"})).unwrap().1["child"]["title"], "供应商调研");
     assert_eq!(api::rename_api(r, &json!({"id": t.child_id, "title": "长".repeat(61)})).unwrap().0, 400);
     assert_eq!(api::child_api(r, "c_missing").unwrap().0, 404);
-    // Its chat topic is gone: under the main session.
+    // Its chat topic is gone: what is not finished moves under the main session, the rest leaves the list.
+    let done = e.sent("s_disp11", topic("做完的"));
+    e.finish(&done, "completed", "好");
+    assert_eq!(listed("s_disp11").len(), 3);
     chat::delete_session(r, &json!({"id": "s_disp11"})).unwrap();
-    assert!(listed("main").len() == 2 && store::dispatches(r).iter().filter(|x| !x.reported).all(|x| x.chat_session == MAIN_SESSION_ID || x.id == first.id));
+    let moved = listed("main");
+    assert!(moved.len() == 2 && moved.iter().all(|c| c["id"] != json!(done.child_id)) && store::child(r, &done.child_id).is_some(), "{moved:?}");
+    assert!( store::dispatches(r).iter().filter(|x| !x.reported).all(|x| x.chat_session == MAIN_SESSION_ID || x.id == first.id));
 }
 
 #[test]

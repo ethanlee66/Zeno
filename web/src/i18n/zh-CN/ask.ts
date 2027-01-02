@@ -152,6 +152,7 @@ const ask = {
     deleteConfirmDesc: (running: boolean): string => running
       ? "该话题仍在后台运行，删除后会立即中止并清空它的消息与排队内容。"
       : "删除后将无法恢复该话题的历史记录与附件。",
+    deleteFinishedChildrenDesc: (n: number) => `${n} 条已结束的子话题会一起移除。`,
     deleteChildrenDesc: (n: number) => `还有 ${n} 条子话题没结束。它们会移到「问 Zeno」下面继续运行，结果也汇报到那里。`,
     toggleSidebar: "展开 / 收起话题列表",
     resizeSidebar: "调节话题列表宽度",

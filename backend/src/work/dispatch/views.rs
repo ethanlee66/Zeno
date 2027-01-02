@@ -14,7 +14,7 @@ use crate::{
     work::crews,
 };
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, HashMap}, path::Path};
+use std::{collections::{BTreeMap, HashMap, HashSet}, path::Path};
 
 const LATEST_TEXT_CHARS: usize = 400;
 
@@ -98,6 +98,14 @@ pub fn by_topic(root: &Path, exists: impl Fn(&str) -> bool) -> BTreeMap<String, 
         out.entry(c.parent_chat.clone()).or_default().push(child_view(root, &c, last.get(&c.id)));
     }
     out
+}
+
+/// Children of `topic` that neither run, wait for their turn nor wait for the owner.
+pub(super) fn finished_under(root: &Path, topic: &str) -> HashSet<String> {
+    store::children(root).into_iter().filter(|c| c.parent_chat == topic && c.hidden_at.is_none()).filter(|c| {
+        let last = store::records(root, Records::OfChild(&c.id)).pop();
+        matches!(child_view(root, c, last.as_ref())["state"].as_str(), Some("completed" | "failed" | "stopped"))
+    }).map(|c| c.id).collect()
 }
 
 /// `{child, dispatches}` of one child topic.

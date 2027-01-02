@@ -17,6 +17,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- **Deleting a thread takes its finished child threads with it**: they used to pile up under "Ask Zeno". Those still running or waiting for you move there as before, and the question before deleting says how many of each there are.
 - **The message box stays in view under a long plan**: opening the full text of a plan no longer pushes the message box out of the window; the plan takes the room that is left and scrolls.
 
 ## [0.11.5] - 2027-01-01

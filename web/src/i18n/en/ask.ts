@@ -153,6 +153,7 @@ const ask = {
     deleteConfirmDesc: (running: boolean): string => running
       ? "This thread is still running in the background. Deleting it will stop it and remove its messages and queued items."
       : "This will permanently remove its history and attachments.",
+    deleteFinishedChildrenDesc: (n: number) => `${n === 1 ? "1 finished child thread leaves" : `${n} finished child threads leave`} the list with it.`,
     deleteChildrenDesc: (n: number) => `${n === 1 ? "1 child thread is" : `${n} child threads are`} not finished. ${n === 1 ? "It moves" : "They move"} to "Ask Zeno", ${n === 1 ? "keeps" : "keep"} running and ${n === 1 ? "reports" : "report"} there.`,
     toggleSidebar: "Toggle thread list",
     resizeSidebar: "Resize thread list",
