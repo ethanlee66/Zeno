@@ -86,6 +86,20 @@ pub(super) fn history_window_indexed(loc: Locale, msgs: &[ChatRecord], max_msgs:
     out
 }
 
+/// The newest of `msgs` as an engine reads them, at most `max_chars` in all.
+pub(crate) fn transcript(loc: Locale, msgs: &[ChatRecord], per_msg: usize, max_chars: usize) -> String {
+    let cut = prompts::text(loc, "chat.history_cut");
+    let (mut out, mut used) = (vec![], 0);
+    for m in msgs.iter().rev().filter(|m| m.role != "system_event") {
+        let entry = format!("{}: {}", m.role, clip_middle(&history_content(loc, m), per_msg, cut));
+        used += entry.chars().count() + 2;
+        if used > max_chars { break; }
+        out.push(entry);
+    }
+    out.reverse();
+    out.join("\n\n")
+}
+
 pub(super) fn main_record_in_scope(rec: &ChatRecord, scope: Option<&str>) -> bool { scope.is_none_or(|d| rec.event_domain.as_deref() == Some(d)) }
 
 pub(super) fn main_context_block(loc: Locale, session: &ChatSession, scope: Option<&str>) -> String {

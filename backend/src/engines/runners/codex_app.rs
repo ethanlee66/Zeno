@@ -8,7 +8,7 @@ use super::{
     },
     trim_opt,
 };
-use crate::{base::{events, runtime, usage::TokenUsage, util::{first_str, first_text, s}}, engines::brain::providers};
+use crate::{base::{events, runtime, usage::{ContextUsage, TokenUsage}, util::{first_str, first_text, s}}, engines::brain::providers};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -85,6 +85,7 @@ pub struct CodexTurnResult {
     pub cancelled: bool,
     pub timed_out: bool,
     pub usage: TokenUsage,
+    pub context_usage: Option<ContextUsage>,
 }
 
 #[derive(Clone, Debug)]
@@ -223,6 +224,13 @@ impl TurnUsage {
     }
 }
 
+/// The last model call holds the whole conversation.
+fn context_of(report: &Value) -> Option<ContextUsage> {
+    let n = |k: &str| report["last"][k].as_u64().filter(|n| *n > 0);
+    let total = n("totalTokens").unwrap_or_else(|| n("inputTokens").unwrap_or(0) + n("outputTokens").unwrap_or(0));
+    ContextUsage::new(total, report["modelContextWindow"].as_u64().unwrap_or(0))
+}
+
 fn parse_question(q: &Value) -> Question {
     Question { title: s(&q["title"]), options: q["options"].as_array().into_iter().flatten().map(s).collect(), multi: false }
 }
@@ -331,6 +339,7 @@ fn run_turn(
     let (mut started_tools, mut finished_tools) = (HashSet::new(), HashSet::new());
     let (mut asked, mut asked_text) = (vec![], vec![]);
     let mut usage = TurnUsage::default();
+    let mut context_usage = None;
     let mut err: Option<String> = None;
     let mut open = OpenSteers::default();
 
@@ -389,7 +398,10 @@ fn run_turn(
                     if finished_tools.insert(tool.id.clone()) { sink.on_tool_done(&tool); }
                 }
             }
-            "thread/tokenUsage/updated" => usage.add(&params["tokenUsage"]),
+            "thread/tokenUsage/updated" => {
+                usage.add(&params["tokenUsage"]);
+                context_usage = context_of(&params["tokenUsage"]).or(context_usage);
+            }
             "turn/completed" => {
                 match params["turn"]["status"].as_str().unwrap_or("") {
                     "interrupted" if !stop.timed_out => stop.cancelled = true,
@@ -418,7 +430,7 @@ fn run_turn(
         sink.on_text(&tail);
         answer.push_str(&tail);
     }
-    Ok(CodexTurnResult { thread_id: tid.to_string(), full_text: answer, cancelled: stop.cancelled, timed_out: stop.timed_out, usage: usage.sum })
+    Ok(CodexTurnResult { thread_id: tid.to_string(), full_text: answer, cancelled: stop.cancelled, timed_out: stop.timed_out, usage: usage.sum, context_usage })
 }
 
 #[cfg(test)]
@@ -596,7 +608,7 @@ for line in sys.stdin:
         note("item/agentMessage/delta", turnId="t1", delta="OLD")
         note("thread/tokenUsage/updated", turnId="t1", tokenUsage={"total": {"totalTokens": 9}, "last": {"inputTokens": 9, "outputTokens": 9}})
         for total in (105, 105, 210):
-            note("thread/tokenUsage/updated", turnId="t2", tokenUsage={"total": {"totalTokens": total}, "last": {"inputTokens": 100, "cachedInputTokens": 40, "outputTokens": 5}})
+            note("thread/tokenUsage/updated", turnId="t2", tokenUsage={"total": {"totalTokens": total}, "last": {"inputTokens": 100, "cachedInputTokens": 40, "outputTokens": 5}, "modelContextWindow": 200})
         note("error", turnId="t2", willRetry=True, error={"message": "reconnecting"})
         note("item/agentMessage/delta", turnId="t2", delta="new")
         note("turn/completed", turn={"id": "t1", "status": "interrupted"})
@@ -606,8 +618,12 @@ for line in sys.stdin:
         let res = execute_turn(dir.path(), &bin, &request(dir.path(), None), &mut (), &mut sink).unwrap();
         assert_eq!((res.full_text.as_str(), sink.text.as_str(), res.cancelled), ("new", "new", false));
         assert_eq!((res.usage.input_tokens, res.usage.cache_read_tokens, res.usage.output_tokens, res.usage.calls), (120, 80, 10, 1));
+        assert_eq!(res.context_usage, Some(ContextUsage { total_tokens: 105, max_tokens: 200, percentage: 52, auto_compact_threshold: None }), "the last call, not the sum");
+        // The process stays, a turn that resumes nothing gets a thread of its own all the same.
+        execute_turn(dir.path(), &bin, &request(dir.path(), None), &mut (), &mut Sink::default()).unwrap();
         let sent = fs::read_to_string(&log).unwrap();
         assert!(sent.contains(r#""decision":"decline""#) && !sent.contains("accept"), "{sent}");
+        assert!(sent.matches(r#""thread/start""#).count() == 2 && !sent.contains("thread/resume"), "{sent}");
         assert!(sent.contains("thread/unsubscribe"), "a loaded thread ignores the MCP config of the next resume: {sent}");
         shutdown_all();
     }

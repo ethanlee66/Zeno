@@ -5,7 +5,7 @@ pub(super) use crate::work::dispatch_records::refused as text;
 use crate::{
     base::{config::Domains, util::{self, Result, clip, first_str, redact_secrets, s}},
     data::{
-        chat_turns::TurnBinding, crews as crew_config, projects, records::{crew::{CrewStep, CrewTurn, MemberKind}, dispatch::{Dispatch, NewTopic, State, Target}, scope::Scope},
+        chat_turns::TurnBinding, crews as crew_config, projects, records::{crew::{Crew, CrewStep, CrewTurn, MemberKind}, dispatch::{Dispatch, NewTopic, State, Target}, scope::Scope},
         session_store::dispatch::Records, todos::{Todo, Todos},
     },
     engines::task_session,
@@ -94,6 +94,18 @@ fn acceptance_of(root: &Path, raw: &Value, key: &str) -> Checked<Vec<String>> {
     Err(text(root, key, &[("min", &ACCEPTANCE_RANGE.0.to_string()), ("max", &ACCEPTANCE_RANGE.1.to_string())]).into())
 }
 
+/// The repository of a step: the one named, the one this member last had in the job, or the crew's only one.
+fn repo_for(root: &Path, crew: &Crew, job: &[Dispatch], member: &str, named: &str) -> Checked<String> {
+    let refuse = |key: &str| Err(text(root, key, &[("id", &clip(named, 100)), ("repos", &crew.repo_names())]).into());
+    if !named.is_empty() { return crew.find_repo(named).map(str::to_string).map_or_else(|| refuse("repo_missing"), Ok); }
+    let last = crews::steps(job).into_values().rev().filter(|d| d.crew.as_ref().is_some_and(|c| c.member_id == member)).map(|d| crews::repo_of(root, d)).find(|r| crew.repos().any(|own| own == r));
+    match last {
+        Some(repo) => Ok(repo),
+        None if crew.other_repos.is_empty() => Ok(crew.repo.clone()),
+        None => refuse("repo_needed"),
+    }
+}
+
 /// A step for a member of the crew the topic leads. Everything one turn sends belongs to one job: the one being
 /// reported, the one the owner goes on with (`job_id`), or a new one.
 fn check_member(root: &Path, turn: &TurnBinding, lead: &CrewTurn, member: &str, item: &Value) -> Checked<Accepted> {
@@ -102,8 +114,8 @@ fn check_member(root: &Path, turn: &TurnBinding, lead: &CrewTurn, member: &str, 
         let ids = crew.members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(" / ");
         return Err(text(root, "member_missing", &[("id", member), ("members", &ids)]).into());
     };
-    let message = crews::in_own_copy(&crew.repo, &message_of(root, item)?);
-    let acceptance = acceptance_of(root, &item["acceptance"], "member_acceptance")?.iter().map(|a| crews::in_own_copy(&crew.repo, a)).collect();
+    let message = message_of(root, item)?;
+    let acceptance = acceptance_of(root, &item["acceptance"], "member_acceptance")?;
     let sent = store::records(root, Records::Batch(&turn.session_id, &turn.run_id)).into_iter().find_map(|d| d.crew).map(|c| c.job_id);
     let asked = Some(s(&item["job_id"]).trim().to_string()).filter(|j| !j.is_empty());
     let job_id = match (&lead.job_id, sent, asked) {
@@ -117,15 +129,21 @@ fn check_member(root: &Path, turn: &TurnBinding, lead: &CrewTurn, member: &str, 
     if !is_new && job.is_empty() || job.iter().any(|d| d.crew.as_ref().is_some_and(|c| c.crew_id != crew.id)) {
         return Err(text(root, "job_missing", &[("id", &job_id)]).into());
     }
-    crews::job_dir(root, &job).map_err(Refused::from)?;
-    let session = crews::member_session(&job, &m.id, "").map(|pid| Scope::session(&crew.workspace, &pid));
+    let repo = repo_for(root, &crew, &job, &m.id, s(&item["repo"]).trim())?;
+    let own = |t: &str| crews::in_own_copy(&crew, &repo, t);
+    crews::job_dir(root, &job, &repo).map_err(Refused::from)?;
+    let session = crews::member_session(root, &job, &m.id, &repo, "").map(|pid| Scope::session(&crew.workspace, &pid));
     if let Some(why) = target_refusal(root, session.as_ref()) { return Err(why.into()); }
     Ok(Accepted {
         target: Target { domain: crew.workspace.clone(), ..Default::default() }, title: m.name.clone(),
         record: Dispatch {
-            message, plan_only: item["plan_only"] == true, state: State::Waiting, child_id: m.child_id.clone(),
-            new: Some(NewTopic { repo: Some(crew.repo.clone()), acceptance, ..Default::default() }),
-            crew: Some(CrewStep { crew_id: crew.id.clone(), member_id: m.id.clone(), job_id, auto: lead.auto, direct: lead.direct, check: m.kind == MemberKind::Check, ..Default::default() }),
+            // Who changes nothing has nothing to plan.
+            message: own(&message), plan_only: item["plan_only"] == true && m.kind == MemberKind::Build, state: State::Waiting, child_id: m.child_id.clone(),
+            new: Some(NewTopic { repo: Some(repo.clone()), acceptance: acceptance.iter().map(|a| own(a)).collect(), ..Default::default() }),
+            crew: Some(CrewStep {
+                crew_id: crew.id.clone(), member_id: m.id.clone(), job_id, auto: lead.auto, direct: lead.direct, asked: lead.asked.clone(),
+                check: m.kind == MemberKind::Check, look: m.kind == MemberKind::Look, ..Default::default()
+            }),
             ..Default::default()
         },
     })

@@ -6,7 +6,7 @@ import { Tooltip } from "../ui";
 const RING_R = 5;
 const RING_C = 2 * Math.PI * RING_R;
 
-/** Compact hairline context-window occupancy indicator shown next to the engine picker when reported by Claude. */
+/** Compact hairline context-window occupancy indicator shown next to the engine picker when the engine reports it and how much fits. */
 export function ContextUsagePill({ usage }: { usage?: ContextUsage }) {
   const t = useT().ask.contextUsage;
   if (!usage || usage.max_tokens <= 0) return null;

@@ -12,12 +12,12 @@ use super::{
 };
 use crate::{
     base::{
-        events::{self, redact}, i18n::Locale, prompts, tz, usage::TokenUsage,
+        events::{self, redact}, i18n::Locale, prompts, tz, untrusted, usage::TokenUsage,
         util::{self, Lock, Result, first_str, iso_now, s},
     },
     data::{
         chat_attachments::{self, StoredAttachment, reply_images}, chat_log::new_main_session,
-        chat_runs::{SteerMode, SteerSlot}, records::{chat::{ChatAttachment, NativeHandle}, crew::CrewTurn, task::SESSION_DIR},
+        chat_runs::{SteerMode, SteerSlot}, crews::{self, handover}, records::{chat::{ChatAttachment, NativeHandle}, crew::CrewTurn, task::SESSION_DIR},
         session_store::chat as store_chat, todos::Todos,
     },
     engines::{brain::{self, fast, providers}, task_models},
@@ -51,6 +51,15 @@ pub(super) enum Timing {
     Scheduled(String),
 }
 
+/// What the lead of a crew goes on with when its engine has no session to go on in (`crate::data::crews::handover`).
+pub(super) struct Handed {
+    pub(super) block: String,
+    /// The engine session it ends.
+    pub(super) replaces: String,
+    /// Messages of `convo_messages` it does not cover.
+    pub(super) since: usize,
+}
+
 pub(super) struct TurnCtx {
     pub(super) started: Instant,
     /// Prompt language of this data root (`runtime::locale`).
@@ -58,7 +67,7 @@ pub(super) struct TurnCtx {
     pub(super) now_iso: String,
     pub(super) domain: String,
     pub(super) session_id: String,
-    is_main: bool,
+    pub(super) is_main: bool,
     pub(super) user_msg: String,
     /// This turn's attachments (images and documents) in the order sent.
     pub(super) attachments: Vec<StoredAttachment>,
@@ -86,6 +95,7 @@ pub(super) struct TurnCtx {
     pub(super) crew: Option<CrewTurn>,
     /// What the lead is told with every message ([`crate::work::crews::lead::block`]); empty elsewhere.
     crew_block: String,
+    pub(super) handover: Option<Handed>,
     // `_sess_lock` declared before `run_cancel` so the flock drops before the in-process claim.
     _sess_lock: Lock,
     pub(super) run_cancel: RunCancel,
@@ -185,7 +195,7 @@ pub(super) struct TurnState {
     pub(super) spawns: Vec<SpawnItem>,
     /// Native CLI/runner session handle established or refreshed by this turn.
     pub(super) native_handle: Option<NativeHandle>,
-    /// Live context-window occupancy snapshot reported at the end of a pooled Claude turn.
+    /// How full the engine's session was after its last model call, when it says so.
     pub(super) context_usage: Option<providers::ContextUsage>,
 }
 
@@ -336,10 +346,15 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     };
     let pref = pref.ok_or_else(|| TurnError::msg(format!("没有可用于对话的 AI 引擎：请在「设置 → AI 引擎」配置 Fast Brain，或安装并选择支持对话的本地 CLI（{}）", providers::CHAT_PROVIDERS.join(" / "))))?;
     let external = crate::engines::runners::is_external(&pref.provider);
-    let mut crew = match &followup { Some(f) => f.crew.clone(), None if from_owner && !is_main => lead::owner_turn(root, &session_id), None => None };
+    let mut crew = match &followup { Some(f) => f.crew.clone(), None if from_owner && !is_main => lead::owner_turn(root, &session_id, &user_msg), None => None };
     let crew_block = crew.as_ref().map(|c| lead::block(root, loc, c, external)).unwrap_or_default();
     // An external runner has no way to call the tool.
     if external && crew.take().is_some() && engine_notice.is_empty() { engine_notice = crate::base::i18n::t(root, "crew.external_lead", &[]); }
+    let handover = (!is_main && !is_external_channel).then(|| crews::of_chat(root, &session_id)).flatten()
+        .and_then(|c| handover::valid(root, &c.id, &session)).map(|(h, covered)| Handed {
+            block: prompts::tr(loc, "crew.handover", &[("begin", untrusted::BEGIN), ("end", untrusted::END), ("text", &untrusted::text(&h.text))]),
+            since: session.messages[covered..].iter().filter(|m| m.role != "system_event").count(), replaces: h.replaces,
+        });
     let ctx = build_system_context(root, &domain, effective_todo_id.as_deref(), &mem, external).map_err(TurnError::msg)?;
     let system = join_system_text(SystemParts {
         stable: ctx.stable, dynamic: ctx.dynamic, persona: persona_extra,
@@ -363,7 +378,7 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
         started, loc, now_iso, domain, session_id, is_main, user_msg, attachments, origin_channel, is_external_channel,
         scoped_history: history_scope.is_some(), timing,
         effective_todo_id, session, system, convo_messages,
-        cfg, pref, engine_notice, persona_json, rewound: rewind.is_some(), followup, crew, crew_block, _sess_lock, run_cancel,
+        cfg, pref, engine_notice, persona_json, rewound: rewind.is_some(), followup, crew, crew_block, handover, _sess_lock, run_cancel,
     })
 }
 

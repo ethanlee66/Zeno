@@ -32,7 +32,7 @@ import {
 import { CrewDelivery } from "./crews/CrewDelivery";
 import { BotProvider, leadLook } from "./crews/crewLooks";
 import { CrewTabs, LeadHeader, LeadProfile, memberPage } from "./crews/CrewProfile";
-import { deliveryOf } from "./crews/crewRows";
+import { deliveriesOf } from "./crews/crewRows";
 import { EditBotDialog, NewBotDialog } from "./crews/BotDialogs";
 import { useCrews } from "./crews/useCrews";
 import { engineSupportsLiveSteer } from "./engineDisplay";
@@ -244,7 +244,7 @@ export function AskZenoWorkspace({
   const covered = openTopic !== null || (crews.lead !== null && crews.tab === "profile");
   const look = crews.chat ? leadLook(crews.chat.id, crews.chat.logo) : undefined;
   const bot = useMemo(() => ({ look }), [look]);
-  const delivery = selecting ? null : deliveryOf(crews.chat?.lead, streaming), builder = crews.chat?.members.find((m) => m.id === delivery?.member_id);
+  const deliveries = selecting ? [] : deliveriesOf(crews.chat?.lead, streaming);
 
   const runPrompt = (prompt: string) => { nearBottomRef.current = true; void sendMessage(prompt); };
   const submitCurrentInput = (alt = false) => {
@@ -605,12 +605,16 @@ export function AskZenoWorkspace({
                       canRetry={!streaming && m.id === choiceMeta.lastAsst && choiceMeta.lastAsked !== undefined}
                       isCompact={isCompact} chatPermissionMode={chatPermissionMode} ctx={ctx}
                       selecting={selecting} selected={share.selected?.has(m.id) ?? false}
-                      next={delivery && crews.chat && m.id === choiceMeta.lastAsst && (
-                        <CrewDelivery
-                          delivery={delivery} title={crews.chat.name} member={builder?.name ?? ""} confirm={confirm} onToast={onToast}
-                          onSent={() => void refreshSessions()} onOpenMember={() => { if (crews.chat && builder) crews.openMember(crews.chat, builder); }}
-                        />
-                      )}
+                      next={crews.chat && m.id === choiceMeta.lastAsst && deliveries.map((d) => {
+                        const row = crews.chat!, builder = row.members.find((x) => x.id === d.member_id), repo = row.crew?.other_repos?.length || deliveries.length > 1 ? d.repo : undefined;
+                        return (
+                          <CrewDelivery
+                            key={d.proposal_id} delivery={d} repo={repo} disabled={deliveries.some((x) => x.sent?.running)}
+                            title={repo ? `${row.name} · ${repo}` : row.name} member={builder?.name ?? ""} confirm={confirm} onToast={onToast}
+                            onSent={() => void refreshSessions()} onOpenMember={() => { if (builder) crews.openMember(row, builder); }}
+                          />
+                        );
+                      })}
                       staggerOrder={Math.min(8, Math.max(0, messages.length - 1 - idx))}
                     />
                   </div>

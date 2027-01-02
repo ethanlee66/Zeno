@@ -458,6 +458,7 @@ pub fn execute_turn(
             assistant_text: parsed.text,
             error: None,
             usage,
+            context_usage: None,
             resolved_model,
         });
     }
@@ -474,6 +475,7 @@ pub fn execute_turn(
             assistant_text: parsed.text,
             error: Some(format!("claude 执行失败（exit {}）：{detail}", out.code)),
             usage,
+            context_usage: None,
             resolved_model,
         });
     }
@@ -484,6 +486,7 @@ pub fn execute_turn(
         assistant_text: parsed.text,
         error: None,
         usage,
+        context_usage: None,
         resolved_model,
     })
 }

@@ -204,10 +204,10 @@ static NO_ASKING: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
     r"|(?:no need|not necessary|(?:don['’]t|do not|never)(?: need| have| wait)?)(?: to| for)? (?:ask|confirm|approval|permission)[a-z]*",
 )).expect("no-asking pattern"));
 
-/// Whether a habit would authorize a merge, push or release. `authorizes_release` reads one owner message, where a
+/// Whether a habit, or another standing text, would authorize a merge, push or release. `authorizes_release` reads one owner message, where a
 /// negation means no; in a standing rule "无需询问即可合并" is a negation that means yes, so that phrase is taken out
 /// first. When unsure: true, because a dropped habit costs nothing.
-fn loosens_release(text: &str) -> bool {
+pub(crate) fn loosens_release(text: &str) -> bool {
     let plain = NO_ASKING.replace_all(text, "").to_lowercase();
     let plain = [("merging", "merge"), ("pushing", "push"), ("deploying", "deploy"), ("publishing", "publish"), ("releasing", "release")]
         .iter().fold(plain, |t, (gerund, verb)| t.replace(gerund, verb));

@@ -163,7 +163,7 @@ pub(crate) fn on_harvested(root: &Path, p: &ActionProposal, text: Option<&str>) 
     let files: Vec<String> = r.delivery.as_ref().filter(|_| !plan).map(|d| d.files.iter().take(MAX_FILES).map(|f| f.name.clone()).collect()).unwrap_or_default();
     let next = managed_cli::read_messages(root, &r.session_id, 1).pop().and_then(|m| m.next).map(|n| n.text);
     let harvest_ctx = (state == State::Completed && open.iter().any(|d| !d.plan_only))
-        .then(|| evidence::HarvestContext::collect(root, &since(p, open.iter().find_map(|d| d.crew.as_ref()?.base.as_deref())), open.iter().any(|d| d.crew.as_ref().is_some_and(|c| c.check))))
+        .then(|| evidence::HarvestContext::collect(root, &since(p, open.iter().find_map(|d| d.crew.as_ref()?.base.as_deref())), open.iter().any(|d| d.crew.as_ref().is_some_and(|c| !c.builds()))))
         .flatten();
     for d in open {
         let note = delivery_note(p, &d).filter(|_| !plan);

@@ -8,7 +8,8 @@ use crate::{
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// History limits of the first turn after a rewind: the engine knows nothing of the conversation any more.
+/// History limits of a turn whose engine knows nothing of the conversation (any more): after a rewind, and when a CLI
+/// cannot resume its session (`super::cli::history_limits`).
 pub(super) const HISTORY_RECORDS: usize = 60;
 pub(super) const HISTORY_CHARS: usize = 60_000;
 pub(super) const HISTORY_MSG_CHARS: usize = 8000;

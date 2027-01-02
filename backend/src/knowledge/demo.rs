@@ -220,6 +220,7 @@ mod tests {
         assert!(crew.workspace == "side" && crew.members.iter().all(|m| !m.child_id.is_empty()), "{crew:?}");
         let talk = crate::data::session_store::chat::load(&root, &crew.chat_session).unwrap().unwrap();
         assert!(talk.messages.len() == 6 && talk.messages[1].spawns.len() == 3, "{}", talk.messages.len());
+        assert!(crate::data::crews::handover::valid(&root, &crew.id, &talk).is_some());
         let zh_cjk = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
         assert_eq!(zh_cjk(&util::read_text(&root.join("todos/side.md")).unwrap()), locale == Locale::ZhCn);
     }

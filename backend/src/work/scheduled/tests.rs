@@ -84,7 +84,7 @@ fn the_tool_serves_registered_turns_and_a_scheduled_run_only_looks() {
     assert!(seen.0 == 200 && seen.1["tasks"][0]["id"] == id && seen.1["now"].is_string(), "{seen:?}");
     let lead_report = chat_turns::register(TurnBinding {
         session_id: "s_sched_tool3".into(), run_id: "r1".into(), domain: "work".into(), todo_id: None, origin: crate::data::records::chat::FOLLOWUP_CHANNEL.into(),
-        crew: Some(crate::data::records::crew::CrewTurn { crew_id: "c1".into(), job_id: Some("j1".into()), auto: true, direct: false }),
+        crew: Some(crate::data::records::crew::CrewTurn { crew_id: "c1".into(), job_id: Some("j1".into()), auto: true, ..Default::default() }),
     }, None);
     assert_eq!(run_tool(r, &lead_report.nonce, &json!({"action": "list"}))["code"], "unknown_run");
     assert_eq!(run_tool(r, &owner.nonce, &json!({"action": "delete", "id": id}))["ok"], true);

@@ -12,8 +12,12 @@ import { FOCUS } from "../ChildTopicRows";
 import type { MemberPage } from "../ChildTopicPage";
 import { leadLook, memberLook } from "./crewLooks";
 import { DUTY_MAX, isComplete, MEMBERS_MAX, NAME_MAX, type CrewRow, type MemberPatch } from "./crewRows";
+import { CrewRepos } from "./CrewRepos";
+import { LeadHandover } from "./LeadHandover";
 import { LOOK_DIALOG, LookPicker } from "./LookPicker";
+import { MemberNotes } from "./MemberNotes";
 import { FirstTalk, TalkBox, TalkLines } from "./MemberTalk";
+import { ProfileField } from "./ProfileField";
 import type { Crews, CrewTab } from "./useCrews";
 
 /** As the server checks them. */
@@ -45,22 +49,13 @@ export function LeadHeader({ row, crews }: { row: CrewRow; crews: Crews }) {
   );
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-x-4 py-3.5 sm:grid-cols-[5rem_minmax(0,1fr)]">
-      <span className="pt-2 text-xs text-ink-3">{label}</span>
-      <div className="min-w-0">{children}</div>
-    </div>
-  );
-}
-
 function NameField({ value, onChange }: { value: string; onChange: (next: string) => void }) {
   const t = useT().crews;
   return (
-    <Field label={t.name}>
+    <ProfileField label={t.name}>
       <Input value={value} maxLength={NAME_MAX} aria-label={t.name} error={!value.trim()} onChange={(e) => onChange(e.target.value)} className="max-w-64" />
       <FieldError message={value.trim() ? null : t.nameRequired} className="mt-1" />
-    </Field>
+    </ProfileField>
   );
 }
 
@@ -68,7 +63,7 @@ function LogoField({ look, onChange }: { look: BotLook; onChange: (logo: string)
   const t = useT().crews;
   const [open, setOpen] = useState(false);
   return (
-    <Field label={t.logo}>
+    <ProfileField label={t.logo}>
       <div className="flex items-center gap-3">
         <BotFigure size={56} look={look} />
         <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>{t.changeLogo}</Button>
@@ -80,7 +75,7 @@ function LogoField({ look, onChange }: { look: BotLook; onChange: (logo: string)
           <div className="mt-5 flex justify-end"><Button variant="primary" size="md" onClick={() => setOpen(false)}>{t.done}</Button></div>
         </DialogContent>
       </Dialog>
-    </Field>
+    </ProfileField>
   );
 }
 
@@ -132,21 +127,22 @@ export function LeadProfile({ row, crews }: { row: CrewRow; crews: Crews }) {
     <Page row={row} crews={crews}>
       <LogoField look={leadLook(row.id, crew.logo)} onChange={(logo) => crews.edit(row, { logo })} />
       <NameField value={crew.name} onChange={(name) => crews.edit(row, { name })} />
-      <Field label={t.repo}><p className="truncate pt-1.5 text-sm text-ink" title={crew.repo}>{crew.repo.split(/[\\/]/).filter(Boolean).at(-1)}</p></Field>
-      <Field label={t.brief}>
+      <ProfileField label={t.repo}><CrewRepos key={row.id} crew={crew} onChange={(other_repos) => crews.edit(row, { other_repos })} /></ProfileField>
+      <ProfileField label={t.brief}>
         <Textarea value={crew.brief} maxLength={BRIEF_MAX} rows={4} aria-label={t.brief} onChange={(e) => crews.edit(row, { brief: e.target.value })} />
-      </Field>
-      <Field label={t.members}>
+      </ProfileField>
+      <ProfileField label={t.members}>
         <ul>{crew.members.map(memberRow)}</ul>
         {crew.members.length < MEMBERS_MAX && (
           <Button variant="ghost" size="sm" onClick={() => crews.list.onAddMember(row)} className="-ml-2.5 mt-1"><Plus className="h-3.5 w-3.5" aria-hidden="true" />{t.addMember}</Button>
         )}
-      </Field>
+      </ProfileField>
+      <LeadHandover key={row.id} crewId={row.id} />
     </Page>
   );
 }
 
-export function MemberProfile({ row, memberId, crews }: { row: CrewRow; memberId: string; crews: Crews }) {
+export function MemberProfile({ row, memberId, crews, onToast }: { row: CrewRow; memberId: string; crews: Crews; onToast: ToastFn }) {
   const t = useT().crews;
   const member = crews.drafted(row)?.members.find((m) => m.id === memberId);
   if (!member) return null;
@@ -155,11 +151,12 @@ export function MemberProfile({ row, memberId, crews }: { row: CrewRow; memberId
     <Page row={row} crews={crews}>
       <LogoField look={memberLook(member.id, member.logo)} onChange={(logo) => edit({ logo })} />
       <NameField value={member.name} onChange={(name) => edit({ name })} />
-      <Field label={t.duty}>
+      <ProfileField label={t.duty}>
         <Textarea value={member.duty} maxLength={DUTY_MAX} rows={6} aria-label={t.duty} onChange={(e) => edit({ duty: e.target.value })} />
         {/* Said in its chat, and only there. */}
-        {member.kind === "check" && <p className="mt-1.5 text-xs text-ink-3">{t.checksOnly}</p>}
-      </Field>
+        {member.kind !== "build" && <p className="mt-1.5 text-xs text-ink-3">{member.kind === "check" ? t.checksOnly : t.looksOnly}</p>}
+      </ProfileField>
+      <MemberNotes key={`${row.id}/${memberId}`} crewId={row.id} memberId={memberId} onToast={onToast} />
     </Page>
   );
 }
@@ -172,7 +169,7 @@ export function memberPage(crews: Crews, onToast: ToastFn): MemberPage | undefin
   const lines = talk.lines ?? [], later = lines.filter((l) => !isEarlier(l.at));
   return {
     name: member.name, kind: member.kind, look: memberLook(member.id, member.logo), leadChat: page.row.lead.id, tab: crews.tab, onTab: crews.setTab, onEdit: () => crews.list.onEdit(page.row, member),
-    profile: <MemberProfile row={page.row} memberId={member.id} crews={crews} />,
+    profile: <MemberProfile row={page.row} memberId={member.id} crews={crews} onToast={onToast} />,
     firstTalk: <FirstTalk talk={talk} name={member.name} duty={member.duty} onToast={onToast} />,
     before: <TalkLines lines={lines.filter((l) => isEarlier(l.at))} />,
     after: <TalkLines lines={later} sending={talk.sending} />,

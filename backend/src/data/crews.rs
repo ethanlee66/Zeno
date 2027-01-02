@@ -3,14 +3,16 @@
 use crate::{
     base::{events, http::{Http, error_tr}, util::{self, Lock, Result, clean, iso_now, redact_secrets, s}},
     data::{
-        projects, records::{chat::ChatSession, crew::{Crew, Member, MemberKind}}, session_store::{self, chat as store_chat}, todos::Todos,
+        projects, records::{chat::ChatSession, crew::{Crew, Member, MemberKind, repo_name, same_name}}, session_store::{self, chat as store_chat}, todos::Todos,
     },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
 
+pub mod handover;
 mod looks;
+pub mod notes;
 pub mod talk;
 
 pub const FILE: &str = "config/crews.json";
@@ -19,6 +21,7 @@ const DUTY_MAX_CHARS: usize = 2_000;
 const BRIEF_MAX_CHARS: usize = 2_000;
 const LOGO_MAX_CHARS: usize = 8_000;
 const MAX_MEMBERS: usize = 8;
+const MAX_REPOS: usize = 8;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -86,7 +89,7 @@ fn members_of(raw: &[Value], old: &[Member]) -> std::result::Result<Vec<Member>,
     let (mut out, mut seen) = (vec![], HashSet::new());
     for m in raw {
         let id = s(&m["id"]).trim().to_string();
-        let kind = match s(&m["kind"]).as_str() { "build" | "" => MemberKind::Build, "check" => MemberKind::Check, _ => return Err("crew_member") };
+        let Some(kind) = (match s(&m["kind"]).as_str() { "" => Some(MemberKind::Build), kind => MemberKind::parse(kind) }) else { return Err("crew_member") };
         let (name, duty, logo) = (short(&m["name"], NAME_MAX_CHARS), long(&m["duty"], DUTY_MAX_CHARS), short(&m["logo"], LOGO_MAX_CHARS));
         let (Some(name), Some(duty), Some(logo)) = (name.filter(|n| !n.is_empty()), duty, logo) else { return Err("crew_member") };
         if !valid_id(&id) || !seen.insert(id.clone()) { return Err("crew_member"); }
@@ -96,15 +99,38 @@ fn members_of(raw: &[Value], old: &[Member]) -> std::result::Result<Vec<Member>,
     Ok(out)
 }
 
-/// Creates a crew `{name?, workspace?, repo, logo?, brief?, members?}`, with the lead's chat topic, or changes one
-/// (`{id, name?, logo?, brief?, members?}`: what is not given stays; the repository of a crew is fixed).
+/// The other repositories of `crew` as asked for: registered ones of its own workspace, and every repository of a crew
+/// has a name of its own. What it has already stays, registered or not. `Err`: the one that cannot be added.
+fn other_repos(root: &Path, crew: &Crew, raw: &[Value]) -> std::result::Result<Vec<String>, String> {
+    let mut out: Vec<String> = vec![];
+    for hint in raw.iter().map(|v| s(v).trim().to_string()) {
+        let path = if crew.other_repos.contains(&hint) { Some(hint.clone()) } else {
+            projects::resolve_allowed_repo(root, &crew.workspace, &hint).ok().filter(|r| r.is_git).map(|r| r.path)
+        };
+        let taken = |p: &str| std::iter::once(&crew.repo).chain(&out).any(|r| r == p || same_name(repo_name(r), repo_name(p)));
+        match path { Some(p) if !taken(&p) && out.len() + 2 <= MAX_REPOS => out.push(p), _ => return Err(hint) }
+    }
+    Ok(out)
+}
+
+/// The names of the repositories that could be added to `crew`.
+fn addable(root: &Path, crew: &Crew) -> String {
+    let names: Vec<String> = projects::list_for_domain(root, &crew.workspace).unwrap_or_default().into_iter()
+        .filter(|r| r.is_git && r.exists && !crew.repos().any(|own| own == r.path || same_name(repo_name(own), repo_name(&r.path)))).map(|r| r.name).collect();
+    if names.is_empty() || crew.other_repos.len() + 1 >= MAX_REPOS { "-".into() } else { names.join(" / ") }
+}
+
+/// Creates a crew `{name?, workspace?, repo, other_repos?, logo?, brief?, members?}`, with the lead's chat topic, or
+/// changes one (`{id, name?, logo?, brief?, other_repos?, members?}`: what is not given stays; the main repository of a
+/// crew is fixed, the others are given as the whole list).
 pub(crate) fn save(root: &Path, body: &Value) -> Result<std::result::Result<Crew, Http>> {
     let _config = lock(root)?;
     save_locked(root, body)
 }
 
-/// Changes only what `patch` names: `{name?, logo?, brief?, members?: [{id?, name?, duty?, kind?, logo?}], remove?: [id]}`.
-/// A member without an id is a new one. Returns the crew and the ids of the new members.
+/// Changes only what `patch` names: `{name?, logo?, brief?, other_repos?, add_repos?: [name or path],
+/// members?: [{id?, name?, duty?, kind?, logo?}], remove?: [id]}`. A member without an id is a new one. Returns
+/// the crew and the ids of the new members.
 pub(crate) fn amend(root: &Path, id: &str, patch: &Value) -> Result<std::result::Result<(Crew, Vec<String>), Http>> {
     let _config = lock(root)?;
     amend_locked(root, id, patch)
@@ -120,7 +146,7 @@ pub(crate) fn teach(root: &Path, id: &str, was: &Member, patch: &Value) -> Resul
 
 fn amend_locked(root: &Path, id: &str, patch: &Value) -> Result<std::result::Result<(Crew, Vec<String>), Http>> {
     let Some(crew) = read(root)?.into_iter().find(|c| c.id == id) else { return Ok(Err(error_tr(root, 404, "crew_not_found", &[]))) };
-    let (mut members, mut added) = (crew.members, vec![]);
+    let (mut members, mut added) = (crew.members.clone(), vec![]);
     for m in patch["members"].as_array().into_iter().flatten() {
         let wanted = s(&m["id"]).trim().to_string();
         let at = match members.iter().position(|x| x.id == wanted) {
@@ -138,11 +164,13 @@ fn amend_locked(root: &Path, id: &str, patch: &Value) -> Result<std::result::Res
         if let Some(name) = text("name") { new.name = name; }
         if let Some(duty) = text("duty") { new.duty = duty; }
         if let Some(logo) = text("logo") { new.logo = logo; }
-        match m["kind"].as_str() { Some("check") => new.kind = MemberKind::Check, Some("build") => new.kind = MemberKind::Build, _ => {} }
+        if let Some(kind) = m["kind"].as_str().and_then(MemberKind::parse) { new.kind = kind; }
     }
     members.retain(|m| !patch["remove"].as_array().into_iter().flatten().any(|gone| *gone == m.id.as_str()));
     let mut body = json!({"id": id, "members": members});
     for key in ["name", "logo", "brief"] { if patch[key].is_string() { body[key] = patch[key].clone(); } }
+    if patch["other_repos"].is_array() { body["other_repos"] = patch["other_repos"].clone(); }
+    if let Some(more) = patch["add_repos"].as_array().filter(|a| !a.is_empty()) { body["other_repos"] = json!(crew.other_repos.iter().map(|r| json!(r)).chain(more.iter().cloned()).collect::<Vec<_>>()); }
     Ok(save_locked(root, &body)?.map(|crew| (crew, added)))
 }
 
@@ -174,6 +202,12 @@ fn save_locked(root: &Path, body: &Value) -> Result<std::result::Result<Crew, Ht
         match long(&body["brief"], BRIEF_MAX_CHARS) { Some(b) => crew.brief = b, None => return refuse("crew_brief") }
     }
     if !body["logo"].is_null() { match short(&body["logo"], LOGO_MAX_CHARS) { Some(l) => crew.logo = l, None => return refuse("crew_member") } }
+    if let Some(raw) = body["other_repos"].as_array() {
+        match other_repos(root, &crew, raw) {
+            Ok(repos) => crew.other_repos = repos,
+            Err(name) => return Ok(Err(error_tr(root, 400, "crew_repos", &[("name", &util::clip(&name, 200)), ("max", &MAX_REPOS.to_string()), ("names", &addable(root, &crew))]))),
+        }
+    }
     if let Some(raw) = body["members"].as_array() {
         match members_of(raw, &crew.members) { Ok(m) => crew.members = m, Err(key) => return refuse(key) }
     }
@@ -184,7 +218,10 @@ fn save_locked(root: &Path, body: &Value) -> Result<std::result::Result<Crew, Ht
     let before = at.map(|at| std::mem::replace(&mut crews[at], crew.clone()));
     if before.is_none() { crews.push(crew.clone()); }
     write(root, crews)?;
-    for gone in before.iter().flat_map(|c| &c.members).filter(|m| crew.member(&m.id).is_none()) { talk::forget(root, &crew.id, Some(&gone.id)); }
+    for gone in before.iter().flat_map(|c| &c.members).filter(|m| crew.member(&m.id).is_none()) {
+        talk::forget(root, &crew.id, Some(&gone.id));
+        notes::forget(root, &crew.id, &gone.id);
+    }
     Ok(Ok(crew))
 }
 

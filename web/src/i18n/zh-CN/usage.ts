@@ -6,7 +6,7 @@ const usage = {
   kinds: {
     chat: "问 Zeno", workbench: "待办会话", task_session: "子话题", triage: "后台分拣", triage_fallback: "分拣兜底",
     memory_dream: "记忆整理", memory_eval: "记忆评测", reply_draft: "回复草稿", preexec: "预执行",
-    session_acceptance: "任务验收", task_group_summary: "旧任务汇总", task_lessons: "任务经验", wechat_route: "微信分流", probe: "连通测试",
+    session_acceptance: "任务验收", task_group_summary: "旧任务汇总", task_lessons: "任务经验", wechat_route: "微信分流", crew_talk: "队员对话", crew_notes: "队员经验", crew_handover: "组长交接", probe: "连通测试",
   } as Record<string, string>,
   unknownKind: "未知用途",
   providers: { custom: "自定义 CLI", openai_compatible: "OpenAI 兼容" } as Record<string, string>,

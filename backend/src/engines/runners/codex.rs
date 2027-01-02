@@ -372,6 +372,7 @@ fn try_execute_turn_app_server(
                 assistant_text: trim_opt(Some(&res.full_text)).map(str::to_string),
                 error: None,
                 usage: res.usage,
+                context_usage: res.context_usage,
                 resolved_model: meta.model.clone(),
             })
         }
@@ -432,6 +433,7 @@ pub fn execute_turn_with_env(
             assistant_text: fallback_text,
             error: None,
             usage,
+            context_usage: None,
             resolved_model,
         });
     }
@@ -447,6 +449,7 @@ pub fn execute_turn_with_env(
             assistant_text: fallback_text,
             error: Some(format!("codex exec 失败（exit {}）：{detail}", out.code)),
             usage,
+            context_usage: None,
             resolved_model,
         });
     }
@@ -457,6 +460,7 @@ pub fn execute_turn_with_env(
         assistant_text: fallback_text,
         error: None,
         usage,
+        context_usage: None,
         resolved_model,
     })
 }

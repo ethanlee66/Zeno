@@ -26,7 +26,7 @@ use crate::{
     base::{i18n, util::{Result, clip, s}},
     data::{
         chat_log, chat_turns::{self, TurnBinding}, crews,
-        records::{card::ActionProposal, chat::MAIN_SESSION_ID, dispatch::{Dispatch, State, Target}, scope::Scope, task::InputRef},
+        records::{card::ActionProposal, chat::MAIN_SESSION_ID, crew::repo_name, dispatch::{Dispatch, State, Target}, scope::Scope, task::InputRef},
         session_store::dispatch::Records,
     },
     work::{
@@ -70,8 +70,8 @@ pub fn change_crew(root: &Path, nonce: &str, patch: &Value) -> Value {
     let refuse = |key: &str| json!({"ok": false, "error": validate::text(root, key, &[])});
     let Some(turn) = chat_turns::binding(nonce) else { return refuse("unknown_run") };
     let Some(lead) = turn.crew.filter(|c| !c.auto) else { return refuse("not_lead") };
-    match crate::work::crews::api::amend(root, &lead.crew_id, &json!({"brief": patch["brief"], "members": patch["members"]})) {
-        Ok((crew, added)) => json!({"ok": true, "added": added, "brief": crew.brief, "members": crew.members.iter().map(|m| json!({"id": m.id, "name": m.name, "kind": m.kind, "duty": m.duty})).collect::<Vec<_>>()}),
+    match crate::work::crews::api::amend(root, &lead.crew_id, &json!({"brief": patch["brief"], "add_repos": patch["add_repos"], "members": patch["members"]})) {
+        Ok((crew, added)) => json!({"ok": true, "added": added, "brief": crew.brief, "repos": crew.repos().map(repo_name).collect::<Vec<_>>(), "members": crew.members.iter().map(|m| json!({"id": m.id, "name": m.name, "kind": m.kind, "duty": m.duty})).collect::<Vec<_>>()}),
         Err(why) => json!({"ok": false, "error": why}),
     }
 }

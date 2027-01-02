@@ -40,8 +40,9 @@ fn moved_on(d: &Dispatch, p: &ActionProposal) -> bool {
     let since = |at: &str| store::time(at).zip(d.finished_at.as_deref().and_then(store::time)).is_some_and(|(a, b)| a > b);
     match d.proposal_id.as_deref() {
         Some(pid) if pid == p.id => d.turn.is_some_and(|t| turn > t),
-        Some(_) => since(&p.created_at),
-        None => session_state(p).0 == "running" || p.receipt.as_ref().and_then(|r| r.finished_at.as_deref()).is_some_and(since),
+        // A crew's member may go on in an older session.
+        Some(_) if d.crew.is_none() => since(&p.created_at),
+        _ => session_state(p).0 == "running" || p.receipt.as_ref().and_then(|r| r.finished_at.as_deref()).is_some_and(since),
     }
 }
 

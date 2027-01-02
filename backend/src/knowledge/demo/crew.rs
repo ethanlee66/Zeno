@@ -3,7 +3,7 @@
 use crate::{
     base::util::{self, Result, redact_secrets},
     data::{
-        card_store, crews, git_tools,
+        card_store, crews::{self, handover::{self, Handover}, notes::{self, Note, Notes}}, git_tools,
         records::{
             card::{ActionProposal, CREATED_BY_DISPATCH, KIND_TASK_SESSION, SessionExecutionReceipt, SessionProposalPayload},
             chat::{ChatRecord, ROLE_SUBAGENT_REPORT, SpawnItem},
@@ -157,12 +157,23 @@ pub(super) fn seed(root: &Path, en: bool) -> Result<()> {
                 id: id(t), child_id: child_id(t.member), message: t.ask.into(), chat_session: crew.chat_session.clone(), run_id: t.run.into(), index: t.index, state: State::Completed,
                 runner_session_id: Some(sid(t.member)), proposal_id: Some(pid(t.member)), turn: Some(t.turn), created_at: iso(t.from), sent_at: Some(iso(t.from)), finished_at: Some(iso(t.to)),
                 result: Some(t.answer.into()), followup_at: Some(iso(t.to)), reported: true, new: Some(NewTopic { repo: Some(crew.repo.clone()), ..Default::default() }),
-                crew: Some(CrewStep { crew_id: crew.id.clone(), member_id: member(t.member).id.clone(), job_id: JOB.into(), step: n + 1, auto: t.index != n + 1, direct: false, check: t.verdict.is_some(), base: None, verdict: t.verdict }),
+                crew: Some(CrewStep { crew_id: crew.id.clone(), member_id: member(t.member).id.clone(), job_id: JOB.into(), step: n + 1, auto: t.index != n + 1, check: t.verdict.is_some(), verdict: t.verdict, noted: true, ..Default::default() }),
                 ..Default::default()
             })?;
         }
         let head = chat::header_on(c, &crew.chat_session)?.unwrap_or_default();
         chat::save_on(c, &crate::data::records::chat::ChatSession { created_at: iso(53), updated_at: iso(26), ..head }, &talk)
+    })?;
+    let learned = [
+        p("The dev server only picks up a changed list endpoint after a restart; restart it before you look at the page.", "改了列表接口要重启开发服务，页面才拿到新数据；先重启再看页面。"),
+        p("Times from the API can be null: check for that before you format one, or the page shows 1970.", "接口给的时间可能是空值：先判断再格式化，否则页面会显示 1970 年。"),
+    ];
+    notes::write(root, &crew.id, &member(1).id, Notes { notes: learned.map(|text| Note { at: iso(26), ..Note::new(text) }).into(), ..Default::default() })?;
+    // Of the whole talk, as if the lead's session had just ended.
+    handover::write(root, &crew.id, &Handover {
+        at: iso(25), upto: talk.len() as i64, upto_at: talk.last().map(|m| m.at.clone()).unwrap_or_default(), replaces: String::new(),
+        text: p("## What the owner wants\n- The note list shows when a note was last edited.\n\n## Jobs done\n- Last edit time in the list, on `zeno/note-edit-time`. Went back once: a note that was never edited showed \"1970\", now it shows no time. The tester passed it on the real page. Not pushed.\n\n## What you found out\n- A new field needs the backend first; the frontend cannot start before the endpoint returns it.",
+            "## 主人要什么\n- 笔记列表能看到最后编辑时间。\n\n## 做过的活\n- 列表显示最后编辑时间，分支 `zeno/note-edit-time`。打回过一次：从没编辑过的笔记显示成 1970 年，现在不显示。测试在真页面上通过。还没推送。\n\n## 摸清的情况\n- 要加新字段时后端先做，接口返回了前端才能开始。").into(),
     })?;
     for m in 0..crew.members.len() { crews::set_child(root, &crew.id, &member(m).id, &child_id(m))?; }
     Ok(())

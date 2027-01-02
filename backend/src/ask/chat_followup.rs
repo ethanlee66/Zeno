@@ -38,7 +38,7 @@ use crate::{
     },
     engines::{runners, verify::evidence},
     work::{crews, dispatch::{self, views}, dispatch_records as store, proposals, sessions::settle},
-    ask::chat::{self, ChatTicket, Dispatched},
+    ask::{chat::{self, ChatTicket, Dispatched}, crew_handover, crew_notes},
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -114,6 +114,7 @@ pub fn ask_sync(root: &Path, body: &Value, ticket: &ChatTicket) -> Http {
 pub(crate) fn turn_ended(root: &Path, log: &RunLog) {
     queue::after_run(root, log);
     after_run(root, &log.session_id);
+    crew_handover::after_turn(root, &log.session_id);
 }
 
 /// Turns the follow-up channel on for `root` (server start): repairs the records, then settles the reports a restart
@@ -356,6 +357,7 @@ fn run_followups(root: &Path, sid: &str, now: Option<DateTime<Utc>>) {
     #[cfg(test)]
     if with_index(root, |i| std::mem::take(&mut i.panic_next)) { panic!("test: follow-up run panics"); }
     let (start, mut delay) = (Instant::now(), Duration::from_millis(250));
+    let landed = |items: &[Dispatch]| { settle(root, items); crew_notes::learn_async(root, items); crew_handover::after_turn(root, sid); };
     loop {
         let Some(ready) = ready_batches(root, Some(sid), now.unwrap_or_else(Utc::now)).into_iter().next() else { return };
         if sid != MAIN_SESSION_ID && !chat_log::session_exists(root, sid) {
@@ -377,15 +379,15 @@ fn run_followups(root: &Path, sid: &str, now: Option<DateTime<Utc>>) {
                 mark_reported(root, &ready.items);
                 events::log_error(root, &format!("Dispatch report could not start (session={sid}, run={}): {e}", ready.run_id));
                 fallback(root, &ready, "", &i18n::t(root, "subagents.done.why.followup_failed", &[("error", &e)]));
-                settle(root, &ready.items);
+                landed(&ready.items);
             }
             Dispatched::Ran { error: Some(e), .. } => {
                 events::log_error(root, &format!("Dispatch report turn failed (session={sid}, run={}): {e}", ready.run_id));
                 fallback(root, &ready, "", &i18n::t(root, "subagents.done.why.followup_failed", &[("error", &e)]));
-                settle(root, &ready.items);
+                landed(&ready.items);
             }
             Dispatched::Ran { error: None, .. } => {
-                settle(root, &ready.items);
+                landed(&ready.items);
                 events::log(root, &format!("Dispatch report sent (session={sid}, run={}, items={}, open={})", ready.run_id, ready.items.len(), ready.still_open));
             }
         }

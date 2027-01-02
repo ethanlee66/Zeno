@@ -1,11 +1,12 @@
 {
-  "_comment": "Crews of Ask Zeno (docs/design/crews.md). Zeno writes config/crews.json (gitignored) itself; chat_session and child_id are its own. kind: build changes code, check only runs checks and ends with a verdict.",
+  "_comment": "Crews of Ask Zeno (docs/design/crews.md). Zeno writes config/crews.json (gitignored) itself; chat_session and child_id are its own. kind: build changes code, check only runs checks and ends with a verdict, look only investigates. other_repos: further repositories of the same workspace, can be left out.",
   "crews": [
     {
       "id": "shop",
       "name": "Shop",
       "workspace": "work",
       "repo": "/path/to/shop",
+      "other_repos": ["/path/to/shop-site"],
       "chat_session": "s_0123456789ab",
       "logo": "",
       "brief": "",

@@ -1,5 +1,5 @@
 import type { Crew, CrewChange, CrewDelivery, CrewMember, CrewMemberKind } from "../../../crewTypes";
-import type { ChatSessionSummary, ChildView } from "../../../types";
+import type { ChatSessionSummary, ChildView, DomainRepo } from "../../../types";
 import { childrenSummary, childStatus, isWorking, type TopicStatus } from "../childTopics";
 
 export interface MemberRow {
@@ -60,25 +60,44 @@ export function crewNews(row: CrewRow): { member: MemberRow; mark: NonNullable<R
   return marked.sort((a, b) => NEWS.indexOf(a.mark.status) - NEWS.indexOf(b.mark.status))[0] ?? null;
 }
 
-/** What can be handed over, or was, under the lead's last reply; nothing while anyone is at work on something else. */
-export function deliveryOf(lead: ChatSessionSummary | undefined, streaming: boolean): CrewDelivery | null {
-  const delivery = lead?.crew?.delivery;
-  if (!delivery || streaming || lead.running) return null;
-  return delivery.sent || !lead.children?.some((c) => c.member && isWorking(c.state)) ? delivery : null;
+/** What can be handed over, or was, under the lead's last reply; what was not yet is left out while anyone changes or checks code. */
+export function deliveriesOf(lead: ChatSessionSummary | undefined, streaming: boolean): CrewDelivery[] {
+  const all = lead?.crew?.deliveries ?? [];
+  if (!all.length || streaming || lead?.running) return [];
+  // Who pushes one repository is at work on nothing else.
+  const pushing = new Set(all.filter((d) => d.sent?.running).map((d) => d.member_id));
+  return lead?.children?.some((c) => c.member && c.member.kind !== "look" && isWorking(c.state) && !pushing.has(c.member.id)) ? all.filter((d) => d.sent) : all;
+}
+
+/** A repository is called like its directory. */
+export const repoName = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+/** A crew is only made for repositories the owner registered, not for what a scan found. */
+export const isRegisteredGit = (r: DomainRepo): boolean => r.is_git && r.exists && r.source !== "sources_scan";
+/** The repositories of its workspace that the crew can have as well, as the server checks it. */
+export function addableRepos(crew: Crew, repos: DomainRepo[]): DomainRepo[] {
+  const own = [crew.repo, ...(crew.other_repos ?? [])], names = new Set(own.map((p) => repoName(p).toLowerCase()));
+  return own.length >= REPOS_MAX ? [] : repos.filter((r) => isRegisteredGit(r) && !own.includes(r.path) && !names.has(repoName(r.path).toLowerCase()));
 }
 
 /** What was changed in a profile and not saved yet: of the members only what was touched, as they also learn from their chats. Null: removed. */
 export type MemberPatch = Partial<Pick<CrewMember, "name" | "duty" | "logo">> | null;
-export type CrewPatch = Partial<Pick<Crew, "name" | "logo" | "brief">> & { members?: Record<string, MemberPatch> };
+export type CrewPatch = Partial<Pick<Crew, "name" | "logo" | "brief" | "other_repos">> & { members?: Record<string, MemberPatch> };
 
 /** The crew as its profile shows it. */
 export function withPatch(crew: Crew, { members = {}, ...fields }: CrewPatch = {}): Crew {
   return { ...crew, ...fields, members: crew.members.flatMap((m) => (members[m.id] === null ? [] : [{ ...m, ...members[m.id] }])) };
 }
 
+/** Of a list only what is in it counts; one that is missing is empty. */
+const isSame = (a: unknown, b: unknown): boolean => {
+  const sorted = (list: unknown) => JSON.stringify([...((list ?? []) as string[])].sort());
+  return Array.isArray(a) || Array.isArray(b) ? sorted(a) === sorted(b) : a === b;
+};
+const trimmed = (value: unknown) => (typeof value === "string" ? value.trim() : value);
+
 /** `patch` with `change` on top. A field put back to what is saved is no longer touched: it would undo what is learned later. */
 export function edited(crew: Crew, { members: touched = {}, ...fields }: CrewPatch = {}, { members: changed = {}, ...rest }: CrewPatch): CrewPatch {
-  const differing = <T extends object>(from: T, to: Partial<T>) => Object.fromEntries(Object.entries(to).filter(([key, value]) => value !== from[key as keyof T])) as Partial<T>;
+  const differing = <T extends object>(from: T, to: Partial<T>) => Object.fromEntries(Object.entries(to).filter(([key, value]) => !isSame(value, from[key as keyof T]))) as Partial<T>;
   const members = crew.members.flatMap((m): Array<[string, MemberPatch]> => {
     const now = m.id in changed ? changed[m.id] && { ...touched[m.id], ...changed[m.id] } : touched[m.id];
     return now === undefined ? [] : [[m.id, now && differing<CrewMember>(m, now)]];
@@ -96,7 +115,7 @@ export function withoutLook(patch: CrewPatch, memberId: string | null): CrewPatc
 
 /** What has to be saved of `patch`, field by field; null when nothing differs. */
 export function unsaved(crew: Crew, patch: CrewPatch = {}): CrewChange | null {
-  const differs = <T extends object>(from: T, to: Partial<T>) => Object.entries(to).filter(([key, value]) => String(value).trim() !== String(from[key as keyof T]).trim());
+  const differs = <T extends object>(from: T, to: Partial<T>) => Object.entries(to).filter(([key, value]) => !isSame(trimmed(value), trimmed(from[key as keyof T])));
   const { members: touched = {}, ...fields } = patch;
   const known = crew.members.filter((m) => m.id in touched);
   const members = known.flatMap((m) => {
@@ -109,7 +128,7 @@ export function unsaved(crew: Crew, patch: CrewPatch = {}): CrewChange | null {
 }
 
 /** The server's limits. */
-export const NAME_MAX = 20, DUTY_MAX = 2000, MEMBERS_MAX = 8;
+export const NAME_MAX = 20, DUTY_MAX = 2000, MEMBERS_MAX = 8, REPOS_MAX = 8;
 
 /** A name is the one thing that cannot be empty. */
 export const isComplete = (crew: Crew): boolean => [crew, ...crew.members].every((x) => Boolean(x.name.trim()));

@@ -14,7 +14,7 @@ import type { ToastFn } from "../../../utils/useTodoActions";
 import { FieldError } from "../../FormBits";
 import { Button, Dialog, DialogContent, DialogTitle, Input, Select, Skeleton } from "../../ui";
 import { freshLook, leadLook, leadLooks, memberLook } from "./crewLooks";
-import { NAME_MAX, type CrewRow, type MemberRow } from "./crewRows";
+import { isRegisteredGit, NAME_MAX, type CrewRow, type MemberRow } from "./crewRows";
 import { LOOK_DIALOG, LookPicker } from "./LookPicker";
 
 interface Choice { key: string; workspace: DomainId; repo: DomainRepo }
@@ -27,7 +27,7 @@ function useRepoChoices() {
   usePolling(async (signal) => {
     try {
       const lists = await Promise.all(domains.list.map(async (d) => (await fetchDomainRepos(d.id)).repos
-        .filter((r) => r.is_git && r.exists && r.source !== "sources_scan")
+        .filter(isRegisteredGit)
         .map((repo): Choice => ({ key: `${d.id}|${repo.path}`, workspace: d.id, repo }))));
       if (!signal.aborted) { setChoices(lists.flat()); setFailed(null); }
     } catch (err) {

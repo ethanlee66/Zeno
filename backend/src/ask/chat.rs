@@ -38,6 +38,7 @@ pub use runs::{ChatTicket, cancel_run, cancel_session_run_with, steer_run};
 pub use sessions::{
     delete_session, get_session, list_sessions, main_history, pin_session, rename_session,
 };
+pub(crate) use history::transcript;
 pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_queued};
 pub(crate) use sessions::topic_domain;
 use cli::run_local_cli;
@@ -51,6 +52,8 @@ const MAX_TOOL_TURNS: usize = 4;
 const RETRIEVAL_MAX_CHARS: usize = 6000;
 const HISTORY_MAX_CHARS: usize = 8000;
 const HISTORY_MSG_MAX_CHARS: usize = 2000;
+/// Messages a Fast Brain turn sees of the conversation: it has no session of its own.
+pub(crate) const FAST_HISTORY_RECORDS: usize = 12;
 /// Stored on a turn the owner handed to a task session mid-run (`POST /api/chat/handoff_session`).
 pub const HANDOFF_NOTE: &str = "已转到后台继续做，做完会在这里汇报";
 const HANDOFF_STEP_LINES: usize = 40;

@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, sync::Arc};
 
 pub(super) const HISTORY_MIN_CHARS: usize = 2000;
+/// Messages told along with a handover, also when it covers them: "go on" still has to refer to something.
+const HANDOVER_RECORDS: usize = 8;
 const CONTEXT_BUDGET_CHARS: usize = 24_000;
 
 #[derive(Default)]
@@ -92,6 +94,15 @@ fn cli_resumed_turn_prompt(main_events: &str, retrieval: &str, permission_rules:
 
 pub(super) fn session_title(ctx: &TurnCtx) -> String {
     if ctx.session.title.trim().is_empty() { format!("问 Zeno ({})", ctx.session_id) } else { ctx.session.title.clone() }
+}
+
+/// Records, characters and characters per message of the history in the full prompt. An engine only gets that prompt
+/// when it has no session to go on with, so this is all it will know of the conversation. Short (`short` characters)
+/// where that is enough: the main session has a summary, a scheduled run starts anew on purpose, and a turn from
+/// outside never resumes.
+pub(super) fn history_limits(ctx: &TurnCtx, short: usize) -> (usize, usize, usize) {
+    let enough = ctx.is_main || ctx.is_external_channel || ctx.scoped_history || matches!(ctx.timing, Timing::Scheduled(_));
+    if ctx.rewound || !enough { (rewind::HISTORY_RECORDS, rewind::HISTORY_CHARS, rewind::HISTORY_MSG_CHARS) } else { (8, short, HISTORY_MSG_MAX_CHARS) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -217,6 +228,7 @@ fn run_task_runner_chat(
     let ok_for_usage = out.as_ref().is_ok_and(|o| o.ok && !o.cancelled);
     let turn_usage = out.as_ref().map(|o| o.usage.clone()).unwrap_or_default();
     st.usage_total.add(&turn_usage);
+    st.context_usage = out.as_ref().ok().and_then(|o| o.context_usage.clone());
     if let Ok(ref res) = out
         && let Some(rm) = res.resolved_model.as_deref().filter(|m| !m.trim().is_empty())
     {
@@ -306,15 +318,17 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
         && resume_ctx_compatible)
     .then(|| ctx.session.native_session_id.clone())
     .flatten()
-    .filter(|s| !s.trim().is_empty());
+    .filter(|s| !s.trim().is_empty())
+    .filter(|s| ctx.handover.as_ref().is_none_or(|h| h.replaces != *s));
 
     let remaining = CONTEXT_BUDGET_CHARS.saturating_sub(ctx.system.chars().count());
-    let (records, chars, per_message) = if ctx.rewound { (rewind::HISTORY_RECORDS, rewind::HISTORY_CHARS, rewind::HISTORY_MSG_CHARS) }
-        else { (8, (remaining * 2 / 3).clamp(HISTORY_MIN_CHARS, HISTORY_MAX_CHARS), HISTORY_MSG_MAX_CHARS) };
+    let short = (remaining * 2 / 3).clamp(HISTORY_MIN_CHARS, HISTORY_MAX_CHARS);
+    let (records, chars, per_message) = history_limits(ctx, short);
+    let records = ctx.handover.as_ref().map_or(records, |h| records.min(h.since.max(HANDOVER_RECORDS)));
     let window = history_window_indexed(ctx.loc, &ctx.convo_messages, records, chars, per_message);
     let earlier_docs = if resume_id.is_some() { vec![] } else { window_documents(root, ctx, &window) };
-    let history_text = window.into_iter().map(|(_, r, c)| format!("{r}: {c}")).collect::<Vec<_>>().join("\n\n");
-    let retrieval = if ctx.followup.is_some() { String::new() } else { retrieval_block_capped(root, &ctx.domain, &ctx.user_msg, remaining.saturating_sub(history_text.chars().count()).clamp(1500, RETRIEVAL_MAX_CHARS),
+    let history_text = ctx.handover.iter().map(|h| h.block.clone()).chain(window.into_iter().map(|(_, r, c)| format!("{r}: {c}"))).collect::<Vec<_>>().join("\n\n");
+    let retrieval = if ctx.followup.is_some() { String::new() } else { retrieval_block_capped(root, &ctx.domain, &ctx.user_msg, remaining.saturating_sub(history_text.chars().count().min(short)).clamp(1500, RETRIEVAL_MAX_CHARS),
         crate::setup::setup_tools::is_webhook_chat_session(root, &ctx.session_id)) };
     // This turn's attachments plus (when not natively resuming) the window's earlier documents, copied into a private per-run dir.
     let to_stage: Vec<StoredAttachment> = ctx.attachments.iter().chain(&earlier_docs).cloned().collect();

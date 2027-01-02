@@ -37,7 +37,7 @@ pub(crate) fn add(root: &Path, crew: &str, member: &str, asked: &str, answer: &s
     util::write_typed(&path(root, crew, member), &File { lines })
 }
 
-/// Of one member, or of the whole crew. A later crew may get the same id.
+/// Of one member, or everything kept of the whole crew. A later crew may get the same id.
 pub(super) fn forget(root: &Path, crew: &str, member: Option<&str>) {
     let _ = match member { Some(m) => std::fs::remove_file(path(root, crew, m)), None => std::fs::remove_dir_all(dir(root, crew)) };
 }

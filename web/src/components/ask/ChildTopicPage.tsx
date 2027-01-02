@@ -98,7 +98,7 @@ interface SessionViewProps {
   plan: PlanTopic | null;
   /** In the empty message box. */
   hint?: string;
-  /** Of a crew's member. Its worktree is the crew's: the changes are those of the branch, and never the checker's. */
+  /** Of a crew's member. Its worktree is the crew's: the changes are those of the branch, and never those of one that only checks or investigates. */
   member?: MemberPage;
   onOpenMessage: ChildTopicPageProps["onOpenMessage"];
   onChanged: () => void;
@@ -108,7 +108,7 @@ interface SessionViewProps {
 
 /** The agent session of a child topic: the same thread and message box as in the to-do workbench. */
 function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, hint, member, onOpenMessage, onChanged, onToast, frame }: SessionViewProps) {
-  const memberKind = member?.kind;
+  const memberKind = member?.kind, changesNothing = memberKind === "check" || memberKind === "look";
   const t = useT().ask.topics;
   const { repos } = useDomainRepos(todoId ? domain : undefined);
   // Same key as the workbench: a to-do has one unsent message, wherever it is written.
@@ -127,7 +127,7 @@ function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, hi
   const reclaimed = !todoId && Boolean(latest?.receipt?.workspace_reclaimed_at);
   const idle = !session.effectiveRunning && !session.sending && !session.stopping;
 
-  return frame({ running: session.effectiveRunning, stop: () => void session.handleStop(), latest, changesButton: changes.available && memberKind !== "check" && <ChangesButton changes={changes} /> }, (
+  return frame({ running: session.effectiveRunning, stop: () => void session.handleStop(), latest, changesButton: changes.available && !changesNothing && <ChangesButton changes={changes} /> }, (
     <>
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6">
         <div ref={contentRef} className={cn("mx-auto space-y-5", WIDTH)}>
@@ -143,7 +143,7 @@ function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, hi
               editableProposalId={session.editableProposalId} onEditTurn={session.editTurn} editDisabled={!idle} editedTurn={session.editedTurn} cutTurn={session.cutTurn}
             />
           )}
-          {memberKind !== "check" && <ChangesRow changes={changes} onBranch={memberKind === "build"} />}
+          {!changesNothing && <ChangesRow changes={changes} onBranch={memberKind === "build"} />}
           {session.proposalsLoaded && !hasSession && pending.length === 0 && <Notice>{t.neverRan}</Notice>}
           {pending.map((d) => <PendingDispatch key={d.id} dispatch={d} />)}
           <SessionQueuedMessages domain={domain} session={session} />

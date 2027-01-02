@@ -62,7 +62,8 @@ pub fn dispatch_tool(loc: Locale) -> Tool {
     }}}), &["items"])
 }
 
-/// [`dispatch_tool`] in the topic of a crew's lead: an item may also name one of its members.
+/// [`dispatch_tool`] in the topic of a crew's lead: an item may also name one of its members and a repository. The same
+/// for every crew: an engine that stays alive reads its tools once, and the crew may get another repository later.
 fn lead_dispatch_tool(loc: Locale) -> Tool {
     let mut tool = dispatch_tool(loc);
     let d = |key: &str| prompts::text(loc, &format!("ctool.zeno_dispatch.{key}"));
@@ -73,15 +74,16 @@ fn lead_dispatch_tool(loc: Locale) -> Tool {
     item.insert("member".into(), json!({"type": "string", "description": d("member")}));
     item.insert("acceptance".into(), acceptance);
     item.insert("job_id".into(), json!({"type": "string", "description": d("job_id")}));
+    item.insert("repo".into(), json!({"type": "string", "description": d("member_repo")}));
     tool
 }
 /// `zeno_crew`: what the owner says about the crew itself.
 fn crew_tool(loc: Locale) -> Tool {
     let d = |key: &str| prompts::text(loc, &format!("ctool.zeno_crew.{key}"));
     let text = |key: &str| json!({"type": "string", "description": d(key)});
-    tool(loc, CREW, json!({"brief": text("brief"), "members": {"type": "array", "description": d("members"), "items": {
+    tool(loc, CREW, json!({"brief": text("brief"), "add_repos": {"type": "array", "items": {"type": "string"}, "description": d("add_repos")}, "members": {"type": "array", "description": d("members"), "items": {
         "type": "object", "additionalProperties": false, "properties": {
-            "id": text("id"), "name": text("name"), "duty": text("duty"), "kind": {"type": "string", "enum": ["build", "check"], "description": d("kind")},
+            "id": text("id"), "name": text("name"), "duty": text("duty"), "kind": {"type": "string", "enum": ["build", "check", "look"], "description": d("kind")},
         },
     }}}), &[])
 }

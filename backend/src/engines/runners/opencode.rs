@@ -8,7 +8,7 @@ use super::{
     trim_opt, valid_model_token,
 };
 use crate::{
-    base::{events::redact, runtime, util::{Result, first_str, s}},
+    base::{events::redact, runtime, usage::ContextUsage, util::{Result, first_str, s}},
     data::{git_tools, records::runner::ManagedSessionMeta},
     engines::brain::providers::{self, opencode::{find_binary, runner_cfg}},
 };
@@ -161,6 +161,12 @@ pub(crate) fn parse_opencode_json(stdout: &str) -> (Option<String>, Option<Strin
     (session_id, text, last_err)
 }
 
+/// The tokens of the last step: it read the whole conversation. OpenCode does not say how much fits.
+fn context_usage(stdout: &str) -> Option<ContextUsage> {
+    stdout.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok()).filter(|d| d["type"] == "step_finish")
+        .find_map(|d| ContextUsage::new(d["part"]["tokens"]["total"].as_u64()?, 0))
+}
+
 pub fn execute_turn(
     root: &Path,
     meta: &ManagedSessionMeta,
@@ -208,6 +214,7 @@ pub fn execute_turn_with_env(
     if let Some(pf) = &prompt_file { let _ = fs::remove_file(pf); }
     let _ = fs::write(stderr_log, &out.stderr);
     let usage = providers::cli_usage("opencode", &out.stdout);
+    let context_usage = context_usage(&out.stdout);
     let resolved_model = meta.model.clone();
     let (session_id, text, parsed_err) = parse_opencode_json(&out.stdout);
     let fallback_text = text.or_else(|| {
@@ -224,6 +231,7 @@ pub fn execute_turn_with_env(
             assistant_text: fallback_text,
             error: None,
             usage,
+            context_usage,
             resolved_model,
         });
     }
@@ -239,6 +247,7 @@ pub fn execute_turn_with_env(
             assistant_text: fallback_text,
             error: Some(format!("opencode run 失败（exit {}）：{detail}", out.code)),
             usage,
+            context_usage,
             resolved_model,
         });
     }
@@ -249,6 +258,7 @@ pub fn execute_turn_with_env(
         assistant_text: fallback_text,
         error: None,
         usage,
+        context_usage,
         resolved_model,
     })
 }
@@ -313,5 +323,18 @@ impl TaskRunner for OpenCodeRunner {
 
     fn stop_session(&self, root: &Path, session_id: &str) -> Result<Value> {
         managed_cli::stop_session(root, session_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_step_tells_how_full_the_session_is() {
+        let step = |total: u64| json!({"type": "step_finish", "part": {"tokens": {"total": total, "input": 5, "output": 1, "cache": {"read": 9}}}}).to_string();
+        let out = [step(20_000), step(22_648), json!({"type": "text", "part": {"text": "ok"}}).to_string()].join("\n");
+        assert_eq!(context_usage(&out), Some(ContextUsage { total_tokens: 22_648, max_tokens: 0, percentage: 0, auto_compact_threshold: None }));
+        assert_eq!(context_usage("{\"type\":\"text\"}"), None);
     }
 }

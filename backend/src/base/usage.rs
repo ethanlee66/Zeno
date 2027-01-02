@@ -22,7 +22,7 @@ pub struct TokenUsage {
     pub calls: u32,
 }
 
-/// Live context-window occupancy reported by `claude`'s `get_context_usage` control RPC.
+/// How full an engine session is, as the engine reports it. `max_tokens` 0: it does not say how much fits.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextUsage {
     pub total_tokens: u64,
@@ -30,6 +30,14 @@ pub struct ContextUsage {
     pub percentage: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact_threshold: Option<u64>,
+}
+
+impl ContextUsage {
+    /// `None`: nothing was reported yet.
+    pub fn new(total_tokens: u64, max_tokens: u64) -> Option<Self> {
+        let percentage = (total_tokens * 100).checked_div(max_tokens).unwrap_or(0).min(100) as u8;
+        (total_tokens > 0).then_some(Self { total_tokens, max_tokens, percentage, auto_compact_threshold: None })
+    }
 }
 
 fn n(v: &Value) -> u64 { v.as_u64().or_else(|| v.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64)).unwrap_or(0) }

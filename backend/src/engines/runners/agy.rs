@@ -259,6 +259,7 @@ fn try_execute_turn_acp(
                 assistant_text,
                 error,
                 usage: res.usage,
+                context_usage: res.context_usage,
                 resolved_model: res.resolved_model.or_else(|| meta.model.clone()),
             })
         }
@@ -344,6 +345,7 @@ pub fn execute_turn(
             assistant_text: parsed.text,
             error: None,
             usage,
+            context_usage: None,
             resolved_model,
         });
     }
@@ -359,6 +361,7 @@ pub fn execute_turn(
             assistant_text: parsed.text,
             error: Some(format!("agy 执行失败（exit {}）：{detail}", out.code)),
             usage,
+            context_usage: None,
             resolved_model,
         });
     }
@@ -371,6 +374,7 @@ pub fn execute_turn(
             assistant_text: parsed.text,
             error: Some(format!("agy 未返回最终结果（exit {}）", out.code)),
             usage,
+            context_usage: None,
             resolved_model,
         });
     }
@@ -383,6 +387,7 @@ pub fn execute_turn(
             assistant_text: parsed.text,
             error: Some(TURN_TIMED_OUT.into()),
             usage,
+            context_usage: None,
             resolved_model,
         });
     }
@@ -405,6 +410,7 @@ pub fn execute_turn(
             assistant_text: None,
             error: Some(error),
             usage,
+            context_usage: None,
             resolved_model,
         });
     }
@@ -415,6 +421,7 @@ pub fn execute_turn(
         assistant_text: parsed.text,
         error: None,
         usage,
+        context_usage: None,
         resolved_model,
     })
 }

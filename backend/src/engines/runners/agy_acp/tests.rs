@@ -52,6 +52,7 @@ for line in sys.stdin:
     elif m == "session/list":
         send({{"jsonrpc":"2.0","id":mid,"result":{{"sessions":[]}}}})
     elif m == "session/new":
+        open({cnt:?} + ".new", "a").write("new\n")
         send({{"jsonrpc":"2.0","id":mid,"result":{{"sessionId":"acp-sess-1","models":{{"currentModelId":"gemini-4-neon-high"}}}}}})
     elif m == "session/resume":
         send({{"jsonrpc":"2.0","id":mid,"result":{{"sessionId":p["sessionId"],"models":{{"currentModelId":"gemini-4-neon-high"}}}}}})
@@ -67,6 +68,8 @@ for line in sys.stdin:
         send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":{{"sessionUpdate":"agent_thought_chunk","content":{{"type":"text","text":"thinking..."}}}}}}}})
         send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":{{"sessionUpdate":"tool_call","toolCallId":"tc-1","name":"call_mcp_tool","args":{{"ServerName":"zeno","ToolName":"zeno_list_todos","Arguments":{{"domain":"work"}}}},"status":"in_progress"}}}}}})
         send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":{{"sessionUpdate":"tool_call_update","toolCallId":"tc-1","name":"call_mcp_tool","status":"completed","rawOutput":"ok-list"}}}}}})
+        for used in (20618, 21000, 0):
+            send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":{{"sessionUpdate":"usage_update","used":used,"size":1048576}}}}}})
         for piece in (f"turn-{{turn}}", "\n\n", "- ok"):
             send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":sid,"update":{{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{{"type":"text","text":piece}}}}}}}})
         send({{"jsonrpc":"2.0","id":mid,"result":{{"stopReason":"end_turn","usage":{{"inputTokens":100,"outputTokens":20,"cachedReadTokens":50,"cachedWriteTokens":0,"totalTokens":120}}}}}})
@@ -115,6 +118,7 @@ fn persistent_acp_reuses_single_process_streams_thinking_tools_and_resumes() {
     assert_eq!(sink1.starts, vec![("tc-1".into(), "zeno_list_todos".into())]);
     assert_eq!(sink1.dones, vec![("tc-1".into(), true, "ok-list".into())]);
     assert_eq!((r1.usage.input_tokens, r1.usage.output_tokens, r1.usage.cache_read_tokens), (50, 20, 50));
+    assert_eq!(r1.context_usage, ContextUsage::new(21_000, 1_048_576), "the newest report that is not empty");
 
     // Second turn resumes the same session on the SAME warm process (boot count stays 1).
     let mut sink2 = TestSink::default();
@@ -143,6 +147,14 @@ fn persistent_acp_reuses_single_process_streams_thinking_tools_and_resumes() {
     assert_eq!(fs::read_to_string(&cnt_file).unwrap().lines().count(), 1, "must reuse warm ACP process");
     let config = fs::read_to_string(r.join("boots.log.config")).unwrap();
     assert_eq!(config.lines().collect::<Vec<_>>(), ["model=gemini-4-neon", "thought_level=medium", "model=gemini-4-carbon", "thought_level=high"]);
+
+    // A turn that resumes nothing gets a session of its own, although the process still holds the last one.
+    let req = AcpTurnRequest {
+        profile: Profile::Standard, cwd: r.to_path_buf(), additional_dirs: vec![], mcp_servers: vec![], resume_session_id: None, model: None, effort: None,
+        prompt: "hello 3".into(), images: vec![], cancel: None, timeout: Some(Duration::from_secs(10)), raw_log_path: None,
+    };
+    execute_turn(r, &bin, &req, &mut TestSink::default()).unwrap();
+    assert_eq!((fs::read_to_string(&cnt_file).unwrap().lines().count(), fs::read_to_string(r.join("boots.log.new")).unwrap().lines().count()), (1, 2));
 
     shutdown_all();
 }

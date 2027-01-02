@@ -66,17 +66,17 @@ Zeno can do something at a later time or regularly: every day, on chosen weekday
 
 ## Crews
 
-A crew is a permanent team for one repository: a lead you talk to, and members that do the work. Switch to **Bots** at the top of the list and press **New crew**: pick a look, a name and the repository (it must be a registered Git repository), and the lead's chat opens.
+A crew is a permanent team for a repository, or for a few that belong together: a lead you talk to, and members that do the work. Switch to **Bots** at the top of the list and press **New crew**: pick a look, a name and the repository (it must be a registered Git repository), and the lead's chat opens.
 
 - Under **Bots** a crew stands in one line: point at a member to see who it is, click to open it. A member keeps drawing while it works, is a question mark when it waits for you and an exclamation mark when it failed. The arrow on the right unfolds the crew into one row per member, with names.
 - Add a member with **+** at the end of the line: a look and a name are enough. Or tell the lead, for example "add someone for the backend". Nobody is added unless you ask; one member is enough.
-- Say in the member's chat what it is responsible for. It notes that at once; to change it, just say so again. "You only test, don't change code" makes it a member that only checks.
+- Say in the member's chat what it is responsible for. It notes that at once; to change it, just say so again. "You only test, don't change code" makes it a member that only checks; "you only look into problems" one that only investigates, which it can do while the others work on something else.
 
 - Tell the lead what you want. It lines up the steps, and the members do them one after another on one shared branch.
 - If a check fails, the lead sends the work back to the member who can fix it, at most twice per member; then it asks you.
 - When the job is done the lead reports. **Open PR** asks the member that changed the code last to push the branch and open a PR, after you confirm; it never merges. **See changes** opens the diff. Nothing is pushed before you press the button or ask for it in that member's thread.
 - Click a member to follow its work, or to give it something to do directly; the lead reports that too. While another step of the job is running, wait for it to finish first.
-- **Profile** shows the look, name and duty of each member, and the lead's requirements for every job; you can edit them there too. Members are removed in the lead's profile.
+- **Profile** shows the look, name and duty of each member, and the lead's requirements for every job; you can edit them there too. Members are removed in the lead's profile, and more repositories of the workspace are added there.
 - Right-click the lead to rename or delete the crew. Deleting cancels the steps that have not started; the chat and its child threads stay as ordinary ones.
 
 ## Models

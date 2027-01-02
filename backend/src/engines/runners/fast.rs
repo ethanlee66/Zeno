@@ -301,6 +301,7 @@ pub fn execute_turn(
                 assistant_text: partial,
                 error: None,
                 usage: total_usage,
+                context_usage: None,
                 resolved_model: Some(resolved_model),
             });
         }
@@ -319,6 +320,7 @@ pub fn execute_turn(
                     assistant_text: (!final_text.trim().is_empty()).then_some(final_text),
                     error: None,
                     usage: total_usage,
+                    context_usage: None,
                     resolved_model: Some(resolved_model),
                 });
             }
@@ -345,6 +347,7 @@ pub fn execute_turn(
         assistant_text: Some(final_text),
         error: None,
         usage: total_usage,
+        context_usage: None,
         resolved_model: Some(resolved_model),
     })
 }

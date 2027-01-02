@@ -9,7 +9,7 @@ use super::{
     trim_opt,
 };
 use crate::{
-    base::{events, prompts, runtime, usage::TokenUsage, util::{self, first_str, first_text, s}},
+    base::{events, prompts, runtime, usage::{ContextUsage, TokenUsage}, util::{self, first_str, first_text, s}},
     engines::brain::providers,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
@@ -176,6 +176,7 @@ pub struct AcpTurnResult {
     pub cancelled: bool,
     pub timed_out: bool,
     pub usage: TokenUsage,
+    pub context_usage: Option<ContextUsage>,
 }
 
 #[derive(Clone, Debug)]
@@ -470,6 +471,7 @@ fn run_turn(
     let mut started_tools: HashSet<String> = HashSet::new();
     let mut finished_tools: HashSet<String> = HashSet::new();
     let mut usage = TokenUsage::default();
+    let mut context_usage = None;
 
     let mut handle_update = |doc: Value| {
         if let Some(f) = raw_log.as_mut() { let _ = writeln!(f, "{doc}"); }
@@ -515,6 +517,8 @@ fn run_turn(
                 }
             }
             "usage_update" => {
+                let n = |k: &str| upd[k].as_u64().unwrap_or(0);
+                context_usage = ContextUsage::new(n("used"), n("size")).or(context_usage.take());
                 let tu = &upd["_meta"]["antigravity"]["turnUsage"];
                 if tu.is_object() {
                     let parsed = parse_acp_usage(tu);
@@ -567,6 +571,7 @@ fn run_turn(
         cancelled: stop.cancelled,
         timed_out: stop.timed_out,
         usage,
+        context_usage,
     })
 }
 

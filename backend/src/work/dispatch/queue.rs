@@ -127,7 +127,10 @@ fn start(root: &Path, id: &str) {
     let scope = scope_of(root, &d);
     if let Some(why) = target_refusal(root, scope.as_ref()) { return hooks::not_started(root, id, &why); }
     let sent = match &scope {
-        Some(scope) => sessions::send_as(root, scope, &body_of(root, scope, &d), Origin::Dispatch(id)),
+        Some(scope) => {
+            if let (Some(_), Some(pid)) = (&d.crew, scope.proposal_id()) { crews::show(root, &d.child_id, pid); }
+            sessions::send_as(root, scope, &body_of(root, scope, &d), Origin::Dispatch(id))
+        }
         None => create(root, &d),
     };
     let why = match sent {
@@ -151,11 +154,12 @@ fn create(root: &Path, d: &Dispatch) -> Result<Http> {
     let child = store::child(root, &d.child_id).ok_or("child topic is gone")?;
     let new = d.new.clone().ok_or("no session to continue")?;
     let loc = crate::base::runtime::locale(root);
-    // The members of a crew's job share the code of its first session.
+    // The members of a crew's job share the code of its first session in the same repository.
     let job = d.crew.as_ref().map(|step| crews::of_job(root, &step.job_id)).unwrap_or_default();
-    let shared = crews::job_dir(root, &job)?;
-    // A plan is asked for once per job, and never of a member that only checks.
-    let design_settled = d.crew.as_ref().is_some_and(|c| c.check) || crews::code_begun(root, &job);
+    let repo = new.repo.as_deref().unwrap_or_default();
+    let shared = crews::job_dir(root, &job, repo)?;
+    // A repository that wants a plan first gets one per job, and never from a member that changes nothing.
+    let design_settled = d.crew.as_ref().is_some_and(|c| !c.builds()) || crews::code_begun(root, &job, repo);
     let mut prompt = prompts::tr(loc, "session.dispatch.lead", &[("instruction", &d.message)]);
     prompt.push_str(&folder_line(loc, &new));
     prompt.push_str(&crews::first_block(root, loc, d));

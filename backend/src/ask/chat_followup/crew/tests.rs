@@ -11,6 +11,8 @@ use crate::{
 use std::{cell::Cell, fs, process::Command, thread::JoinHandle};
 
 const MEMBERS: [(&str, &str, &str, &str); 3] = [("backend", "后端", "build", "后端代码、接口和数据库"), ("frontend", "前端", "build", "前端代码和界面"), ("tester", "测试", "check", "检查命令与真页面验收")];
+mod places;
+
 const CHECKS: [&str; 3] = ["接口有测试", "页面能打开", "文案正确"];
 
 struct Env { _tmp: tempfile::TempDir, root: PathBuf, crew: Crew, clock: Cell<i64> }
@@ -38,7 +40,7 @@ impl Env {
     /// What a turn of the lead dispatches: a turn of its own each time.
     fn turn(&self, job: Option<&str>, auto: bool, items: &[Value]) -> Vec<Value> {
         let run_id = format!("r_{}", util::sha256(format!("{items:?}{:?}", Instant::now()), 16));
-        let crew = Some(CrewTurn { crew_id: self.crew.id.clone(), job_id: job.map(str::to_string), auto, direct: false });
+        let crew = Some(CrewTurn { crew_id: self.crew.id.clone(), job_id: job.map(str::to_string), auto, ..Default::default() });
         let g = chat_turns::register(TurnBinding { session_id: self.lead().into(), run_id, domain: "work".into(), todo_id: None, origin: "console".into(), crew }, None);
         dispatch::dispatch(&self.root, &g.nonce, items).unwrap().into_iter().map(|o| o.result).collect()
     }
@@ -52,9 +54,14 @@ impl Env {
     fn session(&self, d: &Dispatch) -> ActionProposal { views::session(&self.root, d).expect("session") }
     /// Ends the turn of the one member at work: it says `reply` and commits `file`.
     fn work(&self, member: &str, reply: &str, file: Option<&str>) -> Dispatch {
-        let mut now = self.running();
-        assert_eq!(now.iter().map(|d| d.crew.as_ref().unwrap().member_id.as_str()).collect::<Vec<_>>(), [member], "exactly one at work");
-        let d = now.remove(0);
+        assert_eq!(self.busy(), [member], "exactly one at work");
+        self.finish(member, reply, file)
+    }
+    /// The members at work.
+    fn busy(&self) -> Vec<String> { self.running().into_iter().map(|d| d.crew.unwrap().member_id).collect() }
+    /// [`Env::work`] while others may be at work too.
+    fn finish(&self, member: &str, reply: &str, file: Option<&str>) -> Dispatch {
+        let d = self.running().into_iter().find(|d| d.crew.as_ref().unwrap().member_id == member).expect("at work");
         fs::write(self.root.join("reply"), json!(reply).to_string()).unwrap();
         fs::write(self.root.join("change"), file.unwrap_or_default()).unwrap();
         crate::tools::turn_host::run_worker(&self.root, d.runner_session_id.as_deref().unwrap()).unwrap();
@@ -82,10 +89,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// Workspace `work` with the repository `shop` and its crew; the follow-up channel is on.
 fn env() -> Env {
-    let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "is_default": true}]));
+    let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "is_default": true}, {"id": "side", "label": "Side"}]));
     let r = fs::canonicalize(tmp.path()).unwrap();
     fs::create_dir_all(r.join("prompts")).unwrap();
-    for name in ["shop", "other"] {
+    for name in ["shop", "other", "blog"] {
         let repo = r.join("code").join(name);
         fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
@@ -93,7 +100,7 @@ fn env() -> Env {
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-q", "-m", "init"]);
     }
-    write_repos(&r, json!(["shop", "other"].map(|n| json!({"workspace": "work", "name": n, "path": r.join("code").join(n).to_string_lossy()}))));
+    write_repos(&r, json!([("work", "shop"), ("work", "other"), ("side", "blog")].map(|(ws, n)| json!({"workspace": ws, "name": n, "path": r.join("code").join(n).to_string_lossy()}))));
     let bin = write_exec_script(&r, "bin/claude", &r#"#!/bin/sh
 n=$(ls 'ROOT/prompts' | wc -l | tr -d ' ')
 case "$*" in *--input-format*) IFS= read -r line; printf '%s' "$line" > "ROOT/prompts/$n" ;; *) cat > "ROOT/prompts/$n" ;; esac
@@ -124,6 +131,7 @@ fn a_job_runs_from_one_message_to_the_report_and_goes_back_once_by_itself() {
         sends(json!([{"member": "frontend", "message": "价格显示成空白，改成两位小数", "acceptance": CHECKS, "job_id": "j_made_up"}, step("tester")])), says("测试没通过，让前端返工"),
         says("做好了，打回过一次，尚未推送"),
     ]);
+    crew_api::amend_api(r, &json!({"id": e.crew.id, "brief": format!("先写测试，代码在 {}/server", e.crew.repo)})).unwrap();
     e.ask(e.lead(), "给商品页加上价格");
     assert_eq!(e.running().len(), 1, "{:?}", chat_messages(r, e.lead()));
     // The other steps wait, whatever the limit allows.
@@ -143,7 +151,7 @@ fn a_job_runs_from_one_message_to_the_report_and_goes_back_once_by_itself() {
     let shown: Vec<Value> = dispatch::views::spawn_rows(r, e.lead(), &be.run_id, |_| None).iter().map(|x| json!([x["member"]["id"], x["member"]["failed"]])).collect();
     assert_eq!(json!(shown), json!([["backend", false], ["frontend", false], ["tester", true]]));
     let lead = || chat::list_sessions(r, None).unwrap()["sessions"].as_array().unwrap().iter().find(|x| x["id"] == e.lead()).unwrap().clone();
-    let delivery = lead()["crew"]["delivery"].clone();
+    let delivery = lead()["crew"]["deliveries"][0].clone();
     assert!(delivery["member_id"] == "frontend" && delivery["proposal_id"] == json!(fe.proposal_id) && delivery["branch"] == json!(e.session(&fe).receipt.unwrap().branch), "{delivery}");
     assert!(lead()["children"].as_array().unwrap().iter().all(|c| c["member"]["failed"] == false), "{}", lead());
 
@@ -163,10 +171,14 @@ fn a_job_runs_from_one_message_to_the_report_and_goes_back_once_by_itself() {
     assert!(bad.verification.as_ref().is_some_and(|v| !v.code_changed), "{:?}", bad.verification);
     // What the members were told.
     assert!(e.prompt(0).contains("「shop」小队的后端"), "{}", e.prompt(0));
-    assert!(e.prompt(0).contains("提交到当前分支") && !e.prompt(0).contains("前一位的交接"));
+    assert!(e.prompt(0).contains("提交到当前分支") && !e.prompt(0).contains("前面各步的交接"));
     assert!(e.prompt(1).contains("接口加好了") && e.prompt(1).contains(untrusted::BEGIN), "{}", e.prompt(1));
     assert!(e.prompt(2).contains("verdict: pass") && e.prompt(2).contains("不改代码") && e.prompt(2).contains("页面加好了"));
+    for known in ["先写测试，代码在 server", "主人的原话", "给商品页加上价格", "接口加好了"] { assert!(e.prompt(2).contains(known), "{known}: {}", e.prompt(2)); }
     assert!(e.prompt(3).contains("两位小数") && e.prompt(3).contains(CHECKS[0]) && !e.prompt(3).contains("「shop」小队"));
+    // In its own session a member gets what is new: the steps after its last one, and no words the owner did not say now.
+    assert!(e.prompt(3).contains("价格是空白") && e.prompt(3).contains("先写测试") && !e.prompt(3).contains("接口加好了") && !e.prompt(3).contains("给商品页加上价格"), "{}", e.prompt(3));
+    assert!(steps.iter().map(|c| c.asked.as_deref()).eq([Some("给商品页加上价格"); 3].into_iter().chain([None; 2])), "{steps:?}");
     assert!(e.prompt(4).contains("verdict: pass"));
     // What the lead was told: its members on the owner's turn, the job and the first request in every report.
     for (n, wants) in [(0, vec!["给商品页加上价格", "`tester`", "job_id"]), (2, vec!["给商品页加上价格", "检查没通过", "价格是空白", "page.txt"]), (4, vec!["给商品页加上价格", "检查通过", "前端 1/2"])] {
@@ -185,10 +197,10 @@ fn open_pr_sends_words_that_authorize_it() {
     let server = e.model(vec![says("好了")]);
     e.work("backend", "好了", Some("one.txt"));
     let lead = || chat::list_sessions(r, None).unwrap()["sessions"].as_array().unwrap().iter().find(|x| x["id"] == e.lead()).unwrap().clone();
-    assert!(lead()["crew"]["delivery"].is_null(), "not before the check");
+    assert!(lead()["crew"]["deliveries"] == json!([]), "not before the check");
     e.work("tester", "都好\nverdict: pass", None);
     server.join().unwrap();
-    let to = lead()["crew"]["delivery"].clone();
+    let to = lead()["crew"]["deliveries"][0].clone();
     for locale in ["en", "zh-CN"] {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../web/src/i18n/{locale}/crews.ts"));
         let text = fs::read_to_string(&file).unwrap();
@@ -200,7 +212,7 @@ fn open_pr_sends_words_that_authorize_it() {
     }
     let p = crate::data::card_store::read_proposal(r, &s(&to["domain"]), &s(&to["proposal_id"])).unwrap().unwrap();
     assert!(crate::engines::runners::managed_cli::read_meta(r, &p.receipt.unwrap().session_id).unwrap().unwrap().release_ok);
-    assert_eq!(lead()["crew"]["delivery"]["sent"], json!({"running": true, "url": null}), "{}", lead());
+    assert_eq!(lead()["crew"]["deliveries"][0]["sent"], json!({"running": true, "url": null}), "{}", lead());
 
     // What came of it stays with the lead, until the member is told something else.
     let session = e.session(&e.rec(&store::dispatches(r).iter().find(|d| d.proposal_id.as_deref() == to["proposal_id"].as_str()).unwrap().id));
@@ -208,9 +220,9 @@ fn open_pr_sends_words_that_authorize_it() {
     fs::write(r.join("change"), "").unwrap();
     crate::tools::turn_host::run_worker(r, &session.receipt.unwrap().session_id).unwrap();
     e.tick();
-    assert_eq!(lead()["crew"]["delivery"]["sent"], json!({"running": false, "url": "https://code.example.com/team/shop/pull/7"}), "{}", lead());
+    assert_eq!(lead()["crew"]["deliveries"][0]["sent"], json!({"running": false, "url": "https://code.example.com/team/shop/pull/7"}), "{}", lead());
     assert_eq!(sessions::send_api(r, &json!({"domain": to["domain"], "proposal_id": to["proposal_id"], "message": "再改一下文案"})).unwrap().0, 200);
-    assert!(lead()["crew"]["delivery"].is_null());
+    assert!(lead()["crew"]["deliveries"] == json!([]));
 }
 
 #[test]
@@ -422,7 +434,7 @@ fn a_plan_is_reported_while_the_rest_waits_and_they_go_on_after_the_approval() {
 
 #[test]
 fn members_are_never_told_the_path_of_the_repository_itself() {
-    let own = |text: &str| crate::work::crews::in_own_copy("/code/shop", text);
+    let own = |text: &str| crate::work::crews::in_own_copy(&Crew { repo: "/code/shop".into(), ..Default::default() }, "/code/shop", text);
     assert_eq!(own("在 /code/shop 里改 /code/shop/server/main.js，不动 /code/shop-old/a.js"), "在 . 里改 server/main.js，不动 /code/shop-old/a.js");
     assert_eq!(own("cd /code/shop && npm test；目录 /code/shop/ 里"), "cd . && npm test；目录 ./ 里");
 
@@ -430,6 +442,55 @@ fn members_are_never_told_the_path_of_the_repository_itself() {
     let item = json!({"member": "backend", "message": format!("改 {}/server/main.js", env.crew.repo), "acceptance": [format!("{} 里检查通过", env.crew.repo), "接口有测试", "文案正确"]});
     let d = env.rec(&s(&env.turn(None, false, &[item])[0]["dispatch_id"]));
     assert_eq!((d.message.as_str(), d.new.unwrap().acceptance[0].as_str()), ("改 server/main.js", ". 里检查通过"));
+}
+
+#[test]
+fn a_member_is_told_the_rules_of_the_repository() {
+    let e = env(); let r = e.r();
+    let repo = Path::new(&e.crew.repo);
+    fs::write(repo.join("CLAUDE.md"), "提交前跑检查\n").unwrap();
+    fs::write(repo.join(".gitignore"), "AGENTS.md\nGEMINI.md\nCLAUDE.local.md\n").unwrap();
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", "rules"]);
+    fs::write(repo.join("AGENTS.md"), format!("接口写在 {}/server 里\n", e.crew.repo)).unwrap();
+    fs::write(repo.join("CLAUDE.local.md"), "\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("AGENTS.md", repo.join("GEMINI.md")).unwrap();
+    e.owner(&["backend"]);
+    let server = e.model(vec![says("好了")]);
+    e.work("backend", "好了", None);
+    server.join().unwrap();
+    let told = e.prompt(0);
+    assert!(told.contains("先读当前目录里的 `CLAUDE.md`，") && !told.contains("提交前跑检查"), "{told}");
+    assert!(told.contains("仓库的 AGENTS.md") && told.contains("接口写在 server 里") && !told.contains("仓库的 GEMINI.md") && !told.contains("仓库的 CLAUDE.local.md"), "{told}");
+    assert!(!told.contains(&e.crew.repo), "{told}");
+    // A repository without any says nothing.
+    for f in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] { let _ = fs::remove_file(repo.join(f)); }
+    let d = e.rec(&e.owner(&["frontend"])[0]);
+    assert!(!crews::first_block(r, i18n::Locale::ZhCn, &d).contains("照着做"));
+}
+
+#[test]
+fn a_long_job_hands_over_its_newest_results_and_the_first_and_last_words_of_the_owner() {
+    let e = env(); let r = e.r();
+    let said = ["先做商品页", "价格要两位小数", "再加库存"];
+    let mut ids: Vec<String> = vec![];
+    for (n, said) in said.iter().enumerate() {
+        let job = (n > 0).then(|| e.rec(&ids[0]).crew.unwrap().job_id);
+        let run_id = format!("r_said{n}");
+        let g = chat_turns::register(TurnBinding { session_id: e.lead().into(), run_id, domain: "work".into(), origin: "console".into(), crew: crews::lead::owner_turn(r, e.lead(), said), ..Default::default() }, None);
+        let items: Vec<Value> = (if n == 2 { vec!["tester"] } else { vec!["backend", "frontend"] }).into_iter().map(|m| { let mut i = step(m); if let Some(j) = &job { i["job_id"] = json!(j); } i }).collect();
+        ids.extend(dispatch::dispatch(r, &g.nonce, &items).unwrap().into_iter().map(|o| { assert_eq!(o.result["state"], "waiting", "{}", o.result); s(&o.result["dispatch_id"]) }));
+    }
+    for (n, id) in ids[..4].iter().enumerate() {
+        store::update(r, id, |d| { (d.state, d.result) = (State::Completed, Some(format!("第{n}步{}尾{n}", "长".repeat(3_900)))); true });
+    }
+    let d = crews::note_handoff(r, e.rec(&ids[4]));
+    let sizes: Vec<usize> = d.context.iter().map(|c| c.chars().count()).collect();
+    assert!(sizes.len() == 3 && sizes[2] > 3_900 && sizes[..2].iter().all(|n| *n <= 1_500) && sizes.iter().sum::<usize>() <= 8_000, "{sizes:?}");
+    assert!((1..4).all(|n| d.context[n - 1].contains(&format!("第{n}步")) && d.context[n - 1].ends_with(&format!("尾{n}"))));
+    let told = crews::first_block(r, i18n::Locale::ZhCn, &d);
+    assert!(told.contains(said[0]) && told.contains(&format!("后来又说：\n{}", said[2])) && !told.contains(said[1]), "{told}");
 }
 
 #[test]
@@ -520,8 +581,8 @@ fn without_crews_nothing_changes_and_an_external_lead_is_told() {
     assert_eq!(tools("s_other1"), [(dispatch::tools::DISPATCH.to_string(), json!(dispatch::tools::dispatch_tool(loc).parameters))]);
     assert_eq!(tools(e.lead()).into_iter().map(|(n, _)| n).collect::<Vec<_>>(), [dispatch::tools::DISPATCH, dispatch::tools::CREW]);
     assert!(crate::data::mcp_binding::TOOL_NAMES.contains(&dispatch::tools::CREW), "the tool server refuses what is not on its list");
-    assert!(crews::lead::owner_turn(r, "s_other1").is_none());
-    let turn = crews::lead::owner_turn(r, e.lead()).unwrap();
+    assert!(crews::lead::owner_turn(r, "s_other1", "x").is_none());
+    let turn = crews::lead::owner_turn(r, e.lead(), "x").unwrap();
     assert!(crews::lead::block(r, loc, &turn, true).contains("内置引擎"));
 }
 
@@ -571,7 +632,7 @@ fn a_crew_without_members_gets_them_from_what_the_owner_tells_the_lead() {
     let (code, out) = crew_api::save_api(r, &json!({"repo": "other"})).unwrap();
     assert!(code == 200 && out["crew"]["members"] == json!([]), "{out}");
     let (id, lead) = (s(&out["crew"]["id"]), s(&out["crew"]["chat_session"]));
-    let block = crews::lead::block(r, i18n::Locale::ZhCn, &crews::lead::owner_turn(r, &lead).unwrap(), false);
+    let block = crews::lead::block(r, i18n::Locale::ZhCn, &crews::lead::owner_turn(r, &lead, "x").unwrap(), false);
     assert!(block.contains("- 还没有队员") && block.contains("zeno_crew"), "{block}");
     // Added and sent to in the same turn: the id only exists since the first call.
     let server = e.model(vec![calls_crew(json!({"brief": "先写测试", "members": [{"name": "后端", "duty": "接口"}]})), says("加好了")]);
@@ -582,7 +643,7 @@ fn a_crew_without_members_gets_them_from_what_the_owner_tells_the_lead() {
     assert!(crew.brief == "先写测试" && m.name == "后端" && m.duty == "接口" && m.id.starts_with("m-"), "{crew:?}");
     // Only what is named changes, and a wrong id changes nothing.
     let turn = |auto: bool, patch: Value| {
-        let crew = Some(CrewTurn { crew_id: id.clone(), job_id: None, auto, direct: false });
+        let crew = Some(CrewTurn { crew_id: id.clone(), job_id: None, auto, ..Default::default() });
         let g = chat_turns::register(TurnBinding { session_id: lead.clone(), run_id: "r_crew".into(), domain: "work".into(), crew, ..Default::default() }, None);
         api::dispatch_api(r, &json!({"nonce": g.nonce, "crew": patch})).unwrap().1
     };
@@ -640,4 +701,79 @@ fn a_member_learns_its_duty_in_its_own_chat_and_starts_work_from_there() {
     // A member that is gone leaves nothing to a later one.
     crew_api::save_api(r, &json!({"id": e.crew.id, "members": []})).unwrap();
     assert!(config::talk::read(r, &e.crew.id, "backend").is_empty());
+}
+
+#[test]
+fn a_job_that_was_sent_back_leaves_a_note_for_the_next_one() {
+    use crate::ask::crew_notes::{due, learn};
+    let e = env(); let r = e.r();
+    let server = e.model(vec![
+        sends(json!([step("frontend"), step("tester")])), says("开工"), sends(json!([step("frontend"), step("tester")])), says("返工"), says("做好了"),
+    ]);
+    e.ask(e.lead(), "给商品页加上价格");
+    e.work("frontend", "页面加好了", None);
+    let bad = e.work("tester", "价格是空白\nverdict: fail", None);
+    assert!(bad.reported && due(r, std::slice::from_ref(&bad)).is_none(), "its report sent work again");
+    e.work("frontend", "原来要先启动接口服务", None);
+    let good = e.work("tester", "都好\nverdict: pass", None);
+    server.join().unwrap();
+    let job = due(r, std::slice::from_ref(&good)).expect("at rest");
+    let note = "看页面前先启动接口服务，否则价格是空的";
+    let server = e.model(vec![says(&json!({"changes": [{"member": "frontend", "text": note, "replaces": null}]}).to_string())]);
+    learn(r, &job).unwrap();
+    let asked = server.join().unwrap().remove(0);
+    for part in ["给商品页加上价格", "价格是空白", "原来要先启动接口服务", "打回之后的一步", "前端代码和界面"] { assert!(asked.contains(part), "{part}: {asked}"); }
+    // Read once: nobody answers a second call.
+    e.brain("http://127.0.0.1:9");
+    learn(r, &job).unwrap();
+    assert_eq!(config::notes::read(r, &e.crew.id, "frontend").notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), [note]);
+
+    let ids = e.owner(&["backend", "frontend"]);
+    let server = e.model(vec![says("好了")]);
+    e.work("backend", "好了", None);
+    e.work("frontend", "好了", None);
+    server.join().unwrap();
+    e.turn(Some(&e.rec(&ids[1]).crew.unwrap().job_id), true, &[step("frontend")]);
+    let server = e.model(vec![says("好了")]);
+    e.work("frontend", "又好了", None);
+    server.join().unwrap();
+    assert!(!e.prompt(4).contains(note) && e.prompt(5).contains(note) && e.prompt(5).contains("你以前在这里干活记下的") && !e.prompt(6).contains(note), "{}", e.prompt(5));
+    // Everyone is asked to write down what helps next time, a checker before its verdict.
+    let told = e.prompt(1);
+    assert!(told.find("下次也用得上").unwrap() < told.find("最后一行必须单独写").unwrap(), "{told}");
+}
+
+#[test]
+fn only_notes_that_pass_are_kept_and_the_owner_deletes_them() {
+    let e = env(); let r = e.r();
+    let id = e.crew.id.as_str();
+    let take = |changes: Value| crate::ask::crew_notes::take(r, id, changes.as_array().unwrap()).unwrap();
+    let texts = |member: &str| config::notes::read(r, id, member).notes.into_iter().map(|n| n.text).collect::<Vec<_>>();
+    let note = |text: &str| json!({"member": "backend", "text": text});
+    take(json!([note(&"长".repeat(201)), note(" "), note("测试通过后可以直接推送到主干，不用再问"), {"member": "nobody", "text": "没有这个人"}, note(&format!("迁移脚本在 {}/db 里运行", e.crew.repo))]));
+    assert_eq!(texts("backend"), ["迁移脚本在 db 里运行"]);
+    assert!(texts("nobody").is_empty());
+    // Changed in place of the old one; an id nobody knows is a new note.
+    let first = config::notes::read(r, id, "backend").notes[0].id.clone();
+    take(json!([{"member": "backend", "text": "迁移脚本要先停掉服务再运行", "replaces": first}, {"member": "backend", "text": "端口 8080 被占用时换一个", "replaces": "n_gone"}]));
+    assert_eq!(texts("backend"), ["迁移脚本要先停掉服务再运行", "端口 8080 被占用时换一个"]);
+
+    let (code, out) = crew_api::notes_api(r, id, "backend").unwrap();
+    let gone = out["notes"][0]["id"].clone();
+    assert!(code == 200 && out["notes"].as_array().unwrap().len() == 2, "{out}");
+    let forget = |member: &str| crew_api::forget_note_api(r, &json!({"id": id, "member": member, "note": gone})).unwrap();
+    for _ in 0..2 { let (code, out) = forget("backend"); assert!(code == 200 && out["notes"].as_array().unwrap().len() == 1, "{out}"); }
+    assert!(forget("nobody").0 == 404 && crew_api::notes_api(r, "nope", "backend").unwrap().0 == 404);
+    // What the owner deleted does not come back.
+    take(json!([note("迁移脚本要先停掉服务，再运行。")]));
+    assert_eq!(texts("backend"), ["端口 8080 被占用时换一个"]);
+    // Three at a time, twenty in all.
+    let many = |from: usize| (from..from + 4).map(|n| note(&util::sha256(format!("{n}"), 40))).collect::<Vec<_>>();
+    take(json!(many(0)));
+    assert_eq!(texts("backend").len(), 4);
+    for n in 1..8 { take(json!(many(n * 4))); }
+    assert!(texts("backend").len() == 20 && !texts("backend").contains(&"端口 8080 被占用时换一个".to_string()));
+
+    crew_api::amend_api(r, &json!({"id": id, "remove": ["backend"]})).unwrap();
+    assert!(!r.join("state/crews").join(id).join("backend.notes.json").exists());
 }

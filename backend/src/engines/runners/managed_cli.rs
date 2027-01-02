@@ -57,6 +57,7 @@ pub struct TurnOutput {
     pub assistant_text: Option<String>,
     pub error: Option<String>,
     pub usage: crate::base::usage::TokenUsage,
+    pub context_usage: Option<crate::base::usage::ContextUsage>,
     pub resolved_model: Option<String>,
 }
 

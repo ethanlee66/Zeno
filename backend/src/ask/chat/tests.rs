@@ -2970,3 +2970,25 @@ fn a_steered_queue_message_the_reply_does_not_take_is_queued_again_and_then_sent
     assert_eq!(steer, json!({"steer_id": doc["steer_id"], "status": "queued"}));
     assert!(wait_until(Duration::from_secs(10), || user_texts(r, "s_deaf01") == ["原问题", "插一句"] && run_log("s_deaf01").is_none()), "{:?}", queue_of(r, "s_deaf01"));
 }
+
+#[test]
+fn an_engine_that_cannot_go_on_with_its_session_is_told_the_long_history() {
+    let root = two_domain_root();
+    let r = root.path();
+    let (stub, log) = write_logging_stub(r, "答复");
+    write_brain(r, json!({"mode": "local_cli", "provider": "claude", "binary": stub}));
+    let messages: Vec<ChatRecord> = (0..30).map(|n| record(if n % 2 == 0 { "user" } else { "assistant" }, &format!("第 {n} 条"))).collect();
+    // Another engine answered so far.
+    store_chat::replace(r, &ChatSession { id: "s_moved01".into(), domain: "personal".into(), title: "t".into(), created_at: iso_now(), updated_at: iso_now(), native_provider: Some("codex".into()), native_session_id: Some("codex-1".into()), messages, ..Default::default() });
+    assert_eq!(ask_sync(r, &json!({"domain": "personal", "session_id": "s_moved01", "message": "继续"})).unwrap().0, 200);
+    let run = fs::read_to_string(&log).unwrap();
+    assert!(!run.contains("--resume") && run.contains("第 2 条") && run.contains("第 29 条"), "{run}");
+
+    let _serial = MAIN_TURN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let records = |sid: &str, timing: Timing| {
+        let body = json!({"domain": "all", "session_id": sid, "message": "继续"});
+        history_limits(&prepare_turn(r, &body, &ChatTicket::new(&body), None, timing, None).ok().unwrap(), 5_000)
+    };
+    assert_eq!(records("s_moved01", Timing::Now).0, 60);
+    for short in [records(MAIN_SESSION_ID, Timing::Now), records("s_moved01", Timing::Scheduled("t".into()))] { assert_eq!((short.0, short.1), (8, 5_000)); }
+}
