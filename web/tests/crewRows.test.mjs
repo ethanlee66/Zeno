@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { load } from "./load.mjs";
 
-const { crewRows, edited, memberMark, leadMark, deliveryOf, unsaved, withPatch, isComplete } = await load("src/components/ask/crews/crewRows.ts");
+const { crewNews, crewRows, edited, memberMark, leadMark, deliveryOf, unsaved, withPatch, isComplete } = await load("src/components/ask/crews/crewRows.ts");
 
 const member = (id, childId = "") => ({ id, name: id, kind: "build", duty: "", logo: "", child_id: childId });
 const crew = (id, members) => ({ id, name: id, repo: "/code/sample", workspace: "side", brief: "", logo: "", members, chat_session: `s-${id}` });
@@ -43,6 +43,15 @@ test("the lead shows the owner's turn before any work", () => {
   assert.equal(leadMark(rowOf("running"), false), "running");
   assert.equal(leadMark(rowOf("completed"), true), "running");
   assert.equal(leadMark(rowOf("completed", "failed"), false), null);
+});
+
+test("a folded crew speaks of the member that matters most", () => {
+  const said = (...children) => { const news = crewNews(crewRows([lead("a", children)], [])[0]); return news && [news.member.id, news.mark.status, news.mark.text]; };
+  const done = child("c1", "completed", "web"), failed = child("c2", "completed", "qa", { note: "no", failed: true });
+  assert.equal(said(done), null);
+  assert.deepEqual(said(done, child("c3", "waiting", "doc"), failed), ["qa", "failed", "no"]);
+  assert.deepEqual(said(failed, child("c3", "running", "doc")), ["doc", "running", null]);
+  assert.deepEqual(said(child("c3", "running", "doc"), child("c4", "needs_owner", "api")), ["api", "needs_owner", null]);
 });
 
 test("a PR can be opened only when the server says so and nobody is at work", () => {

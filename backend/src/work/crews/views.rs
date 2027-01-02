@@ -76,7 +76,8 @@ pub(crate) fn annotate(root: &Path, rows: &mut [Value]) {
     for crew in crews::list(root) {
         let Some(row) = rows.iter_mut().find(|r| r["id"] == crew.chat_session.as_str()) else { continue };
         let all = of_crew(root, &crew.chat_session);
-        row["crew"] = json!({"id": crew.id, "name": crew.name, "logo": crew.logo, "delivery": delivery(root, &all)});
+        row["crew"] = json!({"id": crew.id, "name": crew.name, "logo": crew.logo, "delivery": delivery(root, &all),
+            "members": crew.members.iter().map(|m| json!({"id": m.id, "name": m.name, "logo": m.logo, "child_id": m.child_id})).collect::<Vec<_>>()});
         let Some(children) = row["children"].as_array_mut() else { continue };
         for child in children {
             let Some(m) = crew.members.iter().find(|m| !m.child_id.is_empty() && child["id"] == m.child_id.as_str()) else { continue };

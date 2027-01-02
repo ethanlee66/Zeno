@@ -290,7 +290,6 @@ export const saveCodingLoopConfig = (patch: CodingLoopPatch, version: string) =>
 export const runRhythm = (kind: "reminders" | "housekeeping", options?: { dry_run?: boolean; skip_sync?: boolean }) =>
   post<OkErr & { async?: boolean; busy?: boolean; stdout?: string; stderr?: string }>("/api/rhythm/run", { kind, ...options });
 
-export const fetchMainChatSession = () => get<{ ok: boolean; session: ChatSession }>("/api/chat/main", undefined, "mainChat");
 export const fetchChatSessions = (domain?: DomainScope) =>
   get<{ ok: boolean; sessions: ChatSessionSummary[]; max_concurrent?: number | null }>("/api/chat/sessions", domain ? { domain } : undefined, "chatSessions");
 export const fetchChatSession = (id: string) =>

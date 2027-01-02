@@ -1432,14 +1432,13 @@ fn main_session_archive_compaction_scoping_and_redaction() {
     let _guard = MAIN_TURN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let root = two_domain_root();
     let r = root.path();
-    assert_eq!(get_main_session(r).unwrap().1["session"]["id"], MAIN_SESSION_ID);
     for i in 0..(MAIN_MAX_RECORDS + 5) {
         assert!(append_main_event(r, MainEventInput { kind: "inbound_hook".into(), domain: Some("personal".into()), ref_id: Some(format!("hook-{i}")), title: format!("通知 #{i}"), body: format!("重点 {i}"), proposal_ids: vec![] }).unwrap());
     }
     assert!(!append_main_event(r, MainEventInput { kind: "inbound_hook".into(), domain: Some("personal".into()), ref_id: Some(format!("hook-{}", MAIN_MAX_RECORDS + 4)), title: "dup".into(), body: "dup".into(), proposal_ids: vec![] }).unwrap());
     let main = store_chat::load(r, MAIN_SESSION_ID).unwrap().unwrap();
     assert!(main.messages.len() == MAIN_KEEP_RECORDS + 4 && main.archived_count > 0 && main.rolling_summary.as_deref().is_some_and(|s| s.contains("通知")) && main.archived_count + main.messages.len() == MAIN_MAX_RECORDS + 5);
-    assert!(delete_session(r, &json!({"id": MAIN_SESSION_ID})).unwrap().0 == 400 && list_sessions(r, Some("personal")).unwrap()["sessions"][0]["id"] == MAIN_SESSION_ID);
+    assert_eq!(list_sessions(r, Some("personal")).unwrap()["sessions"][0]["id"], MAIN_SESSION_ID);
 
     let mut main = new_main_session("2026-12-01T08:00:00+08:00");
     main.rolling_summary = Some("MIXED-SUMMARY".into());
@@ -1601,7 +1600,7 @@ fn renaming_a_topic_keeps_its_time_and_never_races_a_run() {
     assert_eq!(rename("s_rename1", "  供应商\n 对比  "), (200, json!({"ok": true, "title": "供应商 对比"})));
     let after = store_chat::load(r, "s_rename1").unwrap().unwrap();
     assert_eq!((after.title.as_str(), &after.updated_at), ("供应商 对比", &before.updated_at));
-    for (id, title, want) in [("s_rename1", " \n ", 400), ("s_rename1", &"长".repeat(61), 400), (MAIN_SESSION_ID, "x", 400), ("../x", "x", 400), ("s_none001", "x", 404)] {
+    for (id, title, want) in [("s_rename1", " \n ", 400), ("s_rename1", &"长".repeat(61), 400), ("../x", "x", 400), ("s_none001", "x", 404)] {
         assert_eq!(rename(id, title).0, want, "{id} {title}");
     }
     assert_eq!(rename("s_rename1", &"长".repeat(60)).0, 200);
@@ -1630,9 +1629,49 @@ fn a_pin_survives_the_save_of_a_turn_that_started_before_it() {
     assert_eq!(pinned(), ["s_pin1"]);
     assert_eq!(store_chat::load(r, "s_pin1").unwrap().unwrap().updated_at, before.updated_at);
     assert_eq!((pin("s_pin1", json!(false)).0, pinned().len()), (200, 0));
-    for (id, value, want) in [(MAIN_SESSION_ID, json!(true), 400), ("../x", json!(true), 400), ("s_pin2", json!("yes"), 400), ("s_none001", json!(true), 404)] {
+    for (id, value, want) in [("../x", json!(true), 400), ("s_pin2", json!("yes"), 400), ("s_none001", json!(true), 404)] {
         assert_eq!(pin(id, value).0, want, "{id}");
     }
+}
+
+#[test]
+fn the_main_session_is_listed_like_any_other_chat_once_it_holds_something() {
+    let _guard = MAIN_TURN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let root = two_domain_root();
+    let r = root.path();
+    let row = || list_sessions(r, None).unwrap()["sessions"].as_array().unwrap().iter().find(|x| x["id"] == MAIN_SESSION_ID).cloned();
+    let event = |kind: &str, n: u8| append_main_event(r, MainEventInput { kind: kind.into(), ref_id: Some(format!("{kind}-{n}")), title: "通知".into(), body: "内容".into(), ..Default::default() }).unwrap();
+    // Listed for a queued message before anything is stored, it opens empty; reading it stores nothing.
+    assert_eq!(get_session(r, MAIN_SESSION_ID).unwrap().0, 200);
+    assert!(store_chat::load(r, MAIN_SESSION_ID).unwrap().is_none());
+    // A reminder is never shown in it.
+    event("reminder", 1);
+    assert_eq!(row(), None);
+    event("inbound_hook", 1);
+    let listed = row().unwrap();
+    assert_eq!((s(&listed["title"]), listed["is_main"].clone()), ("问 Zeno".into(), json!(true)));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    event("reminder", 2);
+    assert_eq!(row().unwrap()["updated_at"], listed["updated_at"], "no news for the owner");
+
+    let id = json!(MAIN_SESSION_ID);
+    assert_eq!(rename_session(r, &json!({"id": id, "title": "飞书"})).unwrap().0, 200);
+    assert_eq!(pin_session(r, &json!({"id": id, "pinned": true})).unwrap().0, 200);
+    event("inbound_hook", 2);
+    let kept = row().unwrap();
+    assert_eq!((s(&kept["title"]), kept["pinned"].clone()), ("飞书".into(), json!(true)));
+
+    // A file of a message goes with it; one added to a task on the phone is not the chat's.
+    let add = |name: &str| chat_attachments::upload(r, MAIN_SESSION_ID, name, name.as_bytes()).unwrap().meta.id;
+    let (said, task) = (add("said.txt"), add("task.txt"));
+    let record = ChatRecord { role: "user".into(), content: "看看".into(), at: iso_now(), attachments: vec![chat_attachments::lookup(r, MAIN_SESSION_ID, &said).unwrap().meta], ..Default::default() };
+    crate::data::session_store::write(r, |c| { let main = store_chat::header_on(c, MAIN_SESSION_ID)?.unwrap(); store_chat::save_on(c, &main, &[record]) }).unwrap();
+    assert_eq!(delete_session(r, &json!({"id": id})).unwrap().0, 200);
+    assert_eq!(row(), None);
+    assert!(chat_attachments::lookup(r, MAIN_SESSION_ID, &said).is_none() && chat_attachments::lookup(r, MAIN_SESSION_ID, &task).is_some());
+    // The next word from elsewhere begins a new one.
+    event("inbound_hook", 3);
+    assert_eq!(row().unwrap()["title"], "问 Zeno");
 }
 
 #[test]
@@ -1885,7 +1924,7 @@ fn queued_attachments_survive_the_sweeps() {
     let _g = MAIN_TURN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let root = two_domain_root();
     let r = root.path();
-    ensure_main_session(r).unwrap();
+    store_chat::replace(r, &crate::data::chat_log::new_main_session(""));
     let old = std::time::SystemTime::now() - Duration::from_secs(40 * 86_400);
     let age = |p: &Path| fs::File::open(p).unwrap().set_modified(old).unwrap();
     let _busy = test_claim(MAIN_SESSION_ID);
@@ -2062,7 +2101,6 @@ fn en_prompts() {
 fn parallel_sessions_live_status_transient_read_and_prune_guard() {
     let root = two_domain_root();
     let r = root.path();
-    let _main = get_main_session(r).unwrap();
 
     // A brand-new session still on its first turn (nothing stored yet) appears in list_sessions, active_api(""), and get_session.
     let sid_new = "s_par_live01";

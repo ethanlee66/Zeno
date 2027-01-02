@@ -38,6 +38,7 @@ import { useCrews } from "./crews/useCrews";
 import { engineSupportsLiveSteer } from "./engineDisplay";
 import { EnginePicker } from "./EnginePicker";
 import { ContextUsagePill } from "./ContextUsagePill";
+import { tabOf, type ListTab } from "./sessionTabs";
 import { SessionSidebar, SessionSwitcher } from "./SessionRail";
 import { AskVoiceComposerBridge } from "../voice/VoiceControls";
 import { isThreadMessage, queuedMessage, sessionLabel } from "./askModelHelpers";
@@ -51,7 +52,7 @@ import { TopicActionsProvider, type TopicActions } from "./useChildTopics";
 import type { PlanTopic } from "./usePlanApproval";
 import { useQuestionDock } from "./useQuestionDock";
 import { useShareSelection, withQuestion } from "./useShareSelection";
-import { MAIN_SESSION_ID, type AskMessage, type AskZenoController } from "./useAskZeno";
+import { type AskMessage, type AskZenoController } from "./useAskZeno";
 
 export interface AskZenoWorkspaceProps {
   controller: AskZenoController;
@@ -91,7 +92,7 @@ export function AskZenoWorkspace({
     sessions, unreadIds, isNewDraft, canUnbindTodo,
     selectSession, createNewSession, deleteSession, renameSession, pinSession, setSessionUnread, enterView,
     activeDomain, sessionId, todoId, todoTitle, messages: sessionMessages, hasOlder, loadingOlder, loadOlder,
-    updateDraft, ensureDefaultSession, input, setInput, streaming, sendMessage,
+    updateDraft, input, setInput, streaming, sendMessage,
     attachments, addFiles, removeAttachment, takeAttachments, queue, queueSupported, queueAction, queueMessage, removeQueued, moveQueued, sendQueuedNow, resumeQueue,
     edit, cancelEdit, editQueued, editMessage, submitEdit,
     steerMessage, handoffToSession, syncSubagents,
@@ -100,6 +101,7 @@ export function AskZenoWorkspace({
     chatPermissionMode, savingPermissionMode, setChatPermissionMode,
   } = controller;
 
+  const [picked, setPicked] = useState<{ tab: ListTab; at: string } | null>(null);
   const [railOpen, setRailOpen] = useState<boolean>(() => readJsonStorage<boolean>("zeno.ask.railOpen", true));
   const toggleRail = useCallback(() => {
     setRailOpen((prev) => {
@@ -132,13 +134,11 @@ export function AskZenoWorkspace({
   const selecting = share.selected !== null;
 
   const { confirm, dialog: confirmDialog } = useConfirm();
-  const ensureDefaultRef = useRef(ensureDefaultSession);
-  ensureDefaultRef.current = ensureDefaultSession;
   useEffect(() => {
     const leaveView = enterView();
-    ensureDefaultRef.current();
+    void refreshSessions();
     return leaveView;
-  }, [enterView]);
+  }, [enterView, refreshSessions]);
 
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -210,7 +210,7 @@ export function AskZenoWorkspace({
   }
 
   // The questions and plans that wait for the owner, docked on the message box.
-  const activeSession = isNewDraft ? undefined : sessions.find((s) => s.id === (sessionId ?? MAIN_SESSION_ID));
+  const activeSession = isNewDraft ? undefined : sessions.find((s) => s.id === sessionId);
   const inCrew = Boolean(activeSession?.crew);
   const question = useMemo(() => (streaming ? null : latestQuestion(messages, inCrew)), [inCrew, messages, streaming]);
   const plans = useMemo<PlanTopic[]>(() => (activeSession?.children ?? []).flatMap((c) => (
@@ -232,7 +232,7 @@ export function AskZenoWorkspace({
   const viewPlan = (childId: string) => { if (plans.some((p) => p.id === childId)) dock.showPlan(childId); else topics.openChild(childId); };
   const viewPlanRef = useRef(viewPlan);
   viewPlanRef.current = viewPlan;
-  const crews = useCrews({ sessions, refreshSessions, topics, activeId: isNewDraft ? null : sessionId ?? MAIN_SESSION_ID, onSelect: selectSession, confirm, onToast });
+  const crews = useCrews({ sessions, refreshSessions, topics, activeId: isNewDraft ? null : sessionId, onSelect: selectSession, confirm, onToast });
   const { lookOf } = crews;
   const { byId, openChild, openOld, stop: stopChild, retry: retryChild } = topics;
   const topicActions = useMemo<TopicActions>(
@@ -292,19 +292,19 @@ export function AskZenoWorkspace({
   }, [createNewSession, isNewDraft, messages.length, topics.close]);
   const handleDeleteSession = useCallback(async (s: ChatSessionSummary) => {
     const finished = (s.children ?? []).filter((c) => !isUnfinished(c.state)), unfinished = (s.children?.length ?? 0) - finished.length;
+    if (unfinished > 0) { onToast(t.sessions.deleteBlocked(unfinished), { tone: "warning" }); return; }
     const ok = await confirm({
       title: t.sessions.deleteConfirmTitle,
       description: [
         t.sessions.deleteConfirmDesc(Boolean(s.running)),
         finished.length > 0 && t.sessions.deleteFinishedChildrenDesc(finished.length),
-        unfinished > 0 && t.sessions.deleteChildrenDesc(unfinished),
       ].filter(Boolean).join(" "),
       confirmText: tt.common.delete, cancelText: tt.common.cancel, tone: "danger",
     });
     if (!ok || !(await deleteSession(s.id))) return;
     const open = topics.openRef.current;
     if (open?.kind === "child" && finished.some((c) => c.id === open.id)) topics.close();
-  }, [confirm, deleteSession, topics.close, topics.openRef, t.sessions, tt.common.cancel, tt.common.delete]);
+  }, [confirm, deleteSession, onToast, topics.close, topics.openRef, t.sessions, tt.common.cancel, tt.common.delete]);
   const resumeQueued = () => { nearBottomRef.current = true; void resumeQueue(); };
   const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
   const dropHandlers = selecting || covered ? {} : {
@@ -376,7 +376,7 @@ export function AskZenoWorkspace({
       saveToObsidian: (id, body) => L().saveToObsidian(id, body),
       openImage,
       handoffToSession: (messageId) => L().handoffToSession(messageId),
-      sessionId: () => L().sessionId ?? MAIN_SESSION_ID,
+      sessionId: () => L().sessionId,
       syncSubagents: (sid, followupStarted) => L().syncSubagents(sid, followupStarted),
     };
   }, [canOpenMsg, domains, share.toggle, openImage]);
@@ -400,7 +400,7 @@ export function AskZenoWorkspace({
     // Not while something hides this composer, and per session: a recording never ends up in another input.
     rightExtra: !covered && (
       <AskVoiceComposerBridge
-        key={sessionId ?? MAIN_SESSION_ID}
+        key={sessionId}
         input={input}
         attachmentsCount={attachments.length}
         streaming={streaming}
@@ -417,16 +417,22 @@ export function AskZenoWorkspace({
   };
 
   const { member } = crews;
+  // Opening something shows the list it is in; a tab picked by hand stays until then.
+  const openKey = `${isNewDraft ? "" : sessionId}|${openTopic ? openTopic.kind === "child" ? openTopic.id : openTopic.kind : ""}`;
+  // Something else was opened since: coming back here later shows its own list again.
+  if (picked && picked.at !== openKey) setPicked(null);
+  const tab = picked?.at === openKey ? picked.tab : tabOf(sessions, isNewDraft ? null : sessionId, openTopic);
   const sessionListProps = {
-    sessions, activeId: sessionId ?? MAIN_SESSION_ID, isNewDraft, streaming, unreadIds,
-    onSelect: selectSession, onNew: handleNewSession, onDelete: (s: ChatSessionSummary) => void handleDeleteSession(s), onRename: renameSession,
+    tab, onTab: (next: ListTab) => setPicked({ tab: next, at: openKey }),
+    sessions, activeId: sessionId, isNewDraft, streaming, unreadIds,
+    onSelect: selectSession, onNew: () => { setPicked(null); handleNewSession(); }, onDelete: (s: ChatSessionSummary) => void handleDeleteSession(s), onRename: renameSession,
     onPin: (id: string, pinned: boolean) => void pinSession(id, pinned), onSetUnread: setSessionUnread,
     openTopic: openTopic && (openTopic.kind === "child" ? { id: openTopic.id, title: topics.byId.get(openTopic.id)?.title ?? "" } : { title: openTopic.kind === "old" ? openTopic.title : member?.name ?? "" }),
     onOpenChild: topics.openChild, onRemoveChild: (id: string) => void topics.remove(id), onRenameChild: topics.rename, crews: crews.list,
   };
-  const sourceTitle = (id: string) => { const s = sessions.find((x) => x.id === id); return s ? sessionLabel(s) : t.sessions.main; };
+  const sourceTitle = (id: string) => { const s = sessions.find((x) => x.id === id); return s ? sessionLabel(s) : ""; };
 
-  const queued = useMemo(() => (queue?.items ?? []).map((item) => queuedMessage(sessionId ?? MAIN_SESSION_ID, item)), [queue, sessionId]);
+  const queued = useMemo(() => (queue?.items ?? []).map((item) => queuedMessage(sessionId, item)), [queue, sessionId]);
   const queuedMessages = (
     <QueuedMessages
       items={queued}

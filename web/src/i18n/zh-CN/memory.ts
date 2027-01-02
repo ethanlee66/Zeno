@@ -46,7 +46,7 @@ const memory = {
   globalWithPool: (pool: string) => `全局 · ${pool}`,
   viewProposal: "查看提案",
   panel: {
-    channels: { all: "全部渠道", wechat: "微信", feishu: "飞书", slack: "Slack", main_chat: "主会话", todoArchive: "待办与归档", todo: "待办", memory: "记忆", notes: "Obsidian 笔记" },
+    channels: { all: "全部渠道", wechat: "微信", feishu: "飞书", slack: "Slack", main_chat: "问 Zeno", todoArchive: "待办与归档", todo: "待办", memory: "记忆", notes: "Obsidian 笔记" },
     groups: { ruling: "待你裁决", agreements: "约定与偏好", commitments: "承诺", known: "Zeno 知道的事", archived: "已归档" },
     groupHints: { agreements: "你希望 Zeno 怎么做", commitments: "到时候要留意的事", known: "作为背景参考" },
     metaSeen: (d: string) => `更新于 ${d}`,

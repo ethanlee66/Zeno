@@ -5,7 +5,7 @@ import Animated, { FadeInDown, useAnimatedStyle } from "react-native-reanimated"
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Bones } from "../../Bones";
 import { t } from "../../i18n";
-import { MAIN, type Message, type Run } from "../../logic/chat.ts";
+import type { Message, Run } from "../../logic/chat.ts";
 import { isUnderway, type Child } from "../../logic/children.ts";
 import { latestQuestion, type Asked } from "../../logic/choice.ts";
 import { Mark } from "../../Mark";
@@ -179,7 +179,8 @@ export function ChatScreen({
     ? state.run.reply.helpers.length + state.run.reply.asks.length
     : 0;
   const { topics, reload: readTopics } = useTopics(active, hasLive ? LIVE_MS : IDLE_MS);
-  const children = topics?.find((x) => x.id === route.id)?.children ?? NO_CHILDREN;
+  const topic = topics?.find((x) => x.id === route.id);
+  const children = topic?.children ?? NO_CHILDREN;
   const isLive = children.some((x) => isUnderway(x.state));
   useEffect(() => setHasLive(isLive), [isLive]);
   useEffect(() => {
@@ -188,15 +189,14 @@ export function ChatScreen({
     void readTopics();
   }, [made, reload, readTopics]);
 
-  const isMain = route.id === MAIN;
   const listedRef = useRef(false);
-  listedRef.current = topics?.some((x) => x.id === route.id) ?? false;
+  listedRef.current = topic !== undefined;
   const hasRun = state.run !== null;
   // Refresh the topic list once a freshly created chat starts or finishes its first turn.
   useEffect(() => {
-    if (!active || isMain || listedRef.current) return;
+    if (!active || listedRef.current) return;
     if (hasRun || state.messages.length > 0) void readTopics();
-  }, [active, isMain, hasRun, state.messages.length, readTopics]);
+  }, [active, hasRun, state.messages.length, readTopics]);
   const canAnswer = canSend && !state.run;
   const openQuestion = useMemo(
     () => (canAnswer ? latestQuestionIn(state.older, state.messages) : null),
@@ -266,8 +266,8 @@ export function ChatScreen({
   );
   const bar = (
     <TopBar
-      title={isMain ? t.chat.title : state.title || t.chat.newTopic}
-      below={!isMain && inbox.data && state.domain !== "all" && <WorkspaceTag data={inbox.data} id={state.domain} />}
+      title={topic?.title || state.title || t.chat.newTopic}
+      below={inbox.data && state.domain !== "all" && <WorkspaceTag data={inbox.data} id={state.domain} />}
       onBack={nav.back}
       right={<SpreadButton />}
     />

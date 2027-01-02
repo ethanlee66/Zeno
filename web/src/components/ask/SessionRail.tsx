@@ -1,26 +1,28 @@
-import { Fragment, useState, type RefObject } from "react";
+import { Fragment, useState, type ReactNode, type RefObject } from "react";
 import {
   ChevronDown, Mail, MailOpen, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Trash2,
 } from "lucide-react";
 import { DOM_CLS, domStyle, isSingleSpace, useDomains } from "../../domains";
 import { useT } from "../../i18n";
-import type { ChatSessionSummary } from "../../types";
+import type { ChatSessionSummary, ChildView } from "../../types";
 import { cn } from "../../utils/cn";
 import { readJsonStorage, writeJsonStorage } from "../../utils/common";
-import { ZenoLogo } from "../ZenoLogo";
-import { Button, ContextMenu, Popover, PopoverContent, PopoverTrigger, ResizeHandle, RunningSpinner, Tooltip, useResizableWidth } from "../ui";
+import { Button, ContextMenu, Popover, PopoverContent, PopoverTrigger, ResizeHandle, RunningSpinner, SegmentedControl, Tooltip, useResizableWidth } from "../ui";
 import { TOPICS_WIDTH } from "./askLocalState";
 import { ChildrenToggle, ChildTopicRows, FOCUS } from "./ChildTopicRows";
 import { allChildren, isSettled, isWorking } from "./childTopics";
 import { RenameInput } from "./RenameInput";
-import { CrewList, FirstCrewButton, type CrewListActions } from "./crews/CrewList";
+import { CrewList, type CrewListActions } from "./crews/CrewList";
+import { tabNews, type ListTab } from "./sessionTabs";
+import { TopicDot } from "./TopicStatus";
 import { activeAt, groupTopics, rowTime, type TopicGroup } from "./topicGroups";
 import { END_CLS, sessionMark, topicRowCls } from "./TopicRowParts";
-import { MAIN_SESSION_ID } from "./useAskZeno";
 
 const COLLAPSED_KEY = "zeno.ask.collapsedTopics";
 
 export interface SessionListProps {
+  tab: ListTab;
+  onTab: (tab: ListTab) => void;
   sessions: ChatSessionSummary[];
   activeId: string;
   isNewDraft: boolean;
@@ -44,8 +46,8 @@ export interface SessionListProps {
 const toggled = (ids: string[], id: string) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]);
 
 function SessionRows({
-  sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onDelete, onRename, onPin, onSetUnread, openTopic, onOpenChild, onRemoveChild, onRenameChild, crews, compact,
-}: Omit<SessionListProps, "onNew"> & { compact?: boolean }) {
+  tab, sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onDelete, onRename, onPin, onSetUnread, openTopic, onOpenChild, onRemoveChild, onRenameChild, crews, compact,
+}: Omit<SessionListProps, "onNew" | "onTab"> & { compact?: boolean }) {
   const domains = useDomains();
   const t = useT().ask.sessions;
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -57,7 +59,14 @@ function SessionRows({
     setCollapsed(next); writeJsonStorage(COLLAPSED_KEY, next);
   };
   const toggleDone = (id: string) => setDoneOpen((ids) => toggled(ids, id));
-  const childrenOf = (s: ChatSessionSummary, title: string, rows = s.children ?? []) => {
+  const childRows = (title: string, items: ChildView[]) => (
+    <ChildTopicRows
+      items={items} sourceTitle={title} openId={openTopic?.id} compact={compact}
+      onOpen={onOpenChild} onRemove={onRemoveChild} onRename={onRenameChild}
+    />
+  );
+  const childrenOf = (s: ChatSessionSummary, title: string) => {
+    const rows = s.children ?? [];
     if (!rows.length) return { toggle: null, list: null };
     // The list folds by itself once all of it is done; the open child stays in view then.
     const allDone = rows.every(isSettled);
@@ -65,23 +74,10 @@ function SessionRows({
     const items = allDone && folded ? rows.filter((c) => c.id === openTopic?.id) : rows;
     return {
       toggle: <ChildrenToggle items={rows} collapsed={folded} onToggle={() => (allDone ? toggleDone : toggleChildren)(s.id)} />,
-      list: items.length > 0 && (allDone || !folded) && (
-        <ChildTopicRows
-          items={items} sourceTitle={title} openId={openTopic?.id} compact={compact}
-          onOpen={onOpenChild} onRemove={onRemoveChild} onRename={onRenameChild}
-        />
-      ),
+      list: items.length > 0 && (allDone || !folded) && childRows(title, items),
     };
   };
-  const main = sessions.find((s) => s.is_main || s.id === MAIN_SESSION_ID) ?? {
-    id: MAIN_SESSION_ID, domain: "all" as const, title: t.main, created_at: "", updated_at: "",
-    message_count: 0, is_main: true, running: activeId === MAIN_SESSION_ID && streaming,
-  };
-  const parallels = sessions.filter((s) => !s.is_main && s.id !== MAIN_SESSION_ID && !s.crew);
-  const mainSelected = !openTopic && activeId === MAIN_SESSION_ID && !isNewDraft;
-  const mainRunning = activeId === MAIN_SESSION_ID && !isNewDraft ? streaming || main.running : main.running;
-  const mainMark = sessionMark(t, { running: mainRunning, pendingPermission: main.pending_permission, unread: unreadIds.has(MAIN_SESSION_ID) });
-  const mainChildren = childrenOf(main, t.main);
+  const chats = sessions.filter((s) => !s.crew);
   const now = new Date();
   const rowCls = (selected: boolean) => topicRowCls(selected, compact);
   /** One note at most, so the title keeps its room; the approval is what holds the queue up. */
@@ -135,39 +131,17 @@ function SessionRows({
     );
   };
 
+  if (tab === "bots") {
+    return (
+      <CrewList
+        crews={crews} activeId={activeId} isNewDraft={isNewDraft} streaming={streaming} unreadIds={unreadIds} topicOpen={openTopic !== null} openTopicId={openTopic?.id}
+        compact={compact} onSetUnread={onSetUnread} othersOf={childRows}
+      />
+    );
+  }
   return (
     <div className="space-y-3">
-      <div>
-        <div className={cn(rowCls(mainSelected), "pr-1")}>
-          <button
-            type="button"
-            aria-current={mainSelected ? "page" : undefined}
-            onClick={() => onSelect(MAIN_SESSION_ID)}
-            className={cn("flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg pl-2 text-left", FOCUS)}
-          >
-            <ZenoLogo size={20} animated={false} trackCursor={false} />
-            <span className="min-w-0 flex-1 truncate text-sm font-medium">{t.main}</span>
-            {note(main)}
-          </button>
-          {mainChildren.toggle}
-          {(mainMark || mainChildren.toggle) && <span className={END_CLS}>{mainMark}</span>}
-        </div>
-        {mainChildren.list}
-      </div>
-
-      {isNewDraft && (
-        <div aria-current="page" className={cn(rowCls(true), "h-8 gap-2 px-2.5")}>
-          <Plus className="h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate text-sm">{t.untitled}</span>
-        </div>
-      )}
-
-      <CrewList
-        crews={crews} activeId={activeId} isNewDraft={isNewDraft} streaming={streaming} unreadIds={unreadIds} topicOpen={openTopic !== null}
-        compact={compact} onSetUnread={onSetUnread} othersOf={childrenOf}
-      />
-
-      {groupTopics(parallels, now).map(({ group, items }) => {
+      {groupTopics(chats, now).map(({ group, items }) => {
         const name = group === "pinned" ? t.pinned : t.days[group];
         return (
           <section key={group} aria-label={name}>
@@ -177,9 +151,32 @@ function SessionRows({
         );
       })}
 
-      {!isNewDraft && parallels.length === 0 && crews.rows.length === 0 && (
-        <p className="px-2.5 text-xs leading-relaxed text-stone-400">{t.emptyParallel}</p>
-      )}
+      {chats.length === 0 && <p className="px-2.5 text-xs text-stone-400">{t.none}</p>}
+    </div>
+  );
+}
+
+/** The two tabs, and under them the button for a new one of what the open tab lists. `end`: beside the tabs. */
+function ListHead({ tab, onTab, sessions, unreadIds, isNewDraft, openTopic, onNew, crews, end }: SessionListProps & { end?: ReactNode }) {
+  const tt = useT(), t = tt.ask.sessions;
+  const news = tabNews(sessions, unreadIds), bots = tab === "bots";
+  const option = (value: ListTab) => ({
+    value,
+    label: <>{t.tabs[value]}{value !== tab && news[value] && <TopicDot status={news[value]} label={tt.ask.topics.state[news[value]]} />}</>,
+  });
+  const current = !bots && isNewDraft && !openTopic;
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1.5">
+        <SegmentedControl options={[option("chats"), option("bots")]} value={tab} onChange={onTab} size="md" fill className="flex-1" />
+        {end}
+      </div>
+      <Button
+        variant="secondary" size="md" onClick={bots ? crews.onAdd : onNew} aria-current={current ? "page" : undefined}
+        className={cn("w-full justify-center hover:border-brand-border hover:bg-brand-tint/60", current && "border-brand-border bg-brand-tint/60")}
+      >
+        <Plus className="h-4 w-4" aria-hidden="true" />{bots ? tt.crews.add : t.newChat}
+      </Button>
     </div>
   );
 }
@@ -214,18 +211,14 @@ export function SessionSidebar({
   return (
     <>
       <aside style={{ width }} className="hidden shrink-0 flex-col bg-subtle md:flex">
-        <div className="flex items-center justify-between gap-1.5 px-2 pt-2.5 pb-2">
-          <Tooltip content={t.newChatTip} side="bottom">
-            <Button variant="secondary" size="md" onClick={props.onNew} className="flex-1 justify-center hover:border-brand-border hover:bg-brand-tint/60">
-              <Plus className="h-4 w-4" />{t.newChat}
-            </Button>
-          </Tooltip>
-          <FirstCrewButton crews={props.crews} className="h-8 w-8" />
-          <Tooltip content={t.toggleSidebar} side="bottom">
-            <Button variant="ghost" size="icon-sm" onClick={onToggle} aria-label={t.toggleSidebar} className="h-8 w-8 text-stone-500 hover:text-stone-900">
-              <PanelLeftClose className="h-4 w-4" />
-            </Button>
-          </Tooltip>
+        <div className="px-2 pt-2.5 pb-2">
+          <ListHead {...props} end={(
+            <Tooltip content={t.toggleSidebar} side="bottom">
+              <Button variant="ghost" size="icon-sm" onClick={onToggle} aria-label={t.toggleSidebar} className="h-8 w-8 text-stone-500 hover:text-stone-900">
+                <PanelLeftClose className="h-4 w-4" />
+              </Button>
+            </Tooltip>
+          )} />
         </div>
         <div className="relative min-h-0 flex-1 overflow-y-auto px-2 pb-3">
           <SessionRows {...props} />
@@ -237,24 +230,25 @@ export function SessionSidebar({
 }
 
 /** Compact popover switcher + one-click "+ New chat" button for the drawer and collapsed/mobile page header. */
-export function SessionSwitcher({
-  sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onNew, onDelete, onRename, onPin, onSetUnread, openTopic, onOpenChild, onRemoveChild, onRenameChild, crews, showExpandRail, onExpandRail,
-}: SessionListProps & { showExpandRail?: boolean; onExpandRail?: () => void }) {
+export function SessionSwitcher({ showExpandRail, onExpandRail, ...props }: SessionListProps & { showExpandRail?: boolean; onExpandRail?: () => void }) {
+  const { sessions, activeId, isNewDraft, unreadIds, onSelect, onNew, onDelete, openTopic, onOpenChild, crews } = props;
   const t = useT().ask.sessions;
   const [open, setOpen] = useState(false);
   const current = !isNewDraft ? sessions.find((s) => s.id === activeId) : undefined;
   const currentTitle = openTopic ? openTopic.title : isNewDraft
     ? t.untitled
-    : (activeId === MAIN_SESSION_ID ? t.main : (current?.title?.trim() || t.untitled));
+    : (current?.title?.trim() || t.untitled);
   const bg = backgroundCounts(sessions, activeId, isNewDraft, unreadIds, openTopic);
+  const closing = <A extends unknown[]>(act: (...args: A) => void) => (...args: A) => { setOpen(false); act(...args); };
   /** What opens something else closes the list. */
-  const closing: CrewListActions = {
-    ...crews,
-    onAdd: () => { setOpen(false); crews.onAdd(); },
-    onAddMember: (row) => { setOpen(false); crews.onAddMember(row); },
-    onOpenLead: (row) => { setOpen(false); crews.onOpenLead(row); },
-    onOpenMember: (row, member) => { setOpen(false); crews.onOpenMember(row, member); },
-    onDelete: (row) => { setOpen(false); crews.onDelete(row); },
+  const list: SessionListProps = {
+    ...props,
+    onSelect: closing(onSelect), onNew: closing(onNew), onDelete: closing(onDelete), onOpenChild: closing(onOpenChild),
+    crews: {
+      ...crews,
+      onAdd: closing(crews.onAdd), onAddMember: closing(crews.onAddMember), onOpenLead: closing(crews.onOpenLead),
+      onOpenMember: closing(crews.onOpenMember), onDelete: closing(crews.onDelete),
+    },
   };
   const hasBgBadge = bg.pendingPermission > 0 || bg.running > 0 || bg.unread > 0;
 
@@ -300,28 +294,13 @@ export function SessionSwitcher({
         <PopoverContent align="start" side="bottom" sideOffset={6} className="w-[288px] max-w-[calc(100vw-24px)] p-2"
           onEscapeKeyDown={(e) => { if (document.activeElement?.hasAttribute("data-rename")) e.preventDefault(); }}
         >
-          <div className="mb-2 flex items-center justify-between gap-2 px-1">
-            <span className="text-xs font-medium text-stone-500">{t.switchChat}</span>
-            <span className="flex items-center gap-1">
-              <FirstCrewButton crews={closing} />
-              <Button variant="secondary" size="sm" onClick={() => { setOpen(false); onNew(); }}>
-                <Plus className="h-3.5 w-3.5" />{t.newChat}
-              </Button>
-            </span>
-          </div>
+          <div className="mb-2"><ListHead {...list} /></div>
           <div className="max-h-[340px] overflow-y-auto">
-            <SessionRows
-              sessions={sessions} activeId={activeId} isNewDraft={isNewDraft} streaming={streaming} unreadIds={unreadIds}
-              onSelect={(id) => { setOpen(false); onSelect(id); }}
-              onDelete={(s) => { setOpen(false); onDelete(s); }}
-              onRename={onRename} onPin={onPin} onSetUnread={onSetUnread}
-              openTopic={openTopic} onOpenChild={(id) => { setOpen(false); onOpenChild(id); }} onRemoveChild={onRemoveChild} onRenameChild={onRenameChild}
-              crews={closing} compact
-            />
+            <SessionRows {...list} compact />
           </div>
         </PopoverContent>
       </Popover>
-      <Tooltip content={t.newChatTip} side="bottom">
+      <Tooltip content={t.newChat} side="bottom">
         <button
           type="button"
           onClick={onNew}

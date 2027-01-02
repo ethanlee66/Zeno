@@ -75,7 +75,8 @@ test("every other colour gives the same set, in colours the phone can read", () 
 });
 
 test("the phone draws the logo with the console's own files", () => {
-  const files = readdirSync(new URL("../logo", import.meta.url));
+  // This one only stands in for the console's; `crews.test.ts` compares what is drawn with it.
+  const files = readdirSync(new URL("../logo", import.meta.url)).filter((file) => file !== "zenoLogoMotion.ts");
   assert.ok(files.includes("themeColors.ts") && files.includes("logoStyle.ts"));
   for (const file of files) assert.equal(read(`../logo/${file}`), read(`../../../web/src/logo/${file}`), file);
 });

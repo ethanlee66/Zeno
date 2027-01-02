@@ -3,7 +3,7 @@ import { uploadChatAttachment } from "../../api";
 import { tr } from "../../i18n";
 import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
-import { MAIN_SESSION_ID, askCtlText } from "./askModelHelpers";
+import { askCtlText } from "./askModelHelpers";
 import {
   CHAT_IMAGE_MIMES, attachmentUrl, checkAttachmentFile, isReadyAttachment, joinDraftText,
   type ComposerAttachment, type ReadyAttachment,
@@ -13,7 +13,7 @@ import { ChatImageError, prepareChatImage } from "./chatImages";
 export function useAskAttachments({
   sessionIdRef, setInput, onToast,
 }: {
-  sessionIdRef: React.MutableRefObject<string | undefined>;
+  sessionIdRef: React.MutableRefObject<string>;
   setInput: React.Dispatch<React.SetStateAction<string>>;
   onToast: ToastFn;
 }) {
@@ -74,7 +74,7 @@ export function useAskAttachments({
 
   const addFiles = useCallback((files: File[]) => {
     if (!files.length) return;
-    const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
+    const targetSid = sessionIdRef.current;
     const valid: Array<{ file: File; kind: ComposerAttachment["kind"] }> = [];
     const errors: string[] = [];
     for (const file of files) {

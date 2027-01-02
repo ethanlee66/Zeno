@@ -1,6 +1,6 @@
-/** Ask Zeno tab logic: main/parallel split, pinned & day grouping, time labels, default target, and dock status. */
+/** Ask Zeno tab logic: pinned & day grouping, time labels, default target, and dock status. */
 
-import { MAIN, type Topic } from "./chat.ts";
+import type { Topic } from "./chat.ts";
 import { isUnderway } from "./children.ts";
 
 /** Bottom dock tabs in display order: Needs you, To-dos, Ask Zeno. */
@@ -18,30 +18,6 @@ export const tabAt = (index: number): HomeTab =>
 export type DayGroup = "today" | "yesterday" | "week" | "earlier";
 export type TopicGroup = "pinned" | DayGroup;
 const GROUP_ORDER: readonly TopicGroup[] = ["pinned", "today", "yesterday", "week", "earlier"];
-
-const EMPTY_MAIN: Topic = {
-  id: MAIN,
-  title: "",
-  domain: "all",
-  isMain: true,
-  pinned: false,
-  updatedAt: 0,
-  activeAt: 0,
-  running: false,
-  pendingPermission: false,
-  pendingQuestion: false,
-  needsOwner: false,
-  queueCount: 0,
-  children: [],
-};
-
-/** Splits the server listing into the always-present main session and all parallel topics. */
-export function splitTopics(topics: readonly Topic[] | null): { main: Topic; parallels: Topic[] } {
-  const list = topics ?? [];
-  const main = list.find((x) => x.isMain || x.id === MAIN) ?? EMPTY_MAIN;
-  const parallels = list.filter((x) => !x.isMain && x.id !== MAIN);
-  return { main, parallels };
-}
 
 /** Calendar days between `ms` and `now`; 0 for the future (clock skew), Infinity when missing/invalid. */
 function daysAgo(ms: number, now: number): number {
@@ -91,12 +67,12 @@ export type AskRoute = { kind: "chat"; id: string; domain?: string } | { kind: "
 export const isAskRoute = (route: AskRoute | { kind: string } | null | undefined): route is AskRoute =>
   route?.kind === "chat" || route?.kind === "child";
 
-/** Default detail target beside the Ask Zeno list on wide screens: keeps the last chosen thread/child, falling back to main. */
-export function defaultTopicTarget(last: AskRoute | null, topics: readonly Topic[] | null): AskRoute {
-  if (!last) return { kind: "chat", id: MAIN };
+/** Default detail target beside the Ask Zeno list on wide screens: keeps the last chosen thread/child, falling back to the new chat `draft`. */
+export function defaultTopicTarget(last: AskRoute | null, topics: readonly Topic[] | null, draft: string): AskRoute {
+  if (!last) return { kind: "chat", id: draft };
   if (last.kind === "child" && topics !== null) {
     const exists = topics.some((t) => t.children.some((c) => c.id === last.id));
-    if (!exists) return { kind: "chat", id: MAIN };
+    if (!exists) return { kind: "chat", id: draft };
   }
   return last;
 }
@@ -107,9 +83,10 @@ export function wideAutoOpenRoute(
   tab: HomeTab,
   lastChatRoute: AskRoute | null,
   topics: readonly Topic[] | null,
+  draft: string,
 ): AskRoute | null {
   if (!wide || tab !== "chat") return null;
-  return defaultTopicTarget(lastChatRoute, topics);
+  return defaultTopicTarget(lastChatRoute, topics, draft);
 }
 
 /** True when the stack holds only the single route that was auto-opened by split view. */

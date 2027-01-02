@@ -53,6 +53,13 @@ export function leadMark(row: CrewRow, running: boolean): "running" | "needs_own
   return running || of === "running" ? "running" : null;
 }
 
+const NEWS: TopicStatus[] = ["needs_owner", "running", "failed", "result", "queued"];
+/** The member a folded crew speaks of: what waits for the owner first, then the work, then how it ended. */
+export function crewNews(row: CrewRow): { member: MemberRow; mark: NonNullable<ReturnType<typeof memberMark>> } | null {
+  const marked = row.members.flatMap((member) => { const mark = memberMark(member.child); return mark ? [{ member, mark }] : []; });
+  return marked.sort((a, b) => NEWS.indexOf(a.mark.status) - NEWS.indexOf(b.mark.status))[0] ?? null;
+}
+
 /** What can be handed over, or was, under the lead's last reply; nothing while anyone is at work on something else. */
 export function deliveryOf(lead: ChatSessionSummary | undefined, streaming: boolean): CrewDelivery | null {
   const delivery = lead?.crew?.delivery;

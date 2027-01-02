@@ -5,10 +5,10 @@ use super::{
     rewind, valid_session_id,
 };
 use crate::{
-    base::{events::redact, http::Http, util::{self, Lock, Result, iso_now, s}},
+    base::{events::redact, http::Http, util::{self, Lock, Result, s}},
     data::{
         chat_attachments,
-        chat_log::{new_main_session, text::one_line, window::{MAIN_MAX_RECORDS, MAIN_WINDOW_TRIGGER, compact_main_window, dialogue_count, main_split}},
+        chat_log::{new_main_session, shown_title, text::one_line, window::{MAIN_MAX_RECORDS, MAIN_WINDOW_TRIGGER, compact_main_window, dialogue_count, main_split}},
         chat_permissions, chat_queue, chat_runlog::RunLog, chat_runs::{active_run_logs, session_running, with_coord},
         records::chat::NativeHandle, session_store::{self, chat as store_chat}, todos::Todos,
     },
@@ -67,21 +67,6 @@ pub(crate) fn topic_domain(root: &Path, id: &str) -> Result<Option<String>> {
     Ok(store_chat::load(root, id)?.map(|s| s.domain))
 }
 
-pub fn ensure_main_session(root: &Path) -> Result<ChatSession> {
-    if let Some(sess) = store_chat::load(root, MAIN_SESSION_ID)? { return Ok(sess); }
-    session_store::write(root, |c| {
-        if let Some(sess) = store_chat::load_on(c, MAIN_SESSION_ID)? { return Ok(sess); }
-        let sess = new_main_session(&iso_now());
-        store_chat::save_on(c, &sess, &[])?;
-        Ok(sess)
-    })
-}
-
-pub fn get_main_session(root: &Path) -> Result<Http> {
-    ensure_main_session(root)?;
-    get_session(root, MAIN_SESSION_ID)
-}
-
 /// Sessions are kept until the owner deletes them; this only sweeps attachments no session (chat or task) or queue still owns
 /// (nothing while the store cannot tell which sessions exist).
 pub(super) fn sweep_session_attachments(root: &Path) {
@@ -95,16 +80,16 @@ pub(super) fn sweep_session_attachments(root: &Path) {
 /// Main-session images are kept for its history, but only those the live window (or the queue) still references survive
 /// past 30 days.
 pub(super) fn sweep_main_attachments(root: &Path) {
-    let Ok(Some(main)) = store_chat::load(root, MAIN_SESSION_ID) else { return };
-    let mut referenced: HashSet<String> = main.messages.iter()
+    let Ok(main) = store_chat::load(root, MAIN_SESSION_ID) else { return };
+    let mut referenced: HashSet<String> = main.iter().flat_map(|m| &m.messages)
         .flat_map(|m| m.attachments.iter().map(|a| &a.id).chain(m.images.iter().filter_map(|i| i.id.as_ref())).cloned()).collect();
     // Queued (not yet sent) messages keep their attachments.
     referenced.extend(chat_queue::queued_attachment_ids(root, MAIN_SESSION_ID));
     chat_attachments::sweep_unreferenced(root, MAIN_SESSION_ID, &referenced, MAIN_ATTACHMENT_RETENTION);
 }
 
-fn live_session_title(log: &RunLog) -> String {
-    if log.session_id == MAIN_SESSION_ID { return "Zeno 主会话".into(); }
+fn live_session_title(root: &Path, log: &RunLog) -> String {
+    if log.session_id == MAIN_SESSION_ID { return shown_title(root, &new_main_session("")); }
     if let Some(title) = log.user["title"].as_str() { return title.into(); }
     let raw = s(&log.user["text"]);
     if !raw.trim().is_empty() { return one_line(&util::redact_secrets(&raw), 40); }
@@ -123,7 +108,8 @@ pub fn list_sessions(root: &Path, domain: Option<&str>) -> Result<Value> {
     let filter_dom = domain.map(str::trim).filter(|s| !s.is_empty())
         .map(|raw| if raw == "all" { Ok("all".into()) } else { Todos::new(root).lookup(raw)?.ok_or_else(|| format!("unknown domain: {raw}")) })
         .transpose()?;
-    let (mut main_item, mut items, mut seen) = (None, vec![], HashSet::new());
+    let (mut items, mut seen) = (vec![], HashSet::new());
+    let main_news = store_chat::main_news(root)?;
     let (asking, pinned) = (store_chat::open_questions(root)?, store_chat::pinned(root)?);
     let live = active_run_logs();
     for (sess, message_count) in store_chat::headers(root)? {
@@ -131,35 +117,42 @@ pub fn list_sessions(root: &Path, domain: Option<&str>) -> Result<Value> {
         seen.insert(sess.id.clone());
         if !is_main && filter_dom.as_ref().is_some_and(|d| &sess.domain != d) { continue; }
         // `updated_at` moves when the reply is stored; a chat the owner takes up again counts from the start of the turn.
-        let started = live.iter().find(|l| l.session_id == sess.id).map(|l| &l.started_at);
-        let row = json!({
-            "id": sess.id, "domain": sess.domain, "todo_id": sess.todo_id, "title": sess.title,
-            "created_at": sess.created_at, "updated_at": sess.updated_at, "active_at": started.map_or(&sess.updated_at, |at| at.max(&sess.updated_at)), "message_count": message_count,
+        // In the main session it also moves with notes that are never shown, which are no news.
+        let updated = if is_main { main_news.as_deref().unwrap_or_default() } else { &sess.updated_at };
+        let started = live.iter().find(|l| l.session_id == sess.id).map(|l| l.started_at.as_str());
+        items.push(json!({
+            "id": sess.id, "domain": sess.domain, "todo_id": sess.todo_id, "title": shown_title(root, &sess),
+            "created_at": sess.created_at, "updated_at": updated, "active_at": started.map_or(updated, |at| at.max(updated)), "message_count": message_count,
             "is_main": is_main, "archived_count": sess.archived_count, "has_summary": sess.rolling_summary.as_deref().is_some_and(|t| !t.trim().is_empty()),
             "last_compacted_at": sess.last_compacted_at, "running": session_running(&sess.id),
             "pending_permission": chat_permissions::broker().has_pending(&sess.id), "pending_question": asking.contains(&sess.id), "queue_count": session_queue_count(root, &sess.id),
             "pinned": pinned.contains(&sess.id),
-        });
-        if is_main { main_item = Some(row); } else { items.push(row); }
+        }));
     }
     // Include brand-new sessions whose first turn is still running (not yet stored).
     for log in live {
         if !seen.insert(log.session_id.clone()) { continue; }
         let is_main = log.session_id == MAIN_SESSION_ID;
         if !is_main && filter_dom.as_ref().is_some_and(|d| &log.domain != d) { continue; }
-        let row = json!({
-            "id": log.session_id, "domain": log.domain, "todo_id": log.todo_id, "title": live_session_title(&log),
+        items.push(json!({
+            "id": log.session_id, "domain": log.domain, "todo_id": log.todo_id, "title": live_session_title(root, &log),
             "created_at": log.started_at, "updated_at": log.started_at, "active_at": log.started_at, "message_count": 0,
             "is_main": is_main, "archived_count": 0, "has_summary": false, "last_compacted_at": Value::Null,
             "running": true, "pending_permission": chat_permissions::broker().has_pending(&log.session_id),
             "queue_count": session_queue_count(root, &log.session_id),
-        });
-        if is_main { main_item = Some(row); } else { items.push(row); }
+        }));
+    }
+    if seen.insert(MAIN_SESSION_ID.into()) {
+        items.push(json!({"id": MAIN_SESSION_ID, "domain": "all", "title": shown_title(root, &new_main_session("")), "created_at": "", "updated_at": "", "active_at": "",
+            "message_count": 0, "is_main": true, "running": false, "pending_permission": false, "queue_count": session_queue_count(root, MAIN_SESSION_ID)}));
     }
     items.sort_by(|a, b| s(&b["active_at"]).cmp(&s(&a["active_at"])));
-    if let Some(m) = main_item { items.insert(0, m); }
     let mut out = json!({"ok": true, "sessions": items, "max_concurrent": chat_max_concurrent()});
     crate::work::dispatch::api::add_children(root, &mut out);
+    // The main session is a chat like any other, and there only when there is something in it.
+    if let Some(rows) = out["sessions"].as_array_mut() {
+        rows.retain(|r| r["is_main"] != true || main_news.is_some() || r["running"] == true || r["queue_count"] != 0 || r["children"].as_array().is_some_and(|c| !c.is_empty()));
+    }
     Ok(out)
 }
 
@@ -170,14 +163,18 @@ pub fn get_session(root: &Path, id: &str) -> Result<Http> {
         if let Some(log) = active_run_logs().into_iter().find(|l| l.session_id == id) {
             let transient = ChatSession {
                 id: log.session_id.clone(), domain: log.domain.clone(), todo_id: log.todo_id.clone(),
-                title: live_session_title(&log), created_at: log.started_at.clone(), updated_at: log.started_at.clone(),
+                title: live_session_title(root, &log), created_at: log.started_at.clone(), updated_at: log.started_at.clone(),
                 ..Default::default()
             };
             return Ok((200, json!({"ok": true, "session": transient})));
         }
-        return Ok((404, json!({"ok": false, "code": "not_found", "error": "会话不存在"})));
+        if id != MAIN_SESSION_ID { return Ok((404, json!({"ok": false, "code": "not_found", "error": "会话不存在"}))); }
+        // Listed for its queue or its child topics before anything is stored in it. Reading it stores nothing either.
+        let empty = new_main_session("");
+        return Ok((200, json!({"ok": true, "session": ChatSession { title: shown_title(root, &empty), ..empty }})));
     };
     let mut doc = serde_json::to_value(&sess).map_err(|e| e.to_string())?;
+    doc["title"] = json!(shown_title(root, &sess));
     if let Some(msgs) = doc["messages"].as_array_mut() {
         old_cards::hydrate(root, &sess.domain, msgs, &sess.messages);
         rewind::annotate(msgs, &sess.messages, sess.archived_count as i64 + 1, true);
@@ -208,7 +205,6 @@ pub fn main_history(root: &Path, before: Option<&str>, limit: i64) -> Result<Htt
 pub fn rename_session(root: &Path, body: &Value) -> Result<Http> {
     let id = s(&body["id"]).trim().to_string();
     if !valid_session_id(&id) { return Ok(crate::base::http::error_tr(root, 400, "invalid_session_id", &[])); }
-    if id == MAIN_SESSION_ID { return Ok(crate::base::http::error(400, "长期主会话不可重命名")); }
     let title = util::clean(body["title"].as_str().unwrap_or(""));
     if title.is_empty() { return Ok(crate::base::http::error(400, "标题不能为空")); }
     if title.chars().count() > TITLE_MAX_CHARS { return Ok(crate::base::http::error(400, format!("标题最多 {TITLE_MAX_CHARS} 个字"))); }
@@ -230,27 +226,31 @@ pub fn rename_session(root: &Path, body: &Value) -> Result<Http> {
 pub fn pin_session(root: &Path, body: &Value) -> Result<Http> {
     let id = s(&body["id"]).trim().to_string();
     if !valid_session_id(&id) { return Ok(crate::base::http::error_tr(root, 400, "invalid_session_id", &[])); }
-    if id == MAIN_SESSION_ID { return Ok(crate::base::http::error(400, "长期主会话始终在最上面，不需要置顶")); }
     let Some(pinned) = body["pinned"].as_bool() else { return Ok(crate::base::http::error(400, "pinned 必须是 true 或 false")) };
     if !session_store::write(root, |c| store_chat::set_pinned_on(c, &id, pinned))? { return Ok(crate::base::http::error_code(404, "not_found", "会话不存在")); }
     Ok((200, json!({"ok": true, "pinned": pinned})))
 }
 
+/// `POST /api/chat/session/delete {id}`. Refused (409 `children_unfinished`) while a child topic has not ended: its
+/// result would have nowhere to go.
 pub fn delete_session(root: &Path, body: &Value) -> Result<Http> {
     let id = s(&body["id"]).trim().to_string();
     if !valid_session_id(&id) { return Ok(crate::base::http::error_tr(root, 400, "invalid_session_id", &[])); }
-    if id == MAIN_SESSION_ID { return Ok(crate::base::http::error(400, "长期主会话不可删除")); }
+    let unfinished = crate::work::dispatch::unfinished_under(root, &id);
+    if unfinished > 0 { return Ok(crate::base::http::error_tr(root, 409, "children_unfinished", &[("n", &unfinished.to_string())])); }
     // Transaction first, coordinator inside it, like the final save of a turn: whichever comes second sees the other.
-    session_store::write(root, |c| {
+    let files = session_store::write(root, |c| {
+        // Only the main session shares its folder with files of others.
+        let files = if id == MAIN_SESSION_ID { store_chat::files_on(c, &id)? } else { HashSet::new() };
         store_chat::delete_on(c, &id)?;
         with_coord(|co| if let Some(flags) = co.active.get(&id) {
             flags.deleted.store(true, Ordering::Relaxed);
             flags.cancel.store(true, Ordering::Relaxed);
         });
-        Ok(())
+        Ok(files)
     })?;
-    chat_attachments::delete_session(root, &id);
     chat_queue::delete(root, &id);
+    chat_attachments::delete_session(root, &id, &files);
     crate::engines::runners::managed_cli::delete_chat_runner_session_if_clean(root, &id);
     crate::work::dispatch::on_topic_deleted(root, &id);
     Ok((200, json!({"ok": true, "id": id})))

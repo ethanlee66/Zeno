@@ -4,7 +4,7 @@ import { t } from "../../i18n";
 import { dayGrid, dayOf, startOf, wall, whenOf, type Choice } from "../../logic/todoTime.ts";
 import { animateLayout } from "../../motion";
 import { useTheme } from "../../theme";
-import { Link, Press, Txt, styles } from "../../ui";
+import { Dot, Link, Press, Txt, styles } from "../../ui";
 
 export function Chip({
   label,
@@ -12,17 +12,20 @@ export function Chip({
   onPress,
   left,
   count,
+  dot,
 }: {
   label: string;
   selected?: boolean;
   onPress: () => void;
   left?: ReactNode;
   count?: number;
+  /** News in what is not shown; `label` says it in words. */
+  dot?: { color: string; label: string } | null;
 }): ReactNode {
   const c = useTheme();
   const idle = selected ? c.brandBorder : c.well;
   return (
-    <Press onPress={onPress} selected={selected} slop={4}>
+    <Press onPress={onPress} label={dot ? `${label}, ${dot.label}` : undefined} selected={selected} slop={4}>
       {(pressed) => (
         <View
           style={[
@@ -40,6 +43,7 @@ export function Chip({
               {count}
             </Txt>
           )}
+          {dot && <Dot color={dot.color} size={6} />}
         </View>
       )}
     </Press>

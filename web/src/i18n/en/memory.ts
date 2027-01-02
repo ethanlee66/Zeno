@@ -45,7 +45,7 @@ const memory = {
   globalWithPool: (pool: string) => `Global · ${pool}`,
   viewProposal: "View proposal",
   panel: {
-    channels: { all: "All channels", wechat: "WeChat", feishu: "Feishu", slack: "Slack", main_chat: "Main chat", todoArchive: "To-dos & archive", todo: "To-dos", memory: "Memory", notes: "Obsidian notes" },
+    channels: { all: "All channels", wechat: "WeChat", feishu: "Feishu", slack: "Slack", main_chat: "Ask Zeno", todoArchive: "To-dos & archive", todo: "To-dos", memory: "Memory", notes: "Obsidian notes" },
     groups: { ruling: "Needs your ruling", agreements: "Agreements", commitments: "Promises", known: "What Zeno knows", archived: "Archived" },
     groupHints: { agreements: "How you want Zeno to work", commitments: "Things to watch for when the time comes", known: "Used as background" },
     metaSeen: (d: string) => `Updated ${d}`,

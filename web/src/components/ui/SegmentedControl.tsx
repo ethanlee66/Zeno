@@ -10,13 +10,15 @@ export interface SegmentedOption<T extends string = string> {
 
 export interface SegmentedControlProps<T extends string = string> {
   options: SegmentedOption<T>[]; value: T; onChange: (value: T) => void; size?: "sm" | "md"; className?: string;
+  /** Takes the whole width, shared equally. */
+  fill?: boolean;
 }
 
-export function SegmentedControl<T extends string = string>({ options, value, onChange, size = "sm", className }: SegmentedControlProps<T>) {
+export function SegmentedControl<T extends string = string>({ options, value, onChange, size = "sm", className, fill }: SegmentedControlProps<T>) {
   const pillId = useId();
 
   return (
-    <div role="tablist" className={cn("inline-flex min-w-0 items-center gap-0.5 rounded-lg bg-pill p-0.5", className)}>
+    <div role="tablist" className={cn("min-w-0 items-center gap-0.5 rounded-lg bg-pill p-0.5", fill ? "flex" : "inline-flex", className)}>
       {options.map((opt) => {
         const active = opt.value === value;
         const btn = (
@@ -26,6 +28,7 @@ export function SegmentedControl<T extends string = string>({ options, value, on
             className={cn(
               "relative inline-flex items-center gap-1 whitespace-nowrap rounded-md font-medium transition-colors duration-150",
               size === "sm" ? "px-2 py-1 text-xs" : "px-2.5 py-1 text-sub",
+              fill && "flex-1 justify-center",
               active ? "text-stone-900" : "text-stone-500 hover:text-stone-900",
             )}
           >

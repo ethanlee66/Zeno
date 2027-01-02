@@ -32,7 +32,7 @@ export const isSettled = (c: Pick<ChildView, "state" | "unseen">): boolean => !i
 export function childrenSummary(children: ChildView[]): "needs_owner" | "running" | "failed" | "result" | null {
   if (children.some((c) => c.state === "needs_owner")) return "needs_owner";
   if (children.some((c) => isWorking(c.state))) return "running";
-  if (children.some((c) => c.state === "failed" && c.unseen)) return "failed";
+  if (children.some((c) => (c.state === "failed" || c.member?.failed) && c.unseen)) return "failed";
   return children.some((c) => c.unseen) ? "result" : null;
 }
 

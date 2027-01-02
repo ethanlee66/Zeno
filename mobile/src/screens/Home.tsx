@@ -7,7 +7,7 @@ import { t } from "../i18n";
 import { Icon } from "../Icons";
 import { homeView } from "../logic/home.ts";
 import type { PinStore } from "../logic/pinStore.ts";
-import { askTabStatus, tabIndex } from "../logic/topics.ts";
+import { askTabStatus, tabIndex, type AskRoute } from "../logic/topics.ts";
 import type { TodoSegment } from "../logic/todos.ts";
 import { Resting, SETTLE } from "../motion";
 import type { Desk, Route } from "../nav";
@@ -73,6 +73,8 @@ export function Home({
   onTodoSegment,
   covered,
   selected,
+  opened,
+  draft,
   onOpen,
 }: {
   desk: Desk;
@@ -84,6 +86,10 @@ export function Home({
   onTodoSegment: (segment: TodoSegment) => void;
   covered: boolean;
   selected: string | null;
+  /** The chat or child topic that is open, else the one opened last. */
+  opened: AskRoute | null;
+  /** The new chat that opened by itself. */
+  draft: string;
   onOpen: (r: Route) => void;
 }): ReactNode {
   const { data } = desk.inbox;
@@ -135,7 +141,7 @@ export function Home({
       >
         <Page index={2} at={at}>
           <Resting value={covered || index !== 2}>
-            <AskTab {...common} desk={desk} active={!covered && index === 2} />
+            <AskTab {...common} opened={opened} draft={draft} desk={desk} active={!covered && index === 2} />
           </Resting>
         </Page>
       </View>

@@ -83,11 +83,18 @@ export interface Session {
   /** The model this chat stays with; `null` follows the default. */
   engine: Choice | null;
 }
+export interface Crew {
+  id: string;
+  name: string;
+  /** The look of the lead; empty: one that goes with the id. */
+  logo: string;
+  /** Null from a computer that does not tell them. */
+  members: { id: string; name: string; logo: string; childId: string | null }[] | null;
+}
 export interface Topic {
   id: string;
   title: string;
   domain: string;
-  isMain: boolean;
   pinned: boolean;
   updatedAt: number;
   /** Last activity timestamp (`active_at`, falling back to `updated_at`). */
@@ -99,6 +106,8 @@ export interface Topic {
   queueCount: number;
   /** The topics Zeno opened from this one, in that order. */
   children: Child[];
+  /** Set when this is the chat of a crew's lead. */
+  crew: Crew | null;
 }
 
 const time = (v: unknown): number => {
@@ -288,6 +297,15 @@ export function parsePage(raw: unknown, known: Message[], number: number): Page 
   return { messages, before: str(body.next_before) || null };
 }
 
+function parseCrew(raw: unknown): Crew | null {
+  const c = obj(raw);
+  const named = (x: Json) => ({ id: str(x.id), name: str(x.name).trim(), logo: str(x.logo) });
+  const members = list(c.members)
+    .map(obj)
+    .filter((m) => str(m.id))
+    .map((m) => ({ ...named(m), childId: str(m.child_id) || null }));
+  return str(c.id) ? { ...named(c), members: Array.isArray(c.members) ? members : null } : null;
+}
 export function parseTopics(raw: unknown): Topic[] {
   return list(raw)
     .map(obj)
@@ -302,7 +320,6 @@ export function parseTopics(raw: unknown): Topic[] {
         id,
         title: str(s.title).trim(),
         domain: str(s.domain) || "all",
-        isMain: s.is_main === true || id === MAIN,
         pinned: s.pinned === true,
         updatedAt,
         activeAt,
@@ -312,9 +329,10 @@ export function parseTopics(raw: unknown): Topic[] {
         needsOwner: pendingPermission || pendingQuestion,
         queueCount: count(s.queue_count),
         children: parseChildren(s.children),
+        crew: parseCrew(s.crew),
       };
     })
-    .sort((a, b) => Number(b.isMain) - Number(a.isMain) || b.activeAt - a.activeAt);
+    .sort((a, b) => b.activeAt - a.activeAt);
 }
 
 /** The line of a chat has the files themselves, the one of a task names them beside its inputs. */

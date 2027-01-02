@@ -7,7 +7,7 @@ import type { ChatActiveRun, ChatQueue, DomainScope } from "../../types";
 import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import {
-  MAIN_SESSION_ID, askCtlText, normalizeQueue, sleep,
+  askCtlText, normalizeQueue, sleep,
   type AskMessage,
 } from "./askModelHelpers";
 import type { ReadyAttachment } from "./chatAttachments";
@@ -17,7 +17,7 @@ export function useAskQueue({
   messagesRef, checkActiveRef, attachActiveRef, refreshSessions, returnToComposer,
   onQueueShown, onToast,
 }: {
-  sessionIdRef: React.MutableRefObject<string | undefined>;
+  sessionIdRef: React.MutableRefObject<string>;
   activeDomain: DomainScope;
   todoId: string | undefined;
   mountedRef: React.MutableRefObject<boolean>;
@@ -68,12 +68,12 @@ export function useAskQueue({
 
   const refreshQueue = useCallback(async (sid?: string): Promise<ChatQueue | null> => {
     if (!queueSupportedRef.current) return null;
-    const targetSid = sid ?? sessionIdRef.current ?? MAIN_SESSION_ID;
+    const targetSid = sid ?? sessionIdRef.current;
     const req = ++queueReqRef.current;
     try {
       const { queue: q } = await fetchChatQueue(targetSid);
       const next = normalizeQueue(q);
-      if (req === queueReqRef.current && (sessionIdRef.current ?? MAIN_SESSION_ID) === targetSid) showQueue(next);
+      if (req === queueReqRef.current && sessionIdRef.current === targetSid) showQueue(next);
       return next;
     } catch (err) {
       if (isMissingRoute(err)) markQueueUnsupported();
@@ -83,7 +83,7 @@ export function useAskQueue({
 
   const getActiveRun = useCallback(async (sid?: string): Promise<ChatActiveRun | null> => {
     if (!activeSupportedRef.current) return null;
-    const targetSid = sid ?? sessionIdRef.current ?? MAIN_SESSION_ID;
+    const targetSid = sid ?? sessionIdRef.current;
     try {
       const res = await fetchActiveChatRun(targetSid);
       return res.run && typeof res.run === "object" && res.run.run_id ? res.run : null;
@@ -100,9 +100,9 @@ export function useAskQueue({
       let emptySeen = 0;
       for (let i = 0; i < 10; i++) {
         await sleep(1000);
-        if (!mountedRef.current || abortRef.current || (sessionIdRef.current ?? MAIN_SESSION_ID) !== targetSid) return;
+        if (!mountedRef.current || abortRef.current || sessionIdRef.current !== targetSid) return;
         const run = await getActiveRun(targetSid);
-        if (!mountedRef.current || abortRef.current || (sessionIdRef.current ?? MAIN_SESSION_ID) !== targetSid) return;
+        if (!mountedRef.current || abortRef.current || sessionIdRef.current !== targetSid) return;
         if (run) { void attachActiveRef.current(run); return; }
         const q = await refreshQueue(targetSid);
         if (!q || q.paused) return;
@@ -116,7 +116,7 @@ export function useAskQueue({
   const afterRunEnded = useCallback(async (targetSid: string) => {
     if (messagesRef.current.some((m) => m.role === "assistant" && m.spawns?.length)) {
       void sleep(1500).then(() => {
-        if (mountedRef.current && !pendingCancelRef.current && (sessionIdRef.current ?? MAIN_SESSION_ID) === targetSid) {
+        if (mountedRef.current && !pendingCancelRef.current && sessionIdRef.current === targetSid) {
           void checkActiveRef.current(targetSid);
         }
       });
@@ -128,7 +128,7 @@ export function useAskQueue({
   }, [checkActiveRef, messagesRef, mountedRef, pendingCancelRef, pollForDispatch, refreshQueue, sessionIdRef]);
 
   const queueMessage = useCallback(async (text: string, items: ReadyAttachment[]): Promise<boolean> => {
-    const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
+    const targetSid = sessionIdRef.current;
     const giveBack = () => returnToComposer(text, items);
     if (!queueSupportedRef.current) { onToast(askCtlText().queueUnsupported, { tone: "error" }); giveBack(); return false; }
     try {
@@ -136,7 +136,7 @@ export function useAskQueue({
         session_id: targetSid, text, domain: activeDomain,
         ...(items.length ? { attachment_ids: items.map((a) => a.meta.id) } : {}), ...(todoId ? { todo_id: todoId } : {}),
       });
-      if ((sessionIdRef.current ?? MAIN_SESSION_ID) === targetSid) applyQueue(q);
+      if (sessionIdRef.current === targetSid) applyQueue(q);
       void refreshSessions();
       return true;
     } catch (err) {
@@ -149,11 +149,11 @@ export function useAskQueue({
 
   /** One request about a queued message; its answer is the new queue. */
   const queueRequest = useCallback(async <R extends { queue: ChatQueue }>(id: string, request: (sid: string) => Promise<R>): Promise<R> => {
-    const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
+    const targetSid = sessionIdRef.current;
     setQueueAction(id);
     try {
       const res = await request(targetSid);
-      if ((sessionIdRef.current ?? MAIN_SESSION_ID) === targetSid) applyQueue(res.queue);
+      if (sessionIdRef.current === targetSid) applyQueue(res.queue);
       return res;
     } catch (err) {
       void refreshQueue(targetSid);
@@ -184,7 +184,7 @@ export function useAskQueue({
   const sendQueuedNow = useCallback(async (id: string): Promise<string | undefined> => {
     try {
       const { mode, steer_id } = await queueRequest(id, (sid) => sendChatQueueItemNow(sid, id));
-      const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
+      const targetSid = sessionIdRef.current;
       if (mode === "steered") return steer_id;
       if (abortRef.current) dispatchDueRef.current = targetSid; else void pollForDispatch(targetSid);
       void refreshSessions();
@@ -207,11 +207,11 @@ export function useAskQueue({
   }, [onToast, queueRequest]);
 
   const resumeQueue = useCallback(async () => {
-    const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
+    const targetSid = sessionIdRef.current;
     setQueueAction("resume");
     try {
       const { queue: q } = await resumeChatQueue(targetSid);
-      if ((sessionIdRef.current ?? MAIN_SESSION_ID) === targetSid) applyQueue(q);
+      if (sessionIdRef.current === targetSid) applyQueue(q);
       void pollForDispatch(targetSid);
       void refreshSessions();
     } catch (err) {
