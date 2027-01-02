@@ -98,11 +98,12 @@ export function useCrews({ sessions, refreshSessions, topics, activeId, onSelect
     }
   };
 
-  const savedBot = (crew: Crew, memberId: string | null) => {
-    setEditing(null);
+  /** The dialog closes last: opened again at once, it must not start from the old name and look. */
+  const savedBot = async (crew: Crew, memberId: string | null) => {
     putCrew(crew);
     setPatches((all) => { const patch = all[crew.id]; return patch ? { ...all, [crew.id]: withoutLook(patch, memberId) } : all; });
-    void refreshSessions();
+    await refreshSessions();
+    setEditing(null);
   };
   const remove = async (row: CrewRow) => {
     if (!await confirm({ title: t.removeTitle(row.name), description: t.removeDesc, confirmText: t.remove, cancelText: tt.common.cancel, tone: "danger" })) return;

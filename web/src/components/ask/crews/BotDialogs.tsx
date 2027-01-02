@@ -123,7 +123,7 @@ export function NewBotDialog({ crew, rows, onClose, onLead, onMember, onToast }:
 
 /** Another look or name for a lead, or for one of its members. */
 export function EditBotDialog({ crew, member, onClose, onSaved, onToast }: {
-  crew: CrewRow; member: MemberRow | null; onClose: () => void; onSaved: (crew: Crew) => void; onToast: ToastFn;
+  crew: CrewRow; member: MemberRow | null; onClose: () => void; onSaved: (crew: Crew) => Promise<void>; onToast: ToastFn;
 }) {
   const t = useT().crews, bot = member ?? crew;
   const [look, setLook] = useState(() => (member ? memberLook : leadLook)(bot.id, bot.logo));
@@ -131,7 +131,7 @@ export function EditBotDialog({ crew, member, onClose, onSaved, onToast }: {
   const save = async () => {
     const next = { name: name.trim(), logo: encodeBot(look) };
     try {
-      onSaved((await changeCrew(crew.id, member ? { members: [{ id: member.id, ...next }] } : next)).crew);
+      await onSaved((await changeCrew(crew.id, member ? { members: [{ id: member.id, ...next }] } : next)).crew);
       return true;
     } catch (err) {
       onToast(errMsg(err, t.saveFailed), { tone: "error" });
