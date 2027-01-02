@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **Claude Code uses your own skills in Zeno**: to-do and task sessions, and Ask Zeno with full access, now offer Claude the skills installed for your user, as Codex and Antigravity already did. In Ask Zeno with full access, Claude also follows your user-level Claude Code settings and `~/.claude/CLAUDE.md`. The other permission modes are unchanged. Each turn carries the list of skills, so it uses somewhat more tokens.
+
 ## [0.11.5] - 2027-01-01
 
 ### Changed
