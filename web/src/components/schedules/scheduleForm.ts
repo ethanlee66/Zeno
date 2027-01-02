@@ -61,14 +61,15 @@ export function issueOf(form: ScheduleForm, now: string, task: ScheduledTask | n
 }
 
 /**
- * The save request. With a new time it says that the task is on, since a one-off task switches itself off when it runs,
- * perhaps after this list was read. A task that the owner switched off stays off.
+ * The save request. A one-off task with a new time is switched on: it switches itself off when it runs, perhaps after
+ * this list was read. One that the owner switched off before its time stays off.
  */
 export function payloadOf(form: ScheduleForm, now: string, task: ScheduledTask | null): ScheduledTaskPayload {
   const repeat = repeatOf(form);
-  const moved = task !== null && JSON.stringify(repeat) !== JSON.stringify(repeatOf(formOf(task, now)));
+  const sameTime = task?.repeat.kind === "once" && repeat.kind === "once" && repeat.at === task.repeat.at;
+  const renewed = task?.repeat.kind === "once" && !sameTime && (task.enabled || isOver(task, now));
   return {
     ...(task ? { id: task.id } : {}), title: form.title.trim(), prompt: form.prompt.trim(), domain: form.domain, repeat, engine: form.engine,
-    ...(moved && (task.enabled || isOver(task, now)) ? { enabled: true } : {}),
+    ...(renewed ? { enabled: true } : {}),
   };
 }

@@ -60,6 +60,8 @@ export function ScheduleEditor({ task, preset, now, engines, onOpenEngines, onSa
 
   const issue = issueOf(form, now, task);
   const noPrompt = !form.prompt.trim();
+  // Another choice made before the topic began can still be taken back.
+  const workspaceFixed = task !== null && (task.has_topic || task.running) && form.domain === task.domain;
   const title = task ? ts.editTitle : ts.createTitle;
   const isWorkdays = form.days.length === WORKDAYS.length && WORKDAYS.every((d) => form.days.includes(d));
 
@@ -151,7 +153,7 @@ export function ScheduleEditor({ task, preset, now, engines, onOpenEngines, onSa
             {!isSingleSpace(domains.list) && (
               <Field label={tf.workspace}>
                 <Select<DomainScope>
-                  value={form.domain} onValueChange={(domain) => set({ domain })} disabled={task?.has_topic || task?.running} aria-label={tf.workspace}
+                  value={form.domain} onValueChange={(domain) => set({ domain })} disabled={workspaceFixed} aria-label={tf.workspace}
                   options={[{ value: "all", label: t.common.all }, ...domains.list.map((d) => ({ value: d.id, label: d.label, dotColor: d.color }))]}
                 />
               </Field>
