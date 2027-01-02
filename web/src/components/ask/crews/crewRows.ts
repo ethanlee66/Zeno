@@ -1,0 +1,90 @@
+import type { Crew, CrewChange, CrewDelivery, CrewMember, CrewMemberKind } from "../../../crewTypes";
+import type { ChatSessionSummary, ChildView } from "../../../types";
+import { childrenSummary, childStatus, isWorking, type TopicStatus } from "../childTopics";
+
+export interface MemberRow {
+  id: string; name: string; kind: CrewMemberKind; duty: string; logo: string;
+  /** Its child topic, also while that is not in the list. */
+  childId: string | null;
+  child: ChildView | null;
+}
+export interface CrewRow {
+  id: string; name: string; logo: string;
+  lead: ChatSessionSummary;
+  members: MemberRow[];
+  /** Other work the lead's topic handed out. */
+  others: ChildView[];
+  /** Null while `/api/crews` was not read: then only members with a topic are known. */
+  crew: Crew | null;
+}
+
+/** The crews of the topic list, oldest first, so that no row moves while one of them works. */
+export function crewRows(sessions: ChatSessionSummary[], crews: Crew[]): CrewRow[] {
+  const at = (id: string) => { const i = crews.findIndex((c) => c.id === id); return i < 0 ? crews.length : i; };
+  return sessions.filter((s) => s.crew).sort((a, b) => at(a.crew!.id) - at(b.crew!.id)).map((lead) => {
+    const { id, name, logo } = lead.crew!, children = lead.children ?? [];
+    const crew = crews.find((c) => c.id === id) ?? null;
+    const members = crew ? crew.members.map((m) => memberRow(m, children)) : children.flatMap((c) => (
+      c.member ? [{ id: c.member.id, name: c.member.name, kind: c.member.kind, duty: "", logo: "", childId: c.id, child: c }] : []
+    ));
+    const own = new Set(members.map((m) => m.childId));
+    return { id, name, logo, lead, members, others: children.filter((c) => !own.has(c.id)), crew };
+  });
+}
+
+function memberRow(m: CrewMember, children: ChildView[]): MemberRow {
+  const child = children.find((c) => c.member?.id === m.id) ?? children.find((c) => c.id === m.child_id) ?? null;
+  return { id: m.id, name: m.name, kind: m.kind, duty: m.duty, logo: m.logo, childId: child?.id ?? (m.child_id || null), child };
+}
+
+/** What a member's row says at its end: nothing while it has nothing to do. `text` replaces the name of the status. */
+export function memberMark(child: ChildView | null): { status: TopicStatus; text: string | null } | null {
+  if (!child) return null;
+  const note = child.member?.note ?? null, status = childStatus(child);
+  if (isWorking(child.state)) return { status, text: note };
+  if (child.member?.failed) return { status: "failed", text: note };
+  return status === "done" || status === "stopped" || status === "expired" ? null : { status, text: null };
+}
+
+/** The lead's own work first, then what its members are at; what they finished is on their own rows. */
+export function leadMark(row: CrewRow, running: boolean): "running" | "needs_owner" | null {
+  const of = childrenSummary(row.members.flatMap((m) => m.child ?? []));
+  if (of === "needs_owner") return of;
+  return running || of === "running" ? "running" : null;
+}
+
+/** What can be handed over, or was, under the lead's last reply; nothing while anyone is at work on something else. */
+export function deliveryOf(lead: ChatSessionSummary | undefined, streaming: boolean): CrewDelivery | null {
+  const delivery = lead?.crew?.delivery;
+  if (!delivery || streaming || lead.running) return null;
+  return delivery.sent || !lead.children?.some((c) => c.member && isWorking(c.state)) ? delivery : null;
+}
+
+/** What was changed in a profile and not saved yet: of the members only what was touched, as they also learn from their chats. Null: removed. */
+export type MemberPatch = Partial<Pick<CrewMember, "name" | "duty" | "logo">> | null;
+export type CrewPatch = Partial<Pick<Crew, "name" | "logo" | "brief">> & { members?: Record<string, MemberPatch> };
+
+/** The crew as its profile shows it. */
+export function withPatch(crew: Crew, { members = {}, ...fields }: CrewPatch = {}): Crew {
+  return { ...crew, ...fields, members: crew.members.flatMap((m) => (members[m.id] === null ? [] : [{ ...m, ...members[m.id] }])) };
+}
+
+/** What has to be saved of `patch`, field by field; null when nothing differs. */
+export function unsaved(crew: Crew, patch: CrewPatch = {}): CrewChange | null {
+  const differs = <T extends object>(from: T, to: Partial<T>) => Object.entries(to).filter(([key, value]) => String(value).trim() !== String(from[key as keyof T]).trim());
+  const { members: touched = {}, ...fields } = patch;
+  const known = crew.members.filter((m) => m.id in touched);
+  const members = known.flatMap((m) => {
+    const changed = differs(m, touched[m.id] ?? {});
+    return changed.length ? [{ id: m.id, ...Object.fromEntries(changed) }] : [];
+  });
+  const remove = known.filter((m) => touched[m.id] === null).map((m) => m.id);
+  const change = { ...Object.fromEntries(differs(crew, fields)), ...(members.length && { members }), ...(remove.length && { remove }) };
+  return Object.keys(change).length ? change : null;
+}
+
+/** The server's limits. */
+export const NAME_MAX = 20, DUTY_MAX = 2000, MEMBERS_MAX = 8;
+
+/** A name is the one thing that cannot be empty. */
+export const isComplete = (crew: Crew): boolean => [crew, ...crew.members].every((x) => Boolean(x.name.trim()));

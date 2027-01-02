@@ -133,6 +133,8 @@ impl Api {
             "/api/chat/permission/pending" => Ok((200, json!({"ok": true, "permissions": crate::data::chat_permissions::broker().list_pending(&self.root)}))),
             "/api/chat/queue" => crate::data::chat_queue::get_api(&self.root, q.get("session_id")),
             "/api/chat/child" => crate::work::dispatch::api::child_api(&self.root, q.get("id")),
+            "/api/crews/talk" => crate::ask::crew_talk::read_api(&self.root, q.get("id"), q.get("member")),
+            "/api/crews" => crate::work::crews::api::list_api(&self.root),
             "/api/chat/spawns" => crate::ask::chat_followup::spawns_api(&self.root, q.get("session_id"), q.get("run_id")),
             "/api/voice/status" => Ok(crate::engines::voice::status(&self.root)),
             "/api/bot" => crate::channels::bot::get_config_api(&self.root),
@@ -247,12 +249,20 @@ impl Api {
             "/api/chat/dispatch" => crate::work::dispatch::api::dispatch_api(&self.root, body),
             "/api/chat/dispatch/stop" => crate::work::dispatch::api::stop_api(&self.root, body),
             "/api/chat/dispatch/retry" => crate::work::dispatch::api::retry_api(&self.root, body),
+            "/api/crews/talk" => crate::ask::crew_talk::send_api(&self.root, body),
+            "/api/crews/save" => crate::work::crews::api::save_api(&self.root, body),
+            "/api/crews/amend" => crate::work::crews::api::amend_api(&self.root, body),
+            "/api/crews/delete" => crate::work::crews::api::delete_api(&self.root, body),
             "/api/chat/children/seen" => crate::work::dispatch::api::seen_api(&self.root, body),
             "/api/chat/children/hide" => crate::work::dispatch::api::hide_api(&self.root, body),
             "/api/chat/children/rename" => crate::work::dispatch::api::rename_api(&self.root, body),
             "/api/proposals/session/open" => crate::work::proposals::open_session(&self.root, body),
             "/api/proposals/session/stop" => crate::work::sessions::stop_api(&self.root, body),
-            "/api/sessions/send" => crate::work::sessions::send_api(&self.root, body),
+            "/api/sessions/send" => {
+                let sent = crate::work::sessions::send_api(&self.root, body);
+                if matches!(sent, Ok((200, _))) { crate::ask::crew_talk::learn_async(&self.root, body); }
+                sent
+            }
             "/api/sessions/queue/update" => crate::work::sessions::queue::update_api(&self.root, body),
             "/api/sessions/queue/move" => crate::work::sessions::queue::move_api(&self.root, body),
             "/api/sessions/queue/send_now" => crate::work::sessions::queue::send_now_api(&self.root, body),

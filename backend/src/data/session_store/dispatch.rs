@@ -42,6 +42,9 @@ pub(crate) enum Records<'a> {
     /// Those a session (by proposal id) worked on.
     OfSession(&'a str),
     LastOfEachChild,
+    /// The steps of a crew, and of one job.
+    OfCrew(&'a str),
+    OfJob(&'a str),
 }
 
 /// The records asked for, oldest first.
@@ -57,6 +60,8 @@ pub(crate) fn records_on(c: &Connection, which: Records) -> Result<Vec<Dispatch>
         Records::Batch(chat, run) => list(c, &q("chat_session=?1 AND run_id=?2"), [chat, run]),
         Records::OfSession(pid) => list(c, &q("proposal_id=?1"), [pid]),
         Records::LastOfEachChild => list(c, &q("id IN (SELECT max(id) FROM dispatches GROUP BY child_id)"), []),
+        Records::OfCrew(id) => list(c, &q("json_extract(payload, '$.crew.crew_id')=?1"), [id]),
+        Records::OfJob(id) => list(c, &q("json_extract(payload, '$.crew.job_id')=?1"), [id]),
     }
 }
 

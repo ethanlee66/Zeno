@@ -21,9 +21,10 @@ fn child_missing(root: &Path) -> Http { error_tr(root, 404, "child_not_found", &
 
 /// `POST /api/chat/dispatch {nonce, items}` (loopback only, from the turn's `zeno-mcp`) →
 /// `{results: [{child_id, dispatch_id, title, domain, state, reason?}]}`; a refused item has `state: "refused"`, no ids
-/// and, when the workspace is the question, `candidates`.
+/// and, when the workspace is the question, `candidates`. With `{nonce, crew}` it is `zeno_crew` ([`super::change_crew`]).
 pub fn dispatch_api(root: &Path, body: &Value) -> Result<Http> {
     let nonce = s(&body["nonce"]).trim().to_string();
+    if body["crew"].is_object() { return Ok((200, super::change_crew(root, &nonce, &body["crew"]))); }
     let items = body["items"].as_array().cloned().unwrap_or_default();
     Ok(match super::dispatch(root, &nonce, &items) {
         Ok(done) => {
@@ -54,7 +55,7 @@ pub fn stop_api(root: &Path, body: &Value) -> Result<Http> {
     if dropped.is_some() { return answer(root, &id); }
     let child = store::child(root, &d.child_id);
     if d.state == State::Queued
-        && let (Some(scope), Some(item)) = (child.as_ref().and_then(|c| c.target.scope()), d.queue_item_id.as_deref())
+        && let (Some(scope), Some(item)) = (queue::scope_of(root, &d), d.queue_item_id.as_deref())
         && session_queue::take(root, &scope, item)?.0.is_some()
     {
         hooks::on_recalled(root, &id);
@@ -82,12 +83,13 @@ pub fn retry_api(root: &Path, body: &Value) -> Result<Http> {
     let Some(old) = store::dispatch(root, &id) else { return Ok(missing(root)) };
     if !old.state.retryable() { return Ok(error_tr(root, 409, "dispatch_not_retryable", &[])); }
     let Some(child) = store::child(root, &old.child_id) else { return Ok(child_missing(root)) };
-    let scope = child.target.scope();
+    let scope = queue::scope_of(root, &old);
     if scope.is_none() && old.new.is_none() { return Ok(child_missing(root)); }
     if let Some(why) = target_refusal(root, scope.as_ref()) { return Ok(error_code(409, "dispatch_refused", why)); }
     let again = Dispatch {
         message: old.message.clone(), plan_only: old.plan_only, chat_session: child.parent_chat.clone(), run_id: old.run_id.clone(), index: old.index,
-        context: old.context.clone(), inputs: old.inputs.clone(), new: old.new.clone(), child_id: child.id.clone(), ..Default::default()
+        context: old.context.clone(), inputs: old.inputs.clone(), new: old.new.clone(), child_id: child.id.clone(),
+        crew: old.crew.as_ref().map(|c| c.again()), ..Default::default()
     };
     let d = match super::insert(root, &child.target, &child.title, again, Some(&id)) {
         Ok(d) => d,
@@ -130,8 +132,9 @@ pub fn rename_api(root: &Path, body: &Value) -> Result<Http> {
 pub fn add_children(root: &Path, listing: &mut Value) {
     let Some(rows) = listing["sessions"].as_array_mut() else { return };
     let mut by_topic = views::by_topic(root, |sid| sid == MAIN_SESSION_ID || chat_log::session_exists(root, sid));
-    for row in rows {
+    for row in rows.iter_mut() {
         let mine = by_topic.remove(row["id"].as_str().unwrap_or_default()).unwrap_or_default();
         row["children"] = json!(mine);
     }
+    crate::work::crews::views::annotate(root, rows);
 }

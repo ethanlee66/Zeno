@@ -11,6 +11,7 @@ use crate::{
         records::{card::ActionProposal, chat::{MAIN_SESSION_ID, SpawnItem}, dispatch::{Child, Dispatch, State}},
         session_store::dispatch::Records,
     },
+    work::crews,
 };
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashMap}, path::Path};
@@ -83,7 +84,7 @@ fn child_view(root: &Path, c: &Child, last: Option<&Dispatch>) -> Value {
 pub fn dispatch_view(d: &Dispatch) -> Value {
     json!({
         "id": d.id, "child_id": d.child_id, "message": d.message, "plan_only": d.plan_only, "state": d.state, "reason": d.reason,
-        "created_at": d.created_at, "sent_at": d.sent_at, "finished_at": d.finished_at,
+        "own": d.crew.as_ref().is_some_and(|c| c.direct), "created_at": d.created_at, "sent_at": d.sent_at, "finished_at": d.finished_at,
     })
 }
 
@@ -118,6 +119,7 @@ pub fn spawn_rows(root: &Path, session: &str, run: &str, live: impl Fn(&str) -> 
             "dispatch_id": d.id, "child_id": d.child_id, "proposal_id": d.proposal_id, "todo_id": c.target.todo_id, "domain": c.target.domain,
             "title": queue::live_title(root, &c), "message": d.message, "plan_only": d.plan_only, "state": d.state, "reason": d.reason,
             "started_at": d.sent_at, "finished_at": d.finished_at, "latest_text": latest, "followup_at": d.followup_at,
+            "member": crews::views::member_of(root, &d),
         })
     }).collect()
 }
@@ -128,6 +130,7 @@ pub fn spawn_item(root: &Path, d: &Dispatch) -> SpawnItem {
     SpawnItem {
         proposal_id: d.proposal_id.clone(), domain: c.target.domain.clone(), title: queue::live_title(root, &c), state: d.state.as_str().into(),
         dispatch_id: Some(d.id.clone()), child_id: Some(d.child_id.clone()), todo_id: c.target.todo_id,
+        member: crews::views::member_of(root, d),
     }
 }
 

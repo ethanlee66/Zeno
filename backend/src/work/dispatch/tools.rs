@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path};
 
 pub const DISPATCH: &str = "zeno_dispatch";
+/// Only in the topic of a crew's lead.
+pub const CREW: &str = "zeno_crew";
 pub const OVERVIEW: &str = "zeno_work_overview";
 pub const READ_SESSION: &str = "zeno_read_session";
 
@@ -58,6 +60,34 @@ pub fn dispatch_tool(loc: Locale) -> Tool {
             "plan_only": {"type": "boolean", "description": d("plan_only")},
         },
     }}}), &["items"])
+}
+
+/// [`dispatch_tool`] in the topic of a crew's lead: an item may also name one of its members.
+fn lead_dispatch_tool(loc: Locale) -> Tool {
+    let mut tool = dispatch_tool(loc);
+    let d = |key: &str| prompts::text(loc, &format!("ctool.zeno_dispatch.{key}"));
+    let list = &mut tool.parameters["properties"]["items"];
+    list["description"] = json!(d("lead_items"));
+    let item = list["items"]["properties"].as_object_mut().expect("item schema");
+    let acceptance = item["new"]["properties"]["acceptance"].clone();
+    item.insert("member".into(), json!({"type": "string", "description": d("member")}));
+    item.insert("acceptance".into(), acceptance);
+    item.insert("job_id".into(), json!({"type": "string", "description": d("job_id")}));
+    tool
+}
+/// `zeno_crew`: what the owner says about the crew itself.
+fn crew_tool(loc: Locale) -> Tool {
+    let d = |key: &str| prompts::text(loc, &format!("ctool.zeno_crew.{key}"));
+    let text = |key: &str| json!({"type": "string", "description": d(key)});
+    tool(loc, CREW, json!({"brief": text("brief"), "members": {"type": "array", "description": d("members"), "items": {
+        "type": "object", "additionalProperties": false, "properties": {
+            "id": text("id"), "name": text("name"), "duty": text("duty"), "kind": {"type": "string", "enum": ["build", "check"], "description": d("kind")},
+        },
+    }}}), &[])
+}
+/// The tools of an owner's turn in this chat topic that send work off or change who does it.
+pub fn turn_tools(root: &Path, loc: Locale, session: &str) -> Vec<Tool> {
+    if crate::data::crews::of_chat(root, session).is_some() { vec![lead_dispatch_tool(loc), crew_tool(loc)] } else { vec![dispatch_tool(loc)] }
 }
 
 /// The read tools, offered to every chat turn.

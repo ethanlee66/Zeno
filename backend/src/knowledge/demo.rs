@@ -1,6 +1,8 @@
 //! `zeno-server --demo`: a throwaway data root outside the repository, seeded with fictional data so the console
 //! can be explored without connecting anything. Collectors are disabled and the AI engine is paused, so nothing
 //! leaves the machine or costs money until the user explicitly asks Zeno something.
+mod crew;
+
 use crate::{
     base::{i18n::Locale, util::{self, Result}},
     data::{outbox, todo_card::{self, Action, Card, Entry, Lead, Replied}, todos::Todos},
@@ -180,7 +182,7 @@ pub fn seed(root: &Path, locale: Locale, today: NaiveDate) -> Result<()> {
         "# 长期记忆\n\n> 演示数据：以下内容均为虚构。\n\n## 基本档案\n- **主人**：示例用户（笔记本 + 手机；昵称 `alex`）\n- **工作（`work`）**：澄光实验室平台组；直属上级林晓\n- **副业（`side`）**：卵石笔记 App，与合伙人许宁共同打理\n\n## 偏好与习惯\n- 汇报简短，先给结论。\n- 上午 10 点前不排会。\n",
     ))?;
 
-    Ok(())
+    crew::seed(root, en)
 }
 
 #[cfg(test)]
@@ -214,6 +216,10 @@ mod tests {
         let queued = util::read_text(&root.join("inbox/wechat/queue/demo.jsonl")).unwrap();
         assert_eq!(queued.lines().filter(|l| serde_json::from_str::<Value>(l).is_ok()).count(), 4);
         assert!(util::read_text(&root.join(crate::knowledge::memory::target_rel(&root, "memory", "global").unwrap())).unwrap().contains("## 基本档案"));
+        let crew = crate::data::crews::list(&root).remove(0);
+        assert!(crew.workspace == "side" && crew.members.iter().all(|m| !m.child_id.is_empty()), "{crew:?}");
+        let talk = crate::data::session_store::chat::load(&root, &crew.chat_session).unwrap().unwrap();
+        assert!(talk.messages.len() == 6 && talk.messages[1].spawns.len() == 3, "{}", talk.messages.len());
         let zh_cjk = |s: &str| s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
         assert_eq!(zh_cjk(&util::read_text(&root.join("todos/side.md")).unwrap()), locale == Locale::ZhCn);
     }

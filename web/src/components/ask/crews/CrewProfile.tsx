@@ -1,0 +1,170 @@
+import { useState, type ReactNode } from "react";
+import { ChevronRight, Plus, X } from "lucide-react";
+import type { CrewMember } from "../../../crewTypes";
+import { useT } from "../../../i18n";
+import type { ToastFn } from "../../../utils/useTodoActions";
+import { encodeLogo, type LogoStyle } from "../../../logo/logoStyle";
+import { FieldError } from "../../FormBits";
+import { LogoEditor } from "../../settings/LogoEditor";
+import { Button, Dialog, DialogContent, DialogTitle, Input, SegmentedControl, Textarea, Tooltip } from "../../ui";
+import { ZenoLogo } from "../../ZenoLogo";
+import { FOCUS } from "../ChildTopicRows";
+import type { MemberPage } from "../ChildTopicPage";
+import { leadLook, memberLook } from "./crewLooks";
+import { DUTY_MAX, isComplete, MEMBERS_MAX, NAME_MAX, type CrewRow, type MemberPatch } from "./crewRows";
+import { FirstTalk, TalkBox, TalkLines } from "./MemberTalk";
+import type { Crews, CrewTab } from "./useCrews";
+
+/** As the server checks them. */
+const BRIEF_MAX = 2000;
+
+export function CrewTabs({ tab, onTab }: { tab: CrewTab; onTab: (tab: CrewTab) => void }) {
+  const t = useT().crews.tabs;
+  return <SegmentedControl<CrewTab> value={tab} onChange={onTab} options={[{ value: "talk", label: t.talk }, { value: "profile", label: t.profile }]} />;
+}
+
+/** The title bar of a lead's topic where the topic list is beside it; elsewhere the bar with the switcher has the tabs. */
+export function LeadHeader({ row, crews }: { row: CrewRow; crews: Crews }) {
+  return (
+    <header className="hidden shrink-0 items-center gap-2.5 border-b border-line bg-surface px-4 py-2 sm:px-6 md:flex">
+      <ZenoLogo size={28} look={leadLook(row.id, row.logo)} animated={false} trackCursor={false} />
+      <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-ink" title={row.name}>{row.name}</h2>
+      <CrewTabs tab={crews.tab} onTab={crews.setTab} />
+    </header>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-x-4 py-3.5 sm:grid-cols-[5rem_minmax(0,1fr)]">
+      <span className="pt-2 text-xs text-ink-3">{label}</span>
+      <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+
+function NameField({ value, onChange }: { value: string; onChange: (next: string) => void }) {
+  const t = useT().crews;
+  return (
+    <Field label={t.name}>
+      <Input value={value} maxLength={NAME_MAX} aria-label={t.name} error={!value.trim()} onChange={(e) => onChange(e.target.value)} className="max-w-64" />
+      <FieldError message={value.trim() ? null : t.nameRequired} className="mt-1" />
+    </Field>
+  );
+}
+
+function LogoField({ look, onChange }: { look: LogoStyle; onChange: (logo: string) => void }) {
+  const t = useT().crews;
+  const [open, setOpen] = useState(false);
+  return (
+    <Field label={t.logo}>
+      <div className="flex items-center gap-3">
+        <ZenoLogo size={48} look={look} animated={false} trackCursor={false} />
+        <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>{t.changeLogo}</Button>
+      </div>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="flex max-h-[90vh] max-w-3xl flex-col" aria-label={t.logo}>
+          <DialogTitle className="shrink-0 px-5 pt-5 text-base font-semibold text-stone-900">{t.logo}</DialogTitle>
+          <div className="min-h-0 flex-1 overflow-y-auto p-5"><LogoEditor logo={look} onChange={(next) => onChange(encodeLogo(next))} shown="own" onTouched={() => {}} /></div>
+          <div className="flex shrink-0 justify-end px-5 pb-5"><Button variant="primary" size="md" onClick={() => setOpen(false)}>{t.done}</Button></div>
+        </DialogContent>
+      </Dialog>
+    </Field>
+  );
+}
+
+/** The page with its fields; what was changed is saved for the whole crew, from whichever of its pages. */
+function Page({ row, crews, children }: { row: CrewRow; crews: Crews; children: ReactNode }) {
+  const t = useT().crews;
+  const crew = crews.drafted(row);
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-6"><div className="mx-auto max-w-[680px] divide-y divide-line">{children}</div></div>
+      {crews.isDirty(row) && (
+        <div className="shrink-0 border-t border-line px-4 py-2.5 sm:px-6">
+          <div className="mx-auto flex max-w-[680px] justify-end gap-1.5">
+            <Button variant="secondary" size="sm" disabled={crews.saving} onClick={() => crews.discard(row)}>{t.discard}</Button>
+            <Button variant="primary" size="sm" loading={crews.saving} disabled={!crew || !isComplete(crew)} onClick={() => void crews.save(row)}>{t.save}</Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function LeadProfile({ row, crews }: { row: CrewRow; crews: Crews }) {
+  const t = useT().crews;
+  const crew = crews.drafted(row);
+  if (!crew) return null;
+  const memberRow = (m: CrewMember) => (
+    <li key={m.id} className="flex items-center gap-1">
+      <button
+        type="button" onClick={() => crews.openMember(row, { id: m.id, childId: row.members.find((x) => x.id === m.id)?.childId ?? null }, "profile")}
+        className={`group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-2 text-left ${FOCUS}`}
+      >
+        <ZenoLogo size={22} look={memberLook(m.id, m.logo)} animated={false} trackCursor={false} />
+        <span className="max-w-32 shrink-0 truncate text-sm text-ink" title={m.name}>{m.name || t.newMember}</span>
+        <span className="min-w-0 flex-1 truncate text-xs text-ink-3" title={m.duty}>{m.duty}</span>
+        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-3 opacity-0 transition group-hover:opacity-100" aria-hidden="true" />
+      </button>
+      <Tooltip content={t.removeMember(m.name)}>
+        <Button
+          variant="danger-ghost" size="icon-xs" aria-label={t.removeMember(m.name)}
+          onClick={() => crews.editMember(row, m.id, null)}
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+      </Tooltip>
+    </li>
+  );
+  return (
+    <Page row={row} crews={crews}>
+      <LogoField look={leadLook(row.id, crew.logo)} onChange={(logo) => crews.edit(row.id, { logo })} />
+      <NameField value={crew.name} onChange={(name) => crews.edit(row.id, { name })} />
+      <Field label={t.repo}><p className="truncate pt-1.5 text-sm text-ink" title={crew.repo}>{crew.repo.split(/[\\/]/).filter(Boolean).at(-1)}</p></Field>
+      <Field label={t.brief}>
+        <Textarea value={crew.brief} maxLength={BRIEF_MAX} rows={4} aria-label={t.brief} onChange={(e) => crews.edit(row.id, { brief: e.target.value })} />
+      </Field>
+      <Field label={t.members}>
+        <ul>{crew.members.map(memberRow)}</ul>
+        {crew.members.length < MEMBERS_MAX && (
+          <Button variant="ghost" size="sm" onClick={() => crews.list.onAddMember(row)} className="-ml-2.5 mt-1"><Plus className="h-3.5 w-3.5" aria-hidden="true" />{t.addMember}</Button>
+        )}
+      </Field>
+    </Page>
+  );
+}
+
+export function MemberProfile({ row, memberId, crews }: { row: CrewRow; memberId: string; crews: Crews }) {
+  const t = useT().crews;
+  const member = crews.drafted(row)?.members.find((m) => m.id === memberId);
+  if (!member) return null;
+  const edit = (change: MemberPatch) => crews.editMember(row, memberId, change);
+  return (
+    <Page row={row} crews={crews}>
+      <LogoField look={memberLook(member.id, member.logo)} onChange={(logo) => edit({ logo })} />
+      <NameField value={member.name} onChange={(name) => edit({ name })} />
+      <Field label={t.duty}>
+        <Textarea value={member.duty} maxLength={DUTY_MAX} rows={6} aria-label={t.duty} onChange={(e) => edit({ duty: e.target.value })} />
+        {/* Said in its chat, and only there. */}
+        {member.kind === "check" && <p className="mt-1.5 text-xs text-ink-3">{t.checksOnly}</p>}
+      </Field>
+    </Page>
+  );
+}
+
+/** What the page of the member that is open shows around its thread. */
+export function memberPage(crews: Crews, onToast: ToastFn): MemberPage | undefined {
+  const { page, member, talk } = crews;
+  if (!page || !member) return undefined;
+  const since = Date.parse(member.child?.created_at ?? ""), isEarlier = (at: string) => !(Date.parse(at) > since);
+  const lines = talk.lines ?? [], later = lines.filter((l) => !isEarlier(l.at));
+  return {
+    name: member.name, kind: member.kind, look: memberLook(member.id, member.logo), leadChat: page.row.lead.id, tab: crews.tab, onTab: crews.setTab,
+    profile: <MemberProfile row={page.row} memberId={member.id} crews={crews} />,
+    firstTalk: <FirstTalk talk={talk} name={member.name} duty={member.duty} onToast={onToast} />,
+    before: <TalkLines lines={lines.filter((l) => isEarlier(l.at))} />,
+    after: <TalkLines lines={later} sending={talk.sending} />,
+    box: <TalkBox talk={talk} placeholder={crews.toMember(member.name)} onToast={onToast} />,
+  };
+}

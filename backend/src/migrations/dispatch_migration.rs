@@ -92,7 +92,7 @@ pub fn plan(root: &Path) -> Result<Plan> {
         plan.remove.extend(["auto_seen.idx", "auto_guard.idx"].map(|f| format!("state/proposals/{}/{f}", d.id)));
     }
     // What ended already is only worth telling together with the rest of its batch.
-    let live: HashSet<(String, String)> = started.iter().filter(|(p, _)| dispatch::queue::is_running(p)).map(|(_, b)| b.clone()).collect();
+    let live: HashSet<(String, String)> = started.iter().filter(|(p, _)| p.is_running()).map(|(_, b)| b.clone()).collect();
     plan.follow = started.into_iter().filter(|(_, b)| live.contains(b)).map(|(p, _)| (p.domain, p.id)).collect();
     for dir in files(&root.join("state/task_groups")) {
         plan.groups.extend(files(&dir).iter().filter(|p| p.extension().is_some_and(|e| e == "json") && unfinished(&util::read_json(p))).map(|p| rel(p)));

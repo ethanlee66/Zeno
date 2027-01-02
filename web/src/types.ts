@@ -1,3 +1,4 @@
+import type { CrewChildMember, CrewMemberRef, CrewOfTopic } from "./crewTypes";
 import type { SchedulesConfig } from "./settingsTypes";
 
 export type DomainId = string;
@@ -552,7 +553,7 @@ export type SpawnState = DispatchState | "cancelled" | "expired";
 /** Work a reply handed out, or one a `subagent_report` reports on. No `dispatch_id` = an old record (read-only). */
 export interface SpawnItem {
   dispatch_id?: string; child_id?: string; proposal_id: string | null; todo_id?: string | null;
-  domain: DomainId; title: string; state?: SpawnState;
+  domain: DomainId; title: string; state?: SpawnState; member?: CrewMemberRef;
 }
 /** Live row of a reply: `GET /api/chat/spawns?session_id=&run_id=`. */
 export interface SpawnRow {
@@ -561,6 +562,7 @@ export interface SpawnRow {
   started_at: string | null; finished_at: string | null; latest_text: string | null;
   /** When a report turn covered this one (null until then). */
   followup_at: string | null;
+  member?: CrewMemberRef | null;
 }
 export type ChildState = "queued" | "running" | "needs_owner" | "completed" | "failed" | "stopped";
 /** A child topic: the agent session of a to-do, or one Zeno opened without a to-do, listed under its source topic. */
@@ -568,9 +570,12 @@ export interface ChildView {
   id: string; parent_chat: string; kind: "todo" | "session"; title: string; domain: DomainId;
   todo_id: string | null; proposal_id: string | null; state: ChildState; reason: string | null;
   unseen: boolean; created_at: string; updated_at: string;
+  member?: CrewChildMember;
 }
 export interface DispatchView {
   id: string; child_id: string; message: string; plan_only: boolean; state: DispatchState; reason: string | null;
+  /** The owner said it to the crew's member itself. */
+  own?: boolean;
   created_at: string; sent_at: string | null; finished_at: string | null;
 }
 /** A local picture a reply refers to: `src` as written in its markdown, `id` of the stored copy (null: the file was gone). */
@@ -605,6 +610,8 @@ export interface ChatSessionSummary {
   active_at?: string;
   /** Child topics in dispatch order. */
   children?: ChildView[];
+  /** The topic leads a crew. */
+  crew?: CrewOfTopic;
 }
 
 export interface FeishuBotConfig { profile: string; owner_open_id: string; allow_all_domains: boolean; default_domain: string; push_events: string[]; engine_override?: string | null; }

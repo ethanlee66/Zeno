@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Crews**: a permanent team for one repository in Ask Zeno. You talk to the lead; its members work one after another on one branch, a failed check goes back to the member who can fix it (twice at most before Zeno asks), and the lead reports when the job is done, with buttons to open the PR and to see the changes. Nothing is pushed before you press the button or say so. A lead needs a look, a name and a repository; a member only a look and a name. What a member is responsible for you say in its own chat, and it counts from then on; the lead also adds and changes members when you tell it to. Start with the crew button next to "New thread".
+
 ## [0.11.5] - 2027-01-01
 
 ### Changed

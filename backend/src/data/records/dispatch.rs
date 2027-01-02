@@ -1,5 +1,5 @@
 //! Child topics and dispatch records as stored in the conversation database (`crate::work::dispatch_records` changes them).
-use super::{scope::Scope, task::{InputRef, Verification}};
+use super::{crew::CrewStep, scope::Scope, task::{InputRef, Verification}};
 use serde::{Deserialize, Serialize};
 
 /// What a child topic shows: a to-do (whichever session runs it), or one session. Neither id is set while a new topic
@@ -150,4 +150,7 @@ pub struct Dispatch {
     /// The record that repeats this one; each can be retried once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retried_by: Option<String>,
+    /// Work of a crew's member (`crate::work::crews`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crew: Option<CrewStep>,
 }

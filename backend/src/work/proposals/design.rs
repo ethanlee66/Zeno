@@ -120,6 +120,7 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
     let expected = s(&body["expected_hash"]);
     if approve && expected.trim().is_empty() { return Ok(crate::base::http::error_tr(root, 400, "expected_hash_required", &[])); }
     if approve && expected.trim() != plan_hash(root, &doc) { return Ok(err(409, "hash_mismatch", "方案内容已变化，请重新查看后再同意")); }
+    let _place = match crate::work::crews::hold(root, &crate::data::records::scope::Scope::session(domain, pid)) { Ok(place) => place, Err(why) => return Ok(err(409, "crew_busy", why)) };
     match runners::probe_idle(root, runner_opt(&r.runner_id), &r.session_id) {
         Ok(true) => {}
         Ok(false) => return Ok(err(409, "not_ready", "任务会话仍在运行，请稍后再试")),

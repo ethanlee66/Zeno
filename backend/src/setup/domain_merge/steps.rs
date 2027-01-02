@@ -292,6 +292,8 @@ fn rewrite_config(run: &mut Run, step: &'static str, rel: &str) -> util::Result<
 
 pub(super) fn step_personas(run: &mut Run) -> util::Result<()> { rewrite_config(run, "personas", "config/personas.json") }
 
+pub(super) fn step_crews(run: &mut Run) -> util::Result<()> { rewrite_config(run, "crews", crate::data::crews::FILE) }
+
 pub(super) fn step_hooks_bot(run: &mut Run) -> util::Result<()> {
     rewrite_config(run, "hooks_bot", "config/hooks.json")?;
     rewrite_config(run, "hooks_bot", "config/bot.json")

@@ -73,14 +73,18 @@ export function extractChoice(content: string, streaming: boolean): { body: stri
   return { body, choices: streaming ? [] : choices };
 }
 
-/** The questions of the latest reply that asks any, unless the owner wrote something since. */
-export function latestQuestion(messages: ReadonlyArray<{ id: string; role: string; content: string; status?: string }>): { id: string; specs: ChoiceSpec[] } | null {
+/**
+ * The questions of the latest reply that asks any, unless the owner wrote something since. `lastReplyOnly`: a later reply
+ * without one closes them, as in a crew, where every report of the lead says where the job is now.
+ */
+export function latestQuestion(messages: ReadonlyArray<{ id: string; role: string; content: string; status?: string }>, lastReplyOnly = false): { id: string; specs: ChoiceSpec[] } | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role === "user") return null;
-    if (m.role !== "assistant" || m.status === "running" || !m.content.includes(FENCE)) continue;
-    const { choices } = extractChoice(m.content, false);
+    if (m.role !== "assistant" || m.status === "running") continue;
+    const choices = m.content.includes(FENCE) ? extractChoice(m.content, false).choices : [];
     if (choices.length) return { id: m.id, specs: choices };
+    if (lastReplyOnly) return null;
   }
   return null;
 }

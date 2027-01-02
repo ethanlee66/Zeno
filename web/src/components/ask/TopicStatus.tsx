@@ -19,6 +19,8 @@ export function TopicDot({ status, label, className }: { status: TopicStatus; la
   return <span {...(label ? { role: "img", "aria-label": label } : { "aria-hidden": true })} className={cn("inline-flex size-2 shrink-0 rounded-full", DOT[status], className)} />;
 }
 
-export function TopicStateText({ status, className }: { status: TopicStatus; className?: string }) {
-  return <span className={cn("shrink-0 whitespace-nowrap text-xs", TEXT[status], className)}>{useT().ask.topics.state[status]}</span>;
+/** `text`: says more than the name of the status. */
+export function TopicStateText({ status, text, className }: { status: TopicStatus; text?: string | null; className?: string }) {
+  const name = useT().ask.topics.state[status];
+  return <span className={cn("shrink-0 whitespace-nowrap text-xs", TEXT[status], className)}>{text ?? name}</span>;
 }

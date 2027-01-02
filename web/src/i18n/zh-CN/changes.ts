@@ -2,6 +2,7 @@
 const changes = {
   changes: "变更",
   changed: (n: number) => `改了 ${n} 个文件`,
+  changedOnBranch: (n: number) => `分支上改了 ${n} 个文件`,
   view: "查看变更",
   openTip: "在新窗口中查看",
   windowFailed: "变更窗口没有打开，请重试",

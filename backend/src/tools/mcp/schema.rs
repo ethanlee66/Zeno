@@ -225,7 +225,7 @@ pub fn tools(api: &Api) -> Result<Value> {
         let row = |t: Tool, more: &str| json!({"name": t.name, "description": format!("{}{more}", t.description), "inputSchema": t.parameters});
         list.extend(dispatch_tools::read_tools(Locale::En).map(|t| row(t, "")));
         // Only an interactive owner turn is registered for it.
-        if api.mcp_actor.can_dispatch() { list.push(row(dispatch_tools::dispatch_tool(Locale::En), OWNER_LANGUAGE)); }
+        if api.mcp_actor.can_dispatch() { list.extend(dispatch_tools::turn_tools(&api.root, Locale::En, api.mcp_actor.session.trim()).into_iter().map(|t| row(t, OWNER_LANGUAGE))); }
     }
     // Showing a page or fetching read-only attachments changes nothing outside the conversation: a read-only codex run refuses tools that do not say so.
     for ro in ["zeno_show_html", "zeno_fetch_message_attachments"] {

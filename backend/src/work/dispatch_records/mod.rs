@@ -89,6 +89,8 @@ pub(crate) enum Refused {
     NotRetryable,
     /// It was retried before: the same instruction must not be carried out twice.
     AlreadyRetried,
+    /// The lead sent this member back as often as it may by itself.
+    EnoughRework,
     Failed(String),
 }
 
@@ -100,6 +102,7 @@ pub(crate) fn refusal_text(root: &Path, why: Refused) -> String {
         Refused::AlreadyWaiting => refused(root, "already_waiting", &[]),
         Refused::NotRetryable => i18n::t(root, "err.dispatch_not_retryable", &[]),
         Refused::AlreadyRetried => i18n::t(root, "err.dispatch_retried", &[]),
+        Refused::EnoughRework => refused(root, "crew_rework", &[("max", &MAX_AUTO_STEPS.to_string())]),
         Refused::Failed(e) => e,
     }
 }
@@ -110,6 +113,19 @@ pub(crate) struct Checks<'a> {
     pub one_waiting: bool,
     /// The record this one repeats: it is marked as retried, and as dealt with when its topic was not told yet.
     pub retry_of: Option<&'a str>,
+    /// A new step of a crew's job: it gets its number, and one the lead sent off by itself counts.
+    pub new_step: bool,
+}
+
+/// Steps a crew's lead may send to one member in a job before the owner has to say something.
+pub(crate) const MAX_AUTO_STEPS: usize = 2;
+
+/// The steps of `member` the lead sent off by itself since the owner last asked for something in the job. Counted by
+/// step: a retry or an approved plan repeats one.
+pub(crate) fn auto_steps<'a>(job: impl Iterator<Item = &'a Dispatch> + Clone, member: &str) -> usize {
+    let steps = job.filter_map(|d| d.crew.as_ref());
+    let asked = steps.clone().filter(|c| !c.auto).map(|c| c.step).max().unwrap_or(0);
+    steps.filter(|c| c.auto && c.step > asked && c.member_id == member).map(|c| c.step).collect::<HashSet<_>>().len()
 }
 
 /// Stores a new record for `target`, listed under the record's topic: the target's child topic is reused (moved there,
@@ -131,6 +147,11 @@ pub(crate) fn insert(root: &Path, target: &Target, title: &str, mut d: Dispatch,
             },
             None => None,
         };
+        if checks.new_step && let Some(step) = &mut d.crew {
+            let job = rows::records_on(c, Records::OfJob(&step.job_id))?;
+            if step.auto && auto_steps(job.iter(), &step.member_id) >= MAX_AUTO_STEPS { return Ok(Err(Refused::EnoughRework)); }
+            step.step = job.iter().filter_map(|d| d.crew.as_ref()).map(|c| c.step).max().unwrap_or(0) + 1;
+        }
         let at = now();
         let mut child = known.unwrap_or_else(|| Child { id: new_id("c"), target: target.clone(), title: title.into(), created_at: at.clone(), ..Default::default() });
         (child.parent_chat, child.last_dispatch_at, child.hidden_at) = (d.chat_session.clone(), at.clone(), None);

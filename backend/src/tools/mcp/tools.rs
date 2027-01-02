@@ -258,7 +258,8 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
             Ok(json!({"ok": true, "only": r["only"], "last_sync_at": d["last_sync_at"], "duration_seconds": d["duration_seconds"], "daily_increments": d["daily_increments"], "sources": d["sources"]}))
         }
         "permission_prompt" => Ok(permission_prompt(api, args)),
-        dispatch_tools::DISPATCH => Ok(send_dispatch(api, args)),
+        dispatch_tools::DISPATCH => Ok(send_dispatch(api, json!({"items": args["items"]}))),
+        dispatch_tools::CREW => Ok(send_dispatch(api, json!({"crew": args}))),
         dispatch_tools::OVERVIEW | dispatch_tools::READ_SESSION if !is_chat_run(api) => Ok(error(format!("{name} 仅限 Ask Zeno 对话调用"))),
         dispatch_tools::OVERVIEW => Ok(match call_scope(api) {
             Err(e) => error(e),
@@ -734,16 +735,17 @@ fn permission_prompt(api: &Api, args: &Value) -> Value {
     }
 }
 
-/// `zeno_dispatch`: hands the items to the console server with this turn's nonce; session, run and workspace come from
+/// `zeno_dispatch` and `zeno_crew`: hands `body` to the console server with this turn's nonce; session, run and workspace come from
 /// the server's registry, never from here.
-fn send_dispatch(api: &Api, args: &Value) -> Value {
+fn send_dispatch(api: &Api, mut body: Value) -> Value {
     let a = &api.mcp_actor;
     if !a.can_dispatch() || !is_chat_run(api) { return dispatch_tools::answer(Err(("unknown_run", crate::base::i18n::t(&api.root, "dispatch.refused.unknown_run", &[])))); }
-    let body = json!({"nonce": a.dispatch_nonce, "items": args["items"]});
+    body["nonce"] = json!(a.dispatch_nonce);
     let ans = reqwest::blocking::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(60)).build()
         .and_then(|c| c.post(&a.dispatch_url).json(&body).send()).and_then(|r| r.json::<Value>());
     match ans {
         Ok(v) if v["results"].is_array() => dispatch_tools::answer(Ok(v["results"].as_array().cloned().unwrap_or_default())),
+        Ok(v) if v["ok"] == true => v,
         Ok(v) => json!({"ok": false, "code": v["code"], "error": v["error"]}),
         // The items may have been accepted: sending them again would do the work twice.
         Err(_) => error(crate::base::i18n::t(&api.root, "dispatch.unreachable", &[])),

@@ -16,6 +16,7 @@ import { useReplyImages, type ReplyImages } from "../ReplyPictures";
 import { attachmentDetail, thumbUrlOf } from "../todo-workbench/TodoAttachmentStrip";
 import type { LogoSign } from "../../logo/logoLine";
 import { ZenoLogo } from "../ZenoLogo";
+import { useBot } from "../ask/crews/crewLooks";
 import { Button, Tooltip } from "../ui";
 import { extractDraftCandidate } from "./draftExtract";
 import { messageRowId } from "./shareTurns";
@@ -57,9 +58,10 @@ function EarlierPart({ part, sessionId, images, onPickReply, onMessageId, onSave
   onSaveNote: () => void;
   onShare: () => void;
 }) {
+  const { look } = useBot();
   return (
     <article className="flex items-start gap-2.5 sm:gap-3">
-      <div className="shrink-0 pt-0.5"><ZenoLogo size={28} trackCursor={false} /></div>
+      <div className="shrink-0 pt-0.5"><ZenoLogo size={28} look={look} trackCursor={false} /></div>
       <div className="min-w-0 flex-1 space-y-2.5 pt-0.5">
         <AgentProcessPanel toolCalls={part.toolCalls} thoughts={part.thoughts} running={false} hasText={Boolean(part.text)} hasError={false} />
         <HtmlViews toolCalls={part.toolCalls} sessionId={sessionId} onReply={onPickReply} />
@@ -124,6 +126,7 @@ export const SessionTurnRow = memo(function SessionTurnRow({
 }: SessionTurnRowProps) {
   const t = useT();
   const tw = t.todos.workbench;
+  const bot = useBot();
   const previewableItems = useMemo(
     () => turn.previewItems.filter((it) => Boolean(it.target || it.localPreviewUrl || it.localFile)),
     [turn.previewItems],
@@ -168,7 +171,7 @@ export const SessionTurnRow = memo(function SessionTurnRow({
                   text={turn.userText} at={turn.userAt} editDisabled={editDisabled}
                   onEdit={onEdit && turn.editable && turn.resend && !faded ? () => onEdit(turn) : undefined}
                 />
-                {turn.saidBy === "chat" && <span className="pr-1 text-xs text-ink-3">{t.ask.topics.viaZeno}</span>}
+                {turn.saidBy === "chat" && !bot.own?.includes(turn.userText) && <span className="pr-1 text-xs text-ink-3">{bot.via ?? t.ask.topics.viaZeno}</span>}
               </div>
             )}
           </div>
@@ -203,6 +206,7 @@ export const SessionTurnRow = memo(function SessionTurnRow({
           <div className="shrink-0 pt-0.5">
             <ZenoLogo
               size={28}
+              look={bot.look}
               animated={turnRunning}
               busy={turnRunning}
               sign={sign}

@@ -150,6 +150,9 @@ pub struct SpawnItem {
     pub child_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub todo_id: Option<String>,
+    /// The crew's member that does it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member: Option<super::crew::MemberRef>,
 }
 
 impl SpawnItem {
@@ -167,6 +170,8 @@ pub struct FollowupTurn {
     pub digest: String,
     pub spawns: Vec<SpawnItem>,
     pub extra_read_dirs: Vec<PathBuf>,
+    /// The batch is a crew's and this is its lead: the turn may send more work to the members.
+    pub crew: Option<super::crew::CrewTurn>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

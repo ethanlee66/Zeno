@@ -3,6 +3,7 @@
 pub mod card;
 pub mod chat;
 pub mod coding_loop;
+pub mod crew;
 pub mod dispatch;
 pub mod evolution;
 pub mod runner;
