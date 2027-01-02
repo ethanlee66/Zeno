@@ -237,6 +237,46 @@ fn skips_everything_that_is_not_safe() {
     assert!(out["results"][1]["archive_ref"].as_str().unwrap().starts_with("refs/zeno/archive/session-other-"));
 }
 
+/// The members of a crew work one after another in the worktree of the first.
+#[test]
+fn a_shared_worktree_is_kept_while_any_session_needs_it_and_all_are_marked_afterwards() {
+    let f = Fx::new();
+    let wt = f.merged("app-shared", "zeno/shared");
+    for (id, sid, at) in [("p_00000000000a", "th-a", 6), ("p_00000000000b", "th-live", 5), ("p_00000000000c", "th-c", 4)] {
+        f.receipt("work", id, "zeno/shared", sid);
+        crate::data::card_store::update_proposal(f.r(), "work", id, |p| {
+            let r = p.receipt.as_mut().unwrap();
+            (r.worktree_path, r.executed_at) = (Some(wt.to_string_lossy().into_owned()), ago(at));
+            true
+        }).unwrap();
+    }
+    let blocked = |want: &str| {
+        let inv = f.inv(None);
+        let row = find(&inv, "app-shared");
+        assert!(!row.reclaimable && row.reclaim_blockers == ["live_session"] && row.linked.as_ref().unwrap().proposal_id == "p_00000000000c", "{row:?}");
+        assert_eq!(reasons(&f.exec(json!([f.item(&wt)]), "all").1), [want]);
+        assert!(wt.is_dir());
+    };
+    blocked("live_session");
+    let idle = |id: &str, sid: &str| { crate::data::card_store::update_proposal(f.r(), "work", id, |p| { p.receipt.as_mut().unwrap().session_id = sid.into(); true }).unwrap(); };
+    idle("p_00000000000b", "th-b");
+    // No session runs, but the job has a step to come.
+    let step = crate::data::records::crew::CrewStep { crew_id: "shop".into(), member_id: "backend".into(), job_id: "j_1".into(), ..Default::default() };
+    let insert = |state, pid: Option<&str>| {
+        let d = crate::data::records::dispatch::Dispatch { state, proposal_id: pid.map(str::to_string), chat_session: "s_lead01".into(), run_id: "r_1".into(), crew: Some(step.clone()), ..Default::default() };
+        let target = crate::data::records::dispatch::Target { domain: "work".into(), ..Default::default() };
+        crate::work::dispatch_records::insert(f.r(), &target, "后端", d, Default::default()).unwrap_or_else(|_| panic!("insert")).1.id
+    };
+    use crate::data::records::dispatch::State;
+    insert(State::Completed, Some("p_00000000000a"));
+    let next = insert(State::Waiting, None);
+    blocked("live_session");
+    crate::work::dispatch_records::update(f.r(), &next, |d| { d.state = State::Stopped; true });
+    let (_, out) = f.exec(json!([f.item(&wt)]), "all");
+    assert!(reasons(&out) == ["ok"] && !wt.exists(), "{out}");
+    for id in ["p_00000000000a", "p_00000000000b", "p_00000000000c"] { assert!(f.proposal("work", id).receipt.unwrap().workspace_reclaimed_at.is_some(), "{id}"); }
+}
+
 #[test]
 fn squash_merged_branch_is_reclaimed_with_force_delete() {
     let f = Fx::new();

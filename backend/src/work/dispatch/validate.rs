@@ -5,11 +5,11 @@ pub(super) use crate::work::dispatch_records::refused as text;
 use crate::{
     base::{config::Domains, util::{self, Result, clip, first_str, redact_secrets, s}},
     data::{
-        chat_turns::TurnBinding, projects, records::{dispatch::{Dispatch, NewTopic, State, Target}, scope::Scope},
-        todos::{Todo, Todos},
+        chat_turns::TurnBinding, crews as crew_config, projects, records::{crew::{CrewStep, CrewTurn, MemberKind}, dispatch::{Dispatch, NewTopic, State, Target}, scope::Scope},
+        session_store::dispatch::Records, todos::{Todo, Todos},
     },
     engines::task_session,
-    work::{domain_pick, sessions::dispatched::{invalid_text, target_refusal}},
+    work::{crews, domain_pick, sessions::dispatched::{invalid_text, target_refusal}},
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -62,6 +62,13 @@ fn message_of(root: &Path, item: &Value) -> Checked<String> {
 pub(super) fn check(root: &Path, turn: &TurnBinding, item: &Value) -> Checked<Accepted> {
     let id = |key: &str| Some(s(&item[key]).trim().to_string()).filter(|v| !v.is_empty());
     let (todo_id, topic_id, new) = (id("todo_id"), id("topic_id"), item.get("new").filter(|v| v.is_object()));
+    if let Some(member) = id("member") {
+        let Some(crew) = &turn.crew else { return Err(text(root, "not_lead", &[]).into()) };
+        if todo_id.is_some() || topic_id.is_some() || new.is_some() { return Err(text(root, "one_member", &[]).into()); }
+        return check_member(root, turn, crew, &member, item);
+    }
+    // Nobody reads along in a report turn: it only reaches the crew.
+    if turn.crew.as_ref().is_some_and(|c| c.auto) { return Err(text(root, "member_only", &[]).into()); }
     if [todo_id.is_some(), topic_id.is_some(), new.is_some()].iter().filter(|x| **x).count() != 1 { return Err(text(root, "one_target", &[]).into()); }
     let record = Dispatch { message: message_of(root, item)?, plan_only: item["plan_only"] == true, state: State::Waiting, ..Default::default() };
     if let Some(new) = new { return check_new(root, turn, new, record); }
@@ -72,6 +79,7 @@ pub(super) fn check(root: &Path, turn: &TurnBinding, item: &Value) -> Checked<Ac
     } else {
         let child = topic_id.and_then(|id| store::child(root, &id)).filter(|c| c.parent_chat == turn.session_id)
             .ok_or_else(|| Refused::from(text(root, "topic_missing", &[])))?;
+        if let Some((_, m)) = crew_config::of_child(root, &child.id) { return Err(text(root, "use_member", &[("id", &m.id)]).into()); }
         // Its first message has not started, or never could: there is no session to talk to.
         let scope = child.target.scope().ok_or_else(|| Refused::from(text(root, "no_session", &[])))?;
         (scope, child.title)
@@ -80,15 +88,55 @@ pub(super) fn check(root: &Path, turn: &TurnBinding, item: &Value) -> Checked<Ac
     Ok(Accepted { target: Target::of(&scope), title, record })
 }
 
+fn acceptance_of(root: &Path, raw: &Value, key: &str) -> Checked<Vec<String>> {
+    let list = task_session::clean_acceptance(raw);
+    if list.len() >= ACCEPTANCE_RANGE.0 { return Ok(list); }
+    Err(text(root, key, &[("min", &ACCEPTANCE_RANGE.0.to_string()), ("max", &ACCEPTANCE_RANGE.1.to_string())]).into())
+}
+
+/// A step for a member of the crew the topic leads. Everything one turn sends belongs to one job: the one being
+/// reported, the one the owner goes on with (`job_id`), or a new one.
+fn check_member(root: &Path, turn: &TurnBinding, lead: &CrewTurn, member: &str, item: &Value) -> Checked<Accepted> {
+    let crew = crew_config::get(root, &lead.crew_id).filter(|c| c.chat_session == turn.session_id).ok_or_else(|| Refused::from(text(root, "not_lead", &[])))?;
+    let Some(m) = crew.member(member) else {
+        let ids = crew.members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(" / ");
+        return Err(text(root, "member_missing", &[("id", member), ("members", &ids)]).into());
+    };
+    let message = crews::in_own_copy(&crew.repo, &message_of(root, item)?);
+    let acceptance = acceptance_of(root, &item["acceptance"], "member_acceptance")?.iter().map(|a| crews::in_own_copy(&crew.repo, a)).collect();
+    let sent = store::records(root, Records::Batch(&turn.session_id, &turn.run_id)).into_iter().find_map(|d| d.crew).map(|c| c.job_id);
+    let asked = Some(s(&item["job_id"]).trim().to_string()).filter(|j| !j.is_empty());
+    let job_id = match (&lead.job_id, sent, asked) {
+        (Some(fixed), ..) => fixed.clone(),
+        (None, Some(sent), asked) => if asked.is_none_or(|a| a == sent) { sent } else { return Err(text(root, "one_job", &[("id", &sent)]).into()) },
+        (None, None, Some(asked)) => asked,
+        (None, None, None) => format!("j_{}", util::sha256(format!("{}|{}", turn.session_id, turn.run_id), 12)),
+    };
+    let job = crews::of_job(root, &job_id);
+    let is_new = lead.job_id.is_none() && item["job_id"].as_str().is_none_or(|j| j.trim().is_empty());
+    if !is_new && job.is_empty() || job.iter().any(|d| d.crew.as_ref().is_some_and(|c| c.crew_id != crew.id)) {
+        return Err(text(root, "job_missing", &[("id", &job_id)]).into());
+    }
+    crews::job_dir(root, &job).map_err(Refused::from)?;
+    let session = crews::member_session(&job, &m.id, "").map(|pid| Scope::session(&crew.workspace, &pid));
+    if let Some(why) = target_refusal(root, session.as_ref()) { return Err(why.into()); }
+    Ok(Accepted {
+        target: Target { domain: crew.workspace.clone(), ..Default::default() }, title: m.name.clone(),
+        record: Dispatch {
+            message, plan_only: item["plan_only"] == true, state: State::Waiting, child_id: m.child_id.clone(),
+            new: Some(NewTopic { repo: Some(crew.repo.clone()), acceptance, ..Default::default() }),
+            crew: Some(CrewStep { crew_id: crew.id.clone(), member_id: m.id.clone(), job_id, auto: lead.auto, direct: lead.direct, check: m.kind == MemberKind::Check, ..Default::default() }),
+            ..Default::default()
+        },
+    })
+}
+
 fn check_new(root: &Path, turn: &TurnBinding, new: &Value, mut record: Dispatch) -> Checked<Accepted> {
     if let Some(tid) = open_todo_of(root, turn) { return Err(text(root, "use_todo", &[("id", &tid)]).into()); }
     if let Some(why) = target_refusal(root, None) { return Err(why.into()); }
     let title = clip(&redact_secrets(&util::clean(&s(&new["title"]))), TITLE_MAX_CHARS);
     if title.is_empty() { return Err(text(root, "title", &[]).into()); }
-    let acceptance = task_session::clean_acceptance(&new["acceptance"]);
-    if acceptance.len() < ACCEPTANCE_RANGE.0 {
-        return Err(text(root, "acceptance", &[("min", &ACCEPTANCE_RANGE.0.to_string()), ("max", &ACCEPTANCE_RANGE.1.to_string())]).into());
-    }
+    let acceptance = acceptance_of(root, &new["acceptance"], "acceptance")?;
     let context = redact_secrets(s(&new["context"]).trim());
     let hint = first_str(new, &["repo", "repo_path", "repo_name"]).unwrap_or("").trim().to_string();
     let mut texts = vec![title.as_str(), record.message.as_str(), context.as_str(), hint.as_str()];

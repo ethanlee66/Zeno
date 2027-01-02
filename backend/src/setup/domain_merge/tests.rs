@@ -65,6 +65,7 @@ fn seed(step: &str, r: &Path) {
         "memory_config" => w(r, "config/memory.json", json!({"dreaming": {"domains": ["family"]}})),
         "notes" => w(r, "config/notes.json", json!({"version": 1, "domains": {"family": {"enabled": false, "root_dir": "", "vault_name": "Home"}}})),
         "personas" => w(r, "config/personas.json", json!({"default_persona": "zeno", "personas": [{"id": "homey", "label": "Homey", "domains": ["family", "personal"]}]})),
+        "crews" => w(r, "config/crews.json", json!({"crews": [{"id": "shop", "name": "Shop", "workspace": "family", "repo": "/path/to/shop", "chat_session": "s_0123456789ab"}]})),
         "skills" => t(r, "skills/local/kid-skill/SKILL.md", "---\nid: kid-skill\ndomains: [family, work]\n---\nbody\n"),
         "hooks_bot" => {
             w(r, "config/hooks.json", json!({"rules": [{"id": "ci", "domain": "fam", "secret_env": "X"}]}));

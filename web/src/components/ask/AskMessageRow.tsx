@@ -18,6 +18,7 @@ import { useReplyImages, type ReplyImages } from "../ReplyPictures";
 import { Badge, Tooltip } from "../ui";
 import type { LogoSign } from "../../logo/logoLine";
 import { ZenoLogo } from "../ZenoLogo";
+import { useBot } from "./crews/crewLooks";
 import { HtmlViews } from "../html-view/HtmlViews";
 import { AgentProcessPanel } from "./AgentProcessPanel";
 import { BubbleFile, BubbleThumb } from "./AskComposerParts";
@@ -127,12 +128,13 @@ function RunCost({ m }: { m: AskMessage }) {
 export function InteractiveZenoButton({ size, busy, label, className, glow, logoClassName }: {
   size: number; busy: boolean; label: string; className: string; glow?: boolean; logoClassName?: string;
 }) {
+  const { look } = useBot();
   const [hovered, setHovered] = useState(false);
   const [poke, setPoke] = useState(0);
   return (
     <button type="button" onClick={() => setPoke((n) => n + 1)} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} aria-label={label} className={className}>
       {glow && <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(circle,rgba(246,206,130,0.28)_0%,rgba(246,206,130,0)_72%)]" />}
-      <ZenoLogo size={size} busy={busy} hovered={hovered} pokeSignal={poke} className={logoClassName} />
+      <ZenoLogo size={size} look={look} busy={busy} hovered={hovered} pokeSignal={poke} className={logoClassName} />
     </button>
   );
 }
@@ -140,9 +142,10 @@ export function InteractiveZenoButton({ size, busy, label, className, glow, logo
 function ZenoMessageRow({ compact, running = false, sign, as: Tag = "div", animate = false, children }: {
   compact: boolean; running?: boolean; sign?: LogoSign; as?: "div" | "article"; animate?: boolean; children: ReactNode;
 }) {
+  const { look } = useBot();
   return (
     <Tag className={`flex items-start ${compact ? "gap-2" : "gap-2.5 sm:gap-3"}`} style={animate ? { animation: "fade-up 280ms var(--ease-out-strong) both" } : undefined}>
-      <div className="shrink-0 pt-0.5"><ZenoLogo size={compact ? 24 : 28} animated={running} busy={running} sign={sign} trackCursor={false} /></div>
+      <div className="shrink-0 pt-0.5"><ZenoLogo size={compact ? 24 : 28} look={look} animated={running} busy={running} sign={sign} trackCursor={false} /></div>
       <div className="min-w-0 flex-1">{children}</div>
     </Tag>
   );
@@ -242,6 +245,8 @@ export interface MessageItemProps {
   editDisabled: boolean;
   /** This message is open in the message box. */
   editing: boolean;
+  /** What the owner can do with the result of this reply. */
+  next?: ReactNode;
 }
 
 export const MessageItem = memo(function MessageItem({ selecting, selected, staggerOrder, ...props }: MessageItemProps) {
@@ -253,7 +258,7 @@ export const MessageItem = memo(function MessageItem({ selecting, selected, stag
   );
 });
 
-function MessageBody({ m, replyText, asking = false, canRetry, isCompact, chatPermissionMode, ctx, editDisabled, editing }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
+function MessageBody({ m, replyText, asking = false, canRetry, isCompact, chatPermissionMode, ctx, editDisabled, editing, next }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
   const tt = useT(), tc = tt.common, ta = tt.ask, t = ta.message;
   const isAsst = m.role === "assistant", running = m.status === "running";
   const parsed = useMemo(() => (isAsst ? extractChoice(m.content, running) : null), [isAsst, m.content, running]);
@@ -354,6 +359,7 @@ function MessageBody({ m, replyText, asking = false, canRetry, isCompact, chatPe
           </div>
         )}
         {!asking && choices.map((c, i) => <ChoiceCard key={i} choice={c} state={choiceStateOf(choices, i, replyText)} compact={isCompact} fold />)}
+        {next}
         {configuredSources.length > 0 && (
           <div className="space-y-2 pt-1">
             {configuredSources.map((target) => (

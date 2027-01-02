@@ -35,7 +35,7 @@ impl Env {
     fn todo(&self, domain: &str, text: &str) -> String { s(&Todos::new(&self.root).add(domain, "active", "P1", text, &json!({})).unwrap()["todo"]["id"]) }
     fn turn_of(&self, sid: &str, domain: &str, todo: Option<&str>) -> (TurnGuard, TurnBinding) {
         let run_id = format!("r_{}", util::sha256(format!("{sid}{domain}{:?}", std::time::Instant::now()), 16));
-        let turn = TurnBinding { session_id: sid.into(), run_id, domain: domain.into(), todo_id: todo.map(str::to_string), origin: "console".into() };
+        let turn = TurnBinding { session_id: sid.into(), run_id, domain: domain.into(), todo_id: todo.map(str::to_string), origin: "console".into(), crew: None };
         (chat_turns::register(turn.clone(), None), turn)
     }
     /// One item from a turn of its own in session `sid`, seeing every workspace.

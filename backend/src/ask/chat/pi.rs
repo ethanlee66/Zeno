@@ -57,6 +57,8 @@ fn dispatch(
                 })
                 .collect()
         }))
+    } else if tc.name == dispatch_tools::CREW {
+        crate::work::dispatch::change_crew(root, spawn.map_or("", |g| g.nonce.as_str()), &tc.arguments)
     } else {
         execute_chat_tool(root, &ctx.domain, &ctx.session_id, &tc.name, &tc.arguments)
     };
@@ -270,7 +272,8 @@ pub(super) fn run(
 
     let mut tools = chat_tools(ctx.loc);
     if spawn.is_some() {
-        tools.push(tool_def(dispatch_tools::dispatch_tool(ctx.loc)));
+        let report = ctx.crew.as_ref().is_some_and(|c| c.auto);
+        tools.extend(dispatch_tools::turn_tools(root, ctx.loc, &ctx.session_id).into_iter().filter(|t| !(report && t.name == dispatch_tools::CREW)).map(tool_def));
     }
     let (records, chars, per_message) = if ctx.rewound {
         (rewind::HISTORY_RECORDS, rewind::HISTORY_CHARS, rewind::HISTORY_MSG_CHARS)
@@ -369,7 +372,7 @@ pub(super) fn run(
                 calls += 1;
                 let signature = json!([tc.name, tc.arguments]).to_string();
                 // The same call again gets the first answer: the work must not be sent twice.
-                let receipt = tc.name == dispatch_tools::DISPATCH;
+                let receipt = matches!(tc.name.as_str(), dispatch_tools::DISPATCH | dispatch_tools::CREW);
                 let reply = if turn >= MAX_TOOL_TURNS {
                     json!({"ok":false,"text":"Tool denied: the tool budget for this turn is used up. Answer from the results above."})
                 } else if calls > 32

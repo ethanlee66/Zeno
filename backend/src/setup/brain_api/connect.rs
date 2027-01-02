@@ -241,13 +241,14 @@ mod tests {
         program(r, "echo x >> \"$mark.count\"; : > \"$mark\"");
         std::fs::rename(r.join("bin"), r.join("aside")).unwrap();
         let install = format!("wait_until -e '{}'\nmkdir -p '{b}' && cp '{a}'/* '{b}'/", ready.display(), b = r.join("bin").display(), a = r.join("aside").display());
-        let make = || engine(r, &install);
-        assert_eq!(describe(r, &make()), json!({"id": "codex", "installed": false, "signed_in": null, "running": null, "failed": null}));
-        start(r, &make());
-        start(r, &make());
-        assert_eq!(describe(r, &make())["running"], "installing");
+        // Once: writing the installer again would empty it while it is being read.
+        let e = engine(r, &install);
+        assert_eq!(describe(r, &e), json!({"id": "codex", "installed": false, "signed_in": null, "running": null, "failed": null}));
+        start(r, &e);
+        start(r, &e);
+        assert_eq!(describe(r, &e)["running"], "installing");
         std::fs::write(&ready, "").unwrap();
-        let end = wait(r, &make(), idle);
+        let end = wait(r, &e, idle);
         assert_eq!((&end["installed"], &end["failed"], &end["signed_in"]), (&json!(true), &Value::Null, &json!(true)), "{end}");
         assert_eq!(util::read_text(&r.join("signed-in.count")).unwrap().lines().count(), 1);
     }

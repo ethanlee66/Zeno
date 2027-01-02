@@ -11,11 +11,11 @@ use crate::{
     base::{background, http::Http, prompts, util::{self, Lock, Result, s}},
     data::{
         card_store, next_input,
-        records::{card::{APPROVED_BY_CHAT_AGENT, ActionProposal, CREATED_BY_DISPATCH, KIND_TASK_SESSION}, dispatch::{Child, Dispatch, NewTopic, State}, scope::Scope, task},
+        records::{card::{APPROVED_BY_CHAT_AGENT, ActionProposal, CREATED_BY_DISPATCH}, dispatch::{Child, Dispatch, NewTopic, State}, scope::Scope, task},
         session_store::dispatch::Records, session_queue, todos::Todos,
     },
     engines::task_session,
-    work::{proposals, sessions::{self, Origin, dispatched::{claim, send_lock, target_refusal}}},
+    work::{crews, proposals, sessions::{self, Origin, dispatched::{claim, send_lock, target_refusal}}},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -45,19 +45,9 @@ pub fn settings_from(coding_loop: &Value) -> Settings {
 }
 pub fn settings(root: &Path) -> Settings { settings_from(&util::read_json(&root.join("config/events.json"))["coding_loop"]) }
 
-fn recent(at: &str) -> bool {
-    chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|t| chrono::Utc::now().signed_duration_since(t) <= chrono::Duration::days(proposals::SESSION_LIVE_WINDOW_DAYS))
-}
-
-/// A task session whose turn is running (or about to start).
-pub fn is_running(p: &ActionProposal) -> bool {
-    if p.kind != KIND_TASK_SESSION { return false; }
-    p.status == "executing" || p.status == "executed" && p.receipt.as_ref().is_some_and(|r| r.harvested_at.is_none() && recent(&r.executed_at))
-}
-
 pub fn running_count(root: &Path) -> usize {
     let Ok(reg) = Todos::new(root).registry() else { return 0 };
-    reg.domains.iter().map(|d| card_store::read_domain_proposals(root, &d.id).iter().filter(|p| is_running(p)).count()).sum()
+    reg.domains.iter().map(|d| card_store::read_domain_proposals(root, &d.id).iter().filter(|p| p.is_running()).count()).sum()
 }
 
 /// Running task sessions, plus queued dispatches about to run in a session that is between two turns.
@@ -70,7 +60,7 @@ fn occupied(root: &Path, records: &[Dispatch]) -> usize {
 fn queued_scopes(root: &Path, records: &[Dispatch]) -> HashSet<Scope> {
     records.iter().filter(|d| d.state == State::Queued).filter_map(|d| scope_of(root, d)).collect()
 }
-fn session_running(root: &Path, scope: &Scope) -> bool { scope.current_session(root).ok().flatten().is_some_and(|p| is_running(&p)) }
+fn session_running(root: &Path, scope: &Scope) -> bool { scope.current_session(root).ok().flatten().is_some_and(|p| p.is_running()) }
 
 /// `{waiting, running}` for the settings page.
 pub fn status(root: &Path) -> Value {
@@ -78,7 +68,10 @@ pub fn status(root: &Path) -> Value {
     json!({"waiting": waiting, "running": running_count(root)})
 }
 
-fn scope_of(root: &Path, d: &Dispatch) -> Option<Scope> { store::child(root, &d.child_id)?.target.scope() }
+/// The session the message goes to; a crew's member gets a new one for every job.
+pub(super) fn scope_of(root: &Path, d: &Dispatch) -> Option<Scope> {
+    if d.crew.is_some() { crews::scope(root, d) } else { store::child(root, &d.child_id)?.target.scope() }
+}
 
 /// Starts what may start now. Never waits: when another process is already starting things, that one goes on, and the
 /// watcher asks again within 10 s. Returns the ids it handled.
@@ -87,17 +80,25 @@ pub fn pump(root: &Path) -> Vec<String> {
     if !store::records(root, Records::Open).iter().any(|d| d.state == State::Waiting) { return done; }
     let Some(_pump) = Lock::try_acquire(root, PUMP_LOCK) else { return done };
     while done.len() < MAX_STARTS_PER_PUMP && !crate::base::runtime::cancelled() {
+        close_blocked(root);
         let cfg = settings(root);
         if cfg.paused { break; }
         let records = store::records(root, Records::Open);
         let free = occupied(root, &records) < cfg.max_running as usize;
         let next = records.iter().filter(|d| d.state == State::Waiting && !done.contains(&d.id))
-            .find(|d| free || scope_of(root, d).is_some_and(|sc| sc.active(root).is_some()));
+            .find(|d| if d.crew.is_some() { free && crews::gate(root, d) == crews::Gate::Go } else { free || scope_of(root, d).is_some_and(|sc| sc.active(root).is_some()) });
         let Some(d) = next else { break };
         start(root, &d.id);
         done.push(d.id.clone());
     }
     done
+}
+
+/// Ends the steps of a crew that wait behind one that did not succeed. Before the reports: the lead hears about the whole
+/// batch at once.
+pub fn close_blocked(root: &Path) {
+    // One that is closed may be what another waits for.
+    while crews::close_blocked(root, &store::records(root, Records::Open)) {}
 }
 
 /// Harvests finished task sessions, then starts what waits for a free slot.
@@ -112,11 +113,21 @@ pub fn pump_async(root: &Path) { background::run(root, |r| { pump(r); }); }
 
 fn start(root: &Path, id: &str) {
     let Some(_sending) = Lock::try_acquire(root, &send_lock(id)) else { return };
+    // Nobody else may start a turn in a crew's shared code until this one is under way.
+    let _place = match store::dispatch(root, id).filter(|d| d.crew.is_some()) {
+        Some(d) => {
+            let Some(lock) = d.crew.as_ref().and_then(|c| crews::lock(root, &c.crew_id)) else { return };
+            if crews::gate(root, &d) != crews::Gate::Go { return; }
+            Some(lock)
+        }
+        None => None,
+    };
     let Some(d) = claim(root, id, State::Waiting) else { return };
+    let d = crews::note_handoff(root, d);
     let scope = scope_of(root, &d);
     if let Some(why) = target_refusal(root, scope.as_ref()) { return hooks::not_started(root, id, &why); }
     let sent = match &scope {
-        Some(scope) => sessions::send_as(root, scope, &body_of(scope, &d), Origin::Dispatch(id)),
+        Some(scope) => sessions::send_as(root, scope, &body_of(root, scope, &d), Origin::Dispatch(id)),
         None => create(root, &d),
     };
     let why = match sent {
@@ -128,8 +139,8 @@ fn start(root: &Path, id: &str) {
 }
 
 /// The request [`sessions::send_as`] gets, and the session's queue keeps.
-fn body_of(scope: &Scope, d: &Dispatch) -> Value {
-    let mut body = json!({"domain": scope.domain(), "message": d.message});
+fn body_of(root: &Path, scope: &Scope, d: &Dispatch) -> Value {
+    let mut body = json!({"domain": scope.domain(), "message": crews::again_message(root, d)});
     if let Some(t) = scope.todo_id() { body["todo_id"] = json!(t); }
     if !d.inputs.is_empty() { body["extra_inputs"] = json!(d.inputs); }
     body
@@ -140,12 +151,19 @@ fn create(root: &Path, d: &Dispatch) -> Result<Http> {
     let child = store::child(root, &d.child_id).ok_or("child topic is gone")?;
     let new = d.new.clone().ok_or("no session to continue")?;
     let loc = crate::base::runtime::locale(root);
+    // The members of a crew's job share the code of its first session.
+    let job = d.crew.as_ref().map(|step| crews::of_job(root, &step.job_id)).unwrap_or_default();
+    let shared = crews::job_dir(root, &job)?;
+    // A plan is asked for once per job, and never of a member that only checks.
+    let design_settled = d.crew.as_ref().is_some_and(|c| c.check) || crews::code_begun(root, &job);
     let mut prompt = prompts::tr(loc, "session.dispatch.lead", &[("instruction", &d.message)]);
     prompt.push_str(&folder_line(loc, &new));
+    prompt.push_str(&crews::first_block(root, loc, d));
+    let title = if d.crew.is_some() { util::clip(&util::clean(&format!("{} · {}", child.title, d.message)), validate::TITLE_MAX_CHARS) } else { child.title.clone() };
     let card = proposals::create_session_proposal(root, proposals::CreateSessionProposalInput {
-        domain: child.target.domain.clone(), title: child.title.clone(), prompt, acceptance: new.acceptance.clone(),
-        background: d.context.iter().filter_map(|c| task_session::context_chunk(loc, c)).collect(), inputs: d.inputs.clone(),
-        created_by: CREATED_BY_DISPATCH.into(), design_first: Some(d.plan_only), open_app: Some(false),
+        domain: child.target.domain.clone(), title, prompt, acceptance: new.acceptance.clone(),
+        background: d.context.iter().filter(|_| d.crew.is_none()).filter_map(|c| task_session::context_chunk(loc, c)).collect(), inputs: d.inputs.clone(),
+        created_by: CREATED_BY_DISPATCH.into(), design_first: Some(d.plan_only), design_settled, open_app: Some(false),
         // A repository always gets a worktree, registered or not; anything else runs in the session's own directory.
         workspace_kind: new.repo.is_none().then(|| task::SESSION_DIR.to_string()),
         use_worktree: new.repo.is_some().then_some(true), repo_hint: new.repo.unwrap_or_default(),
@@ -153,8 +171,10 @@ fn create(root: &Path, d: &Dispatch) -> Result<Http> {
         ..Default::default()
     })?;
     hooks::expect_turn(root, &d.id, &card.id, 0);
-    let body = json!({"domain": card.domain, "id": card.id, "expected_hash": card.content_hash, "payload": {},
+    if let Some(dir) = &shared { hooks::expect_shared(root, &d.id, &dir.owner); }
+    let mut body = json!({"domain": card.domain, "id": card.id, "expected_hash": card.content_hash, "payload": {"design_settled": design_settled},
         "display_prompt": d.message, "owner_text": d.message, "via": next_input::VIA_DISPATCH});
+    if let Some(dir) = &shared { (body["reuse_worktree_path"], body["reuse_branch"]) = (json!(dir.path), json!(dir.branch)); }
     let (code, out) = proposals::start_record(root, &body, APPROVED_BY_CHAT_AGENT)?;
     if code != 200 || out["ok"] != true {
         proposals::discard_proposal(root, &card.domain, &card.id);
@@ -163,6 +183,14 @@ fn create(root: &Path, d: &Dispatch) -> Result<Http> {
     let p: ActionProposal = serde_json::from_value(out["proposal"].clone()).map_err(|e| e.to_string())?;
     store::update_child(root, &d.child_id, |c| { c.target.proposal_id = Some(p.id.clone()); true });
     hooks::on_sent(root, &d.id, &p);
+    // The branch of a job began where its first session did.
+    if let Some(first) = shared.and_then(|s| s.owner.receipt) {
+        card_store::update_proposal(root, &p.domain, &p.id, |p| {
+            let Some(r) = p.receipt.as_mut() else { return false };
+            (r.worktree, r.base_sha) = (first.worktree, first.base_sha);
+            true
+        });
+    }
     Ok((200, out))
 }
 
@@ -227,7 +255,8 @@ fn recover_queued(root: &Path, d: &Dispatch) {
 /// Sends queued messages whose session has nothing running: the hook that should have done it after the last turn did
 /// not run.
 pub fn drain_idle(root: &Path) {
-    for scope in queued_scopes(root, &store::records(root, Records::Open)) {
+    // The owner's messages to a crew's member may have waited for another member.
+    for scope in queued_scopes(root, &store::records(root, Records::Open)).into_iter().chain(crews::queues(root)).collect::<HashSet<_>>() {
         if !session_running(root, &scope) { let _ = sessions::queue::drain_next_if_idle(root, &scope); }
     }
 }

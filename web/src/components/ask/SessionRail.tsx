@@ -3,7 +3,7 @@ import {
   ChevronDown, Mail, MailOpen, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Trash2,
 } from "lucide-react";
 import { DOM_CLS, domStyle, isSingleSpace, useDomains } from "../../domains";
-import { useT, type Messages } from "../../i18n";
+import { useT } from "../../i18n";
 import type { ChatSessionSummary } from "../../types";
 import { cn } from "../../utils/cn";
 import { readJsonStorage, writeJsonStorage } from "../../utils/common";
@@ -13,7 +13,9 @@ import { TOPICS_WIDTH } from "./askLocalState";
 import { ChildrenToggle, ChildTopicRows, FOCUS } from "./ChildTopicRows";
 import { allChildren, isSettled, isWorking } from "./childTopics";
 import { RenameInput } from "./RenameInput";
+import { CrewList, FirstCrewButton, type CrewListActions } from "./crews/CrewList";
 import { activeAt, groupTopics, rowTime, type TopicGroup } from "./topicGroups";
+import { END_CLS, sessionMark, topicRowCls } from "./TopicRowParts";
 import { MAIN_SESSION_ID } from "./useAskZeno";
 
 const COLLAPSED_KEY = "zeno.ask.collapsedTopics";
@@ -36,29 +38,13 @@ export interface SessionListProps {
   onOpenChild: (id: string) => void;
   onRemoveChild: (id: string) => void;
   onRenameChild: (id: string, title: string) => Promise<boolean>;
-}
-
-/** The last column has one width in every row, so the arrows before it line up; wider text goes before the arrow. */
-const END_CLS = "flex w-11 shrink-0 items-center justify-end pr-1.5 text-xs font-normal whitespace-nowrap text-stone-400 tabular-nums";
-
-/** The mark in a row's last column; null when nothing is going on, or when the row's note says it. */
-function sessionMark(t: Messages["ask"]["sessions"], { running, pendingPermission, unread }: { running?: boolean; pendingPermission?: boolean; unread?: boolean }) {
-  if (pendingPermission) return null;
-  if (running) return <Tooltip content={t.running}><RunningSpinner label={t.running} /></Tooltip>;
-  if (unread) {
-    return (
-      <Tooltip content={t.unread}>
-        <span role="img" className="inline-flex size-2 shrink-0 rounded-full bg-emerald-500" aria-label={t.unread} />
-      </Tooltip>
-    );
-  }
-  return null;
+  crews: CrewListActions;
 }
 
 const toggled = (ids: string[], id: string) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]);
 
 function SessionRows({
-  sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onDelete, onRename, onPin, onSetUnread, openTopic, onOpenChild, onRemoveChild, onRenameChild, compact,
+  sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onDelete, onRename, onPin, onSetUnread, openTopic, onOpenChild, onRemoveChild, onRenameChild, crews, compact,
 }: Omit<SessionListProps, "onNew"> & { compact?: boolean }) {
   const domains = useDomains();
   const t = useT().ask.sessions;
@@ -71,8 +57,7 @@ function SessionRows({
     setCollapsed(next); writeJsonStorage(COLLAPSED_KEY, next);
   };
   const toggleDone = (id: string) => setDoneOpen((ids) => toggled(ids, id));
-  const childrenOf = (s: ChatSessionSummary, title: string) => {
-    const rows = s.children ?? [];
+  const childrenOf = (s: ChatSessionSummary, title: string, rows = s.children ?? []) => {
     if (!rows.length) return { toggle: null, list: null };
     // The list folds by itself once all of it is done; the open child stays in view then.
     const allDone = rows.every(isSettled);
@@ -92,18 +77,13 @@ function SessionRows({
     id: MAIN_SESSION_ID, domain: "all" as const, title: t.main, created_at: "", updated_at: "",
     message_count: 0, is_main: true, running: activeId === MAIN_SESSION_ID && streaming,
   };
-  const parallels = sessions.filter((s) => !s.is_main && s.id !== MAIN_SESSION_ID);
+  const parallels = sessions.filter((s) => !s.is_main && s.id !== MAIN_SESSION_ID && !s.crew);
   const mainSelected = !openTopic && activeId === MAIN_SESSION_ID && !isNewDraft;
   const mainRunning = activeId === MAIN_SESSION_ID && !isNewDraft ? streaming || main.running : main.running;
   const mainMark = sessionMark(t, { running: mainRunning, pendingPermission: main.pending_permission, unread: unreadIds.has(MAIN_SESSION_ID) });
   const mainChildren = childrenOf(main, t.main);
   const now = new Date();
-  const rowCls = (selected: boolean) => cn(
-    "group flex items-center rounded-lg transition-colors",
-    selected
-      ? cn("font-medium text-stone-950", compact ? "bg-pill" : "bg-white shadow-pill-active")
-      : "text-stone-700 hover:bg-pill/80 hover:text-stone-950 data-[state=open]:bg-pill/80",
-  );
+  const rowCls = (selected: boolean) => topicRowCls(selected, compact);
   /** One note at most, so the title keeps its room; the approval is what holds the queue up. */
   const note = (s: ChatSessionSummary) => {
     if (s.pending_permission) return <span className="shrink-0 text-xs font-medium text-amber-800">{t.waitingPermission}</span>;
@@ -182,6 +162,11 @@ function SessionRows({
         </div>
       )}
 
+      <CrewList
+        crews={crews} activeId={activeId} isNewDraft={isNewDraft} streaming={streaming} unreadIds={unreadIds} topicOpen={openTopic !== null}
+        compact={compact} onSetUnread={onSetUnread} othersOf={childrenOf}
+      />
+
       {groupTopics(parallels, now).map(({ group, items }) => {
         const name = group === "pinned" ? t.pinned : t.days[group];
         return (
@@ -192,7 +177,7 @@ function SessionRows({
         );
       })}
 
-      {!isNewDraft && parallels.length === 0 && (
+      {!isNewDraft && parallels.length === 0 && crews.rows.length === 0 && (
         <p className="px-2.5 text-xs leading-relaxed text-stone-400">{t.emptyParallel}</p>
       )}
     </div>
@@ -235,6 +220,7 @@ export function SessionSidebar({
               <Plus className="h-4 w-4" />{t.newChat}
             </Button>
           </Tooltip>
+          <FirstCrewButton crews={props.crews} className="h-8 w-8" />
           <Tooltip content={t.toggleSidebar} side="bottom">
             <Button variant="ghost" size="icon-sm" onClick={onToggle} aria-label={t.toggleSidebar} className="h-8 w-8 text-stone-500 hover:text-stone-900">
               <PanelLeftClose className="h-4 w-4" />
@@ -252,7 +238,7 @@ export function SessionSidebar({
 
 /** Compact popover switcher + one-click "+ New chat" button for the drawer and collapsed/mobile page header. */
 export function SessionSwitcher({
-  sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onNew, onDelete, onRename, onPin, onSetUnread, openTopic, onOpenChild, onRemoveChild, onRenameChild, showExpandRail, onExpandRail,
+  sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onNew, onDelete, onRename, onPin, onSetUnread, openTopic, onOpenChild, onRemoveChild, onRenameChild, crews, showExpandRail, onExpandRail,
 }: SessionListProps & { showExpandRail?: boolean; onExpandRail?: () => void }) {
   const t = useT().ask.sessions;
   const [open, setOpen] = useState(false);
@@ -261,6 +247,15 @@ export function SessionSwitcher({
     ? t.untitled
     : (activeId === MAIN_SESSION_ID ? t.main : (current?.title?.trim() || t.untitled));
   const bg = backgroundCounts(sessions, activeId, isNewDraft, unreadIds, openTopic);
+  /** What opens something else closes the list. */
+  const closing: CrewListActions = {
+    ...crews,
+    onAdd: () => { setOpen(false); crews.onAdd(); },
+    onAddMember: (row) => { setOpen(false); crews.onAddMember(row); },
+    onOpenLead: (row) => { setOpen(false); crews.onOpenLead(row); },
+    onOpenMember: (row, member) => { setOpen(false); crews.onOpenMember(row, member); },
+    onDelete: (row) => { setOpen(false); crews.onDelete(row); },
+  };
   const hasBgBadge = bg.pendingPermission > 0 || bg.running > 0 || bg.unread > 0;
 
   return (
@@ -307,9 +302,12 @@ export function SessionSwitcher({
         >
           <div className="mb-2 flex items-center justify-between gap-2 px-1">
             <span className="text-xs font-medium text-stone-500">{t.switchChat}</span>
-            <Button variant="secondary" size="sm" onClick={() => { setOpen(false); onNew(); }}>
-              <Plus className="h-3.5 w-3.5" />{t.newChat}
-            </Button>
+            <span className="flex items-center gap-1">
+              <FirstCrewButton crews={closing} />
+              <Button variant="secondary" size="sm" onClick={() => { setOpen(false); onNew(); }}>
+                <Plus className="h-3.5 w-3.5" />{t.newChat}
+              </Button>
+            </span>
           </div>
           <div className="max-h-[340px] overflow-y-auto">
             <SessionRows
@@ -318,7 +316,7 @@ export function SessionSwitcher({
               onDelete={(s) => { setOpen(false); onDelete(s); }}
               onRename={onRename} onPin={onPin} onSetUnread={onSetUnread}
               openTopic={openTopic} onOpenChild={(id) => { setOpen(false); onOpenChild(id); }} onRemoveChild={onRemoveChild} onRenameChild={onRenameChild}
-              compact
+              crews={closing} compact
             />
           </div>
         </PopoverContent>

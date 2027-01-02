@@ -7,6 +7,7 @@ import type { SpawnItem, SpawnRow } from "../../types";
 import { cn } from "../../utils/cn";
 import { usePolling } from "../../utils/usePolling";
 import { Badge, Button, Collapsible } from "../ui";
+import { ZenoLogo } from "../ZenoLogo";
 import { canRetryDispatch, dispatchStatus, isWorking, type TopicStatus } from "./childTopics";
 import { isDispatchItem, type LegacyRow } from "./legacyRows";
 import { TopicDot, TopicStateText } from "./TopicStatus";
@@ -39,9 +40,9 @@ export interface SubagentGroupProps {
 
 /** The child topics one reply sent work to, with their live state; a click opens the topic. */
 export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGroupProps) {
-  const t = useT().ask.topics;
+  const tt = useT(), t = tt.ask.topics;
   const domains = useDomains();
-  const { byId, openChild, stop, retry, viewPlan } = useTopicActions();
+  const { byId, openChild, stop, retry, viewPlan, memberLook } = useTopicActions();
   const [live, setLive] = useState<SpawnRow[] | null>(null);
   const [phase, setPhase] = useState<Phase>("live");
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
@@ -60,7 +61,13 @@ export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGrou
     return [...latest.values()].map((s) => {
       const row = read.get(s.dispatch_id);
       const child = byId.get(s.child_id);
-      return { id: s.dispatch_id, childId: s.child_id, domain: row?.domain ?? s.domain, title: child?.title || row?.title || s.title, todo: Boolean(row?.todo_id ?? s.todo_id), row, status: row ? dispatchStatus(row.state, child) : null };
+      const member = row?.member ?? s.member;
+      return {
+        id: s.dispatch_id, childId: s.child_id, domain: row?.domain ?? s.domain, title: member?.name || child?.title || row?.title || s.title, todo: Boolean(row?.todo_id ?? s.todo_id), row, member,
+        // Removed from its crew: nobody is left to do it.
+        removed: Boolean(member && child && !child.member),
+        status: row ? member?.failed ? "failed" : dispatchStatus(row.state, child) : null,
+      };
     });
   }, [spawns, live, byId]);
 
@@ -110,7 +117,7 @@ export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGrou
 
   if (!rows.length) return null;
   const counts = STATUS_ORDER.map((s) => [s, rows.filter((r) => r.status === s).length] as const).filter(([, n]) => n > 0);
-  const header = [t.count(rows.length), ...counts.map(([s, n]) => t.countState(n, t.state[s]))].join(" · ");
+  const header = [rows.every((r) => r.member) ? tt.crews.steps(rows.length) : t.count(rows.length), ...counts.map(([s, n]) => t.countState(n, t.state[s]))].join(" · ");
   return (
     <div className="rounded-xl border border-stone-200/90 bg-white">
       <button
@@ -130,7 +137,7 @@ export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGrou
       )}
       <Collapsible open={open}>
         <ul className="divide-y divide-stone-100 border-t border-stone-100">
-          {rows.map(({ id, childId, domain, title, todo, row, status }) => {
+          {rows.map(({ id, childId, domain, title, todo, row, member, removed, status }) => {
             const time = elapsed(row, status);
             const note = row?.reason?.trim() || row?.latest_text?.trim() || row?.message.trim();
             return (
@@ -139,16 +146,16 @@ export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGrou
                   type="button" onClick={() => openChild(childId)} aria-label={t.open(title)}
                   className="flex min-w-0 flex-1 items-center gap-2 rounded-lg py-0.5 text-left focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
                 >
-                  <TopicDot status={status ?? "queued"} />
+                  {member ? <ZenoLogo size={22} look={memberLook(childId, member.id)} animated={false} trackCursor={false} /> : <TopicDot status={status ?? "queued"} />}
                   <span className="min-w-0 flex-1">
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span className="min-w-0 truncate text-sm text-stone-800" title={title}>{title}</span>
                       {todo && <Badge tone="neutral">{t.todoMark}</Badge>}
                     </span>
-                    {note && <span className={cn("block truncate text-xs", row?.reason ? "text-rose-700" : "text-stone-500")} title={note}>{note}</span>}
+                    {note && <span className={cn("block truncate text-xs", row?.reason && status !== "stopped" ? "text-rose-700" : "text-stone-500")} title={note}>{note}</span>}
                   </span>
-                  <Badge color={domains.colorOf(domain)}>{domains.shortOf(domain)}</Badge>
-                  {status ? <TopicStateText status={status} /> : <span className="shrink-0 text-xs text-stone-400">{live === null ? t.unknown : t.gone}</span>}
+                  {!member && <Badge color={domains.colorOf(domain)}>{domains.shortOf(domain)}</Badge>}
+                  {status ? <TopicStateText status={status} text={member?.failed ? tt.crews.notPassed : null} /> : <span className="shrink-0 text-xs text-stone-400">{live === null ? t.unknown : t.gone}</span>}
                   {time && <span className="shrink-0 text-xs tabular-nums text-stone-400">{time}</span>}
                 </button>
                 {status === "needs_owner" && (
@@ -157,7 +164,7 @@ export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGrou
                 {row && isWorking(row.state) && (
                   <Button variant="danger-ghost" size="xs" loading={busy === id} disabled={busy !== null} onClick={() => void act(id, stop)} aria-label={`${t.stop} · ${title}`}>{t.stop}</Button>
                 )}
-                {row && canRetryDispatch(row.state) && !(byId.get(childId) && isWorking(byId.get(childId)!.state)) && (
+                {row && !removed && canRetryDispatch(row.state) && !(byId.get(childId) && isWorking(byId.get(childId)!.state)) && (
                   <Button variant="ghost" size="xs" loading={busy === id} disabled={busy !== null} onClick={() => void act(id, retry)} aria-label={`${t.retry} · ${title}`}>{t.retry}</Button>
                 )}
               </li>
@@ -171,9 +178,9 @@ export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGrou
 
 /** The stored user side of a report turn: which child topics it covers, with the server's raw digest on demand. */
 export function SubagentReport({ spawns, digest, clock, hint }: { spawns: SpawnItem[]; digest: string; clock: string; hint?: string | null }) {
-  const t = useT().ask.topics;
+  const tt = useT(), t = tt.ask.topics;
   const domains = useDomains();
-  const { openChild, openOld } = useTopicActions();
+  const { openChild, openOld, memberLook } = useTopicActions();
   const [open, setOpen] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
   const partial = !spawns.length || spawns.some((s) => !s.state || isWorking(s.state));
@@ -184,7 +191,7 @@ export function SubagentReport({ spawns, digest, clock, hint }: { spawns: SpawnI
         className="flex w-full items-center gap-2 text-left text-xs text-stone-500"
       >
         <Layers className="h-3.5 w-3.5 shrink-0 text-stone-400" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-stone-700">{partial ? t.reportPartial : t.reportDone(spawns.length)}</span>
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-stone-700">{partial ? t.reportPartial : spawns.every((s) => s.member) ? tt.crews.reportDone(spawns.length) : t.reportDone(spawns.length)}</span>
         {hint && <span className="shrink-0">{hint}</span>}
         {clock && <span className="shrink-0 tabular-nums">{clock}</span>}
         {spawns.length > 0 && <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 text-stone-400 transition-transform", open && "rotate-180")} aria-hidden="true" />}
@@ -198,10 +205,10 @@ export function SubagentReport({ spawns, digest, clock, hint }: { spawns: SpawnI
                 onClick={() => { if (s.child_id) openChild(s.child_id); else if (s.proposal_id) openOld(s.domain, s.proposal_id, s.title); }}
                 className="flex w-full min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-stone-100/80 disabled:hover:bg-transparent"
               >
-                <TopicDot status={s.state ? dispatchStatus(s.state) : "queued"} />
+                {s.member ? <ZenoLogo size={20} look={memberLook(s.child_id ?? "", s.member.id)} animated={false} trackCursor={false} /> : <TopicDot status={s.state ? dispatchStatus(s.state) : "queued"} />}
                 <span className="min-w-0 flex-1 truncate text-sm text-stone-700" title={s.title}>{s.title}</span>
-                <Badge color={domains.colorOf(s.domain)}>{domains.shortOf(s.domain)}</Badge>
-                {s.state ? <TopicStateText status={dispatchStatus(s.state)} /> : <span className="shrink-0 text-xs text-stone-500">{t.reportPending}</span>}
+                {!s.member && <Badge color={domains.colorOf(s.domain)}>{domains.shortOf(s.domain)}</Badge>}
+                {s.state ? <TopicStateText status={s.member?.failed ? "failed" : dispatchStatus(s.state)} text={s.member?.failed ? tt.crews.notPassed : null} /> : <span className="shrink-0 text-xs text-stone-500">{t.reportPending}</span>}
               </button>
             </li>
           ))}

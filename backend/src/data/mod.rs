@@ -13,6 +13,7 @@ pub mod chat_queue;
 pub mod chat_runlog;
 pub mod chat_runs;
 pub mod chat_turns;
+pub mod crews;
 pub mod domain_map;
 pub mod evidence;
 pub mod git_tools;

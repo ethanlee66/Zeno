@@ -4,7 +4,7 @@ import {
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowUpRight, ChevronDown, ClipboardList, Compass, ExternalLink,
+  ArrowUpRight, ChevronDown, ClipboardList, Compass,
   Layers, ListChecks, Maximize2, Paperclip, ShieldAlert, Sparkles, Wrench, X,
 } from "lucide-react";
 import { settingsSectionRequest } from "../../configBus";
@@ -23,12 +23,18 @@ import { useSteerMode } from "../composer/steerMode";
 import { useReplyDraft } from "../html-view/useReplyDraft";
 import { noteTitle } from "../notes/noteTitle";
 import { SaveToObsidianDialog, type SaveToObsidianSource } from "../notes/SaveToObsidianDialog";
-import { Badge, Button, Dialog, DialogContent, DialogTitle, Tooltip, useConfirm } from "../ui";
-import { ComposerBox, LightboxImage, ShareBar } from "./AskComposerParts";
+import { Badge, Button, Tooltip, useConfirm } from "../ui";
+import { ComposerBox, ShareBar } from "./AskComposerParts";
 import { InteractiveZenoButton, MessageItem, type MessageCtx } from "./AskMessageRow";
 import {
   imageAttachments, isReadyAttachment, joinDraftText, resendAttachments,
 } from "./chatAttachments";
+import { CrewDelivery } from "./crews/CrewDelivery";
+import { BotProvider, leadLook } from "./crews/crewLooks";
+import { CrewTabs, LeadHeader, LeadProfile, memberPage } from "./crews/CrewProfile";
+import { deliveryOf } from "./crews/crewRows";
+import { NewBotDialog } from "./crews/NewBotDialog";
+import { useCrews } from "./crews/useCrews";
 import { engineSupportsLiveSteer } from "./engineDisplay";
 import { EnginePicker } from "./EnginePicker";
 import { SessionSidebar, SessionSwitcher } from "./SessionRail";
@@ -37,6 +43,7 @@ import { isThreadMessage, queuedMessage, sessionLabel } from "./askModelHelpers"
 import { ChildTopicPage } from "./ChildTopicPage";
 import { isUnfinished } from "./childTopics";
 import { latestQuestion } from "./choice";
+import { ImageLightbox } from "./ImageLightbox";
 import { QuestionPanel } from "./QuestionPanel";
 import { TopicAnnouncer } from "./TopicAnnouncer";
 import { TopicActionsProvider, type TopicActions } from "./useChildTopics";
@@ -140,9 +147,6 @@ export function AskZenoWorkspace({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const [lightboxTarget, setLightboxTarget] = useState<{ messageId: string; index: number } | null>(null);
   const lightbox = lightboxTarget ? imageAttachments(sessionMessages.find((m) => m.id === lightboxTarget.messageId)?.attachments)[lightboxTarget.index] ?? null : null;
-  const lastLightboxRef = useRef(lightbox);
-  if (lightbox) lastLightboxRef.current = lightbox;
-  const activeLightbox = lastLightboxRef.current;
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
 
@@ -206,7 +210,8 @@ export function AskZenoWorkspace({
 
   // The questions and plans that wait for the owner, docked on the message box.
   const activeSession = isNewDraft ? undefined : sessions.find((s) => s.id === (sessionId ?? MAIN_SESSION_ID));
-  const question = useMemo(() => (streaming ? null : latestQuestion(messages)), [messages, streaming]);
+  const inCrew = Boolean(activeSession?.crew);
+  const question = useMemo(() => (streaming ? null : latestQuestion(messages, inCrew)), [inCrew, messages, streaming]);
   const plans = useMemo<PlanTopic[]>(() => (activeSession?.children ?? []).flatMap((c) => (
     c.state === "needs_owner" && c.proposal_id ? [{ id: c.id, title: c.title, domain: c.domain, proposalId: c.proposal_id }] : []
   )), [activeSession]);
@@ -226,12 +231,19 @@ export function AskZenoWorkspace({
   const viewPlan = (childId: string) => { if (plans.some((p) => p.id === childId)) dock.showPlan(childId); else topics.openChild(childId); };
   const viewPlanRef = useRef(viewPlan);
   viewPlanRef.current = viewPlan;
+  const crews = useCrews({ sessions, refreshSessions, topics, activeId: isNewDraft ? null : sessionId ?? MAIN_SESSION_ID, onSelect: selectSession, confirm, onToast });
+  const { lookOf } = crews;
   const { byId, openChild, openOld, stop: stopChild, retry: retryChild } = topics;
   const topicActions = useMemo<TopicActions>(
-    () => ({ byId, openChild, openOld, stop: stopChild, retry: retryChild, viewPlan: (id) => viewPlanRef.current(id) }),
-    [byId, openChild, openOld, retryChild, stopChild],
+    () => ({ byId, openChild, openOld, stop: stopChild, retry: retryChild, memberLook: lookOf, viewPlan: (id) => viewPlanRef.current(id) }),
+    [byId, lookOf, openChild, openOld, retryChild, stopChild],
   );
-  const openTopic = topics.open;
+  const openTopic = crews.covering;
+  /** The lead's profile, or a child topic, is shown instead of the chat. */
+  const covered = openTopic !== null || (crews.lead !== null && crews.tab === "profile");
+  const look = crews.chat ? leadLook(crews.chat.id, crews.chat.logo) : undefined;
+  const bot = useMemo(() => ({ look }), [look]);
+  const delivery = selecting ? null : deliveryOf(crews.chat?.lead, streaming), builder = crews.chat?.members.find((m) => m.id === delivery?.member_id);
 
   const runPrompt = (prompt: string) => { nearBottomRef.current = true; void sendMessage(prompt); };
   const submitCurrentInput = (alt = false) => {
@@ -289,7 +301,7 @@ export function AskZenoWorkspace({
   }, [confirm, deleteSession, t.sessions, tt.common.cancel, tt.common.delete]);
   const resumeQueued = () => { nearBottomRef.current = true; void resumeQueue(); };
   const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
-  const dropHandlers = selecting || openTopic ? {} : {
+  const dropHandlers = selecting || covered ? {} : {
     onDragEnter: (e: DragEvent<HTMLDivElement>) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepthRef.current += 1; setDragging(true); },
     onDragOver: (e: DragEvent<HTMLDivElement>) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; },
     onDragLeave: (e: DragEvent<HTMLDivElement>) => { if (!hasFiles(e)) return; dragDepthRef.current = Math.max(0, dragDepthRef.current - 1); if (!dragDepthRef.current) setDragging(false); },
@@ -366,7 +378,7 @@ export function AskZenoWorkspace({
   const composerShared = {
     value: input, onChange: setInput, onSubmit: submitCurrentInput, onStop: stopStreaming, actionOf,
     edit, onCancelEdit: cancelEdit, onEditLast: editLastQueued,
-    streaming, placeholder: !dock.step || dock.collapsed ? t.composer.placeholder : dock.step.kind === "plan" ? t.plan.placeholder : t.choice.ownWordsPlaceholder, inputRef: composerRef,
+    streaming, placeholder: !dock.step || dock.collapsed ? (crews.chat ? tt.crews.toLead : t.composer.placeholder) : dock.step.kind === "plan" ? t.plan.placeholder : t.choice.ownWordsPlaceholder, inputRef: composerRef,
     attachments, onAddFiles: addFiles, onRemoveAttachment: removeAttachment,
     enginePicker: (
       <EnginePicker
@@ -375,8 +387,8 @@ export function AskZenoWorkspace({
         onSelectPermissionMode={(next) => void handleSelectChatPermissionMode(next)} onOpenBrainSettings={openBrainSettings}
       />
     ),
-    // Not while a child topic hides this composer, and per session: a recording never ends up in another input.
-    rightExtra: !openTopic && (
+    // Not while something hides this composer, and per session: a recording never ends up in another input.
+    rightExtra: !covered && (
       <AskVoiceComposerBridge
         key={sessionId ?? MAIN_SESSION_ID}
         input={input}
@@ -394,12 +406,13 @@ export function AskZenoWorkspace({
     ),
   };
 
+  const { member } = crews;
   const sessionListProps = {
     sessions, activeId: sessionId ?? MAIN_SESSION_ID, isNewDraft, streaming, unreadIds,
     onSelect: selectSession, onNew: handleNewSession, onDelete: (s: ChatSessionSummary) => void handleDeleteSession(s), onRename: renameSession,
     onPin: (id: string, pinned: boolean) => void pinSession(id, pinned), onSetUnread: setSessionUnread,
-    openTopic: openTopic && (openTopic.kind === "child" ? { id: openTopic.id, title: topics.byId.get(openTopic.id)?.title ?? "" } : { title: openTopic.title }),
-    onOpenChild: topics.openChild, onRemoveChild: (id: string) => void topics.remove(id), onRenameChild: topics.rename,
+    openTopic: openTopic && (openTopic.kind === "child" ? { id: openTopic.id, title: topics.byId.get(openTopic.id)?.title ?? "" } : { title: openTopic.kind === "old" ? openTopic.title : member?.name ?? "" }),
+    onOpenChild: topics.openChild, onRemoveChild: (id: string) => void topics.remove(id), onRenameChild: topics.rename, crews: crews.list,
   };
   const sourceTitle = (id: string) => { const s = sessions.find((x) => x.id === id); return s ? sessionLabel(s) : t.sessions.main; };
 
@@ -417,7 +430,7 @@ export function AskZenoWorkspace({
   );
   const editedAt = edit?.kind === "sent" ? messages.findIndex((m) => m.id === edit.id) : -1;
 
-  const domainChip = single || openTopic ? null : domainMeta ? (
+  const domainChip = single || openTopic || crews.lead ? null : domainMeta ? (
     <Tooltip side="bottom" content={t.header.domainTip(domainMeta.label)}>
       <span className={`inline-flex cursor-default items-center gap-1.5 rounded-chip px-2 py-0.5 text-xs font-medium leading-4 ${DOM_CLS.chip}`} style={domStyle(domainMeta.color)}>
         <span className={`size-1.5 rounded-full ${DOM_CLS.dot}`} />{domainMeta.label} · {t.header.focus}
@@ -429,6 +442,7 @@ export function AskZenoWorkspace({
     </Tooltip>
   );
 
+  const leadTabs = crews.lead && <CrewTabs tab={crews.tab} onTab={crews.setTab} />;
   const threadMaxW = isCompact ? "max-w-full" : "max-w-[clamp(760px,80cqi,1200px)]";
   const welcomeMaxW = isCompact ? "max-w-full" : "max-w-[clamp(660px,68cqi,920px)]";
 
@@ -461,6 +475,7 @@ export function AskZenoWorkspace({
               {domainChip}
             </div>
             <div className="flex shrink-0 items-center gap-1">
+              {leadTabs}
               {onExpandToPage && <Tooltip content={t.header.expandTip} side="bottom"><Button variant="ghost" size="xs" onClick={onExpandToPage}><Maximize2 className="h-3.5 w-3.5" />{t.header.expand}</Button></Tooltip>}
               {onClose && <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={tt.common.close}><X className="h-4 w-4" /></Button>}
             </div>
@@ -475,19 +490,23 @@ export function AskZenoWorkspace({
                   <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />{t.header.thinking}
                 </span>
               )}
+              {leadTabs}
             </div>
           </div>
         )}
+        {crews.lead && !isCompact && railOpen && <LeadHeader row={crews.lead} crews={crews} />}
 
         {openTopic && (
           <ChildTopicPage
-            topic={openTopic} topics={topics} sourceTitle={sourceTitle}
+            topic={openTopic} member={memberPage(crews, onToast)} topics={topics} sourceTitle={sourceTitle}
             onOpenSource={(id) => { if (id) selectSession(id); else topics.close(); }}
             onOpenTodo={onOpenTodo} onOpenMessage={onOpenMessage} onChanged={() => void refreshSessions()} onTodoChanged={onTodoChanged} onToast={onToast}
           />
         )}
-        {/* Only hidden while a child topic is open: the chat keeps its place. */}
-        <div className={cn("min-h-0 flex-1 flex-col", openTopic ? "hidden" : "flex")}>
+        {crews.lead && crews.tab === "profile" && <LeadProfile row={crews.lead} crews={crews} />}
+        {/* Only hidden while something is shown instead: the chat keeps its place. */}
+        <BotProvider value={bot}>
+        <div className={cn("min-h-0 flex-1 flex-col", covered ? "hidden" : "flex")}>
         {todoId && (
           <div className="shrink-0 space-y-1.5 border-b border-line bg-page px-4 py-2 sm:px-6">
             <div className={`mx-auto flex ${threadMaxW} items-center justify-between gap-2 rounded-control border border-amber-200/80 bg-accent-tint px-2.5 py-1 text-xs text-accent-ink`}>
@@ -509,22 +528,22 @@ export function AskZenoWorkspace({
                 <InteractiveZenoButton size={isCompact ? 48 : 60} busy={streaming} label={t.welcome.greet} glow logoClassName="relative" className="relative flex items-center justify-center rounded-3xl p-2 transition active:scale-[0.96]" />
                 <div className="space-y-1.5">
                   <h1 className={`font-semibold tracking-tight text-ink ${isCompact ? "text-base" : "text-xl"}`}>
-                    {todoId ? t.welcome.todoTitle : !hasDomains ? t.welcome.setupTitle : t.welcome.title}
+                    {crews.chat ? tt.crews.welcome : todoId ? t.welcome.todoTitle : !hasDomains ? t.welcome.setupTitle : t.welcome.title}
                   </h1>
-                  <p className="text-sm text-ink-3">
+                  {!crews.chat && <p className="text-sm text-ink-3">
                     {!hasDomains && !todoId
                       ? t.welcome.setupSub
                       : activeDomain === "all"
                         ? (single ? t.welcome.singleSub : t.welcome.allSub)
                         : t.welcome.domainSub(domainMeta?.label ?? activeDomain)}
-                  </p>
+                  </p>}
                 </div>
               </div>
               <div>
                 {queuedMessages}
                 <ComposerBox variant="welcome" {...composerShared} />
               </div>
-              <div className="space-y-2">
+              {!crews.chat && <div className="space-y-2">
                 <div className="px-0.5 text-xs font-medium text-ink-3">{!hasDomains && !todoId ? t.welcome.setupStart : t.welcome.start}</div>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {suggestions.map(({ Icon, title, description, prompt }) => (
@@ -543,7 +562,7 @@ export function AskZenoWorkspace({
                     </button>
                   ))}
                 </div>
-              </div>
+              </div>}
             </motion.div>
           </div>
         ) : (
@@ -570,6 +589,12 @@ export function AskZenoWorkspace({
                       canRetry={!streaming && m.id === choiceMeta.lastAsst && choiceMeta.lastAsked !== undefined}
                       isCompact={isCompact} chatPermissionMode={chatPermissionMode} ctx={ctx}
                       selecting={selecting} selected={share.selected?.has(m.id) ?? false}
+                      next={delivery && crews.chat && m.id === choiceMeta.lastAsst && (
+                        <CrewDelivery
+                          delivery={delivery} title={crews.chat.name} member={builder?.name ?? ""} confirm={confirm} onToast={onToast}
+                          onSent={() => void refreshSessions()} onOpenMember={() => { if (crews.chat && builder) crews.openMember(crews.chat, builder); }}
+                        />
+                      )}
                       staggerOrder={Math.min(8, Math.max(0, messages.length - 1 - idx))}
                     />
                   </div>
@@ -578,7 +603,7 @@ export function AskZenoWorkspace({
               </div>
             </div>
 
-            <div className="relative shrink-0 bg-gradient-to-t from-surface via-surface to-surface/0 px-4 pt-2 pb-4 sm:px-6">
+            <div className="relative flex min-h-0 flex-col bg-gradient-to-t from-surface via-surface to-surface/0 px-4 pt-2 pb-4 sm:px-6">
               <AnimatePresence>
                 {showScrollBottom && !selecting && (
                   <motion.div
@@ -599,38 +624,23 @@ export function AskZenoWorkspace({
                   </motion.div>
                 )}
               </AnimatePresence>
-              <div className={`mx-auto ${threadMaxW}`}>
+              <div className={`mx-auto flex min-h-0 w-full flex-col ${threadMaxW}`}>
                 {selecting && <ShareBar selection={share} />}
-                {!selecting && !openTopic && <QuestionPanel dock={dock} />}
+                {!selecting && !covered && <QuestionPanel dock={dock} />}
                 {/* Only hidden: it holds a recording that is still being transcribed. */}
-                <div className={selecting ? "hidden" : undefined}><ComposerBox variant="thread" {...composerShared} /></div>
+                <div className={selecting ? "hidden" : "shrink-0"}><ComposerBox variant="thread" {...composerShared} /></div>
               </div>
             </div>
           </>
         )}
         </div>
+        </BotProvider>
       </div>
       {confirmDialog}
       <SaveToObsidianDialog open={saveNoteSource !== null} source={saveNoteSource} onClose={() => setSaveNoteSource(null)} onToast={onToast} />
       <TopicAnnouncer items={topics.children} />
-      <Dialog open={lightbox !== null} onOpenChange={(open) => { if (!open) setLightboxTarget(null); }}>
-        {activeLightbox && (
-          <DialogContent aria-label={activeLightbox.name} className="flex max-h-[92vh] w-auto max-w-[min(92vw,1200px)] flex-col bg-white p-0">
-            <div className="flex items-center gap-2 border-b border-stone-200/80 px-4 py-2.5">
-              <DialogTitle className="min-w-0 flex-1 truncate text-base font-semibold text-stone-900">{activeLightbox.name}</DialogTitle>
-              <Tooltip content={t.image.openOriginal}>
-                <a href={activeLightbox.url} target="_blank" rel="noreferrer" aria-label={t.image.openOriginal} className="inline-flex size-7 items-center justify-center rounded-md text-stone-500 transition hover:bg-stone-100 hover:text-stone-900">
-                  <ExternalLink className="h-4 w-4" />
-                </a>
-              </Tooltip>
-              <Button variant="ghost" size="icon-sm" onClick={() => setLightboxTarget(null)} aria-label={tt.common.close}><X className="h-4 w-4" /></Button>
-            </div>
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-stone-50 p-3">
-              <LightboxImage url={activeLightbox.url} name={activeLightbox.name} />
-            </div>
-          </DialogContent>
-        )}
-      </Dialog>
+      <ImageLightbox image={lightbox} onClose={() => setLightboxTarget(null)} />
+      {crews.adding && <NewBotDialog {...crews.adding} onToast={onToast} />}
     </div>
     </TopicActionsProvider>
   );

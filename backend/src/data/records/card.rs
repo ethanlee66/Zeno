@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub const KIND_TASK_SESSION: &str = "task_session";
+/// Executed, unharvested sessions older than this are no longer harvested (nor counted as running).
+pub const SESSION_LIVE_WINDOW_DAYS: i64 = 7;
 pub const CREATED_BY_AUTO_TRIAGE: &str = "auto_triage";
 /// Sub-topics Ask Zeno opened for a new piece of work (`crate::work::dispatch`).
 pub const CREATED_BY_DISPATCH: &str = "zeno_dispatch";
@@ -157,6 +159,13 @@ impl ActionProposal {
     /// The session still works on a plan, or waits for the owner's word on it.
     pub fn is_planning(&self) -> bool {
         self.receipt.as_ref().and_then(|r| r.design_phase.as_deref()).is_some_and(|ph| PLANNING_PHASES.contains(&ph))
+    }
+    /// A task session whose turn is running (or about to start).
+    pub fn is_running(&self) -> bool {
+        let recent = |at: &str| chrono::DateTime::parse_from_rfc3339(at)
+            .is_ok_and(|t| chrono::Utc::now().signed_duration_since(t) <= chrono::Duration::days(SESSION_LIVE_WINDOW_DAYS));
+        self.kind == KIND_TASK_SESSION && (self.status == "executing"
+            || self.status == "executed" && self.receipt.as_ref().is_some_and(|r| r.harvested_at.is_none() && recent(&r.executed_at)))
     }
 }
 

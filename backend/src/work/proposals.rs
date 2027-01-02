@@ -58,8 +58,7 @@ pub(crate) use prompt::build_session_prompt;
 #[cfg(test)]
 pub(crate) use start::start_as_owner;
 
-/// Executed, unharvested sessions older than this are no longer harvested (nor counted as running).
-pub(crate) const SESSION_LIVE_WINDOW_DAYS: i64 = 7;
+pub(crate) use crate::data::records::card::SESSION_LIVE_WINDOW_DAYS;
 #[cfg(test)]
 thread_local! {
     /// Cards [`notify_session_finished`] would have notified on this thread (tests; nothing is sent under test).
