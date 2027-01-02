@@ -16,7 +16,8 @@ export function useScheduledTasks({ onRunsChanged, onToast }: { onRunsChanged: (
   /** Of the home time zone; null until it is known. */
   const [offset, setOffset] = useState<string | null>(null);
   const [now, setNow] = useState(() => wallAt(null, new Date()));
-  /** Counts the start and the end of every change: a list asked for in between would show the state before it. */
+  /** Changes under way, and how many have ended: a list asked for before the last one ended would show the state before it. */
+  const pending = useRef(0);
   const changes = useRef(0);
   const running = useRef("");
 
@@ -24,7 +25,7 @@ export function useScheduledTasks({ onRunsChanged, onToast }: { onRunsChanged: (
     const at = changes.current;
     try {
       const res = await fetchScheduledTasks(fresh);
-      if (signal?.aborted || at !== changes.current) return;
+      if (signal?.aborted || pending.current > 0 || at !== changes.current) return;
       setTasks(res.tasks);
       setError("");
       const ids = res.tasks.filter((task) => task.running).map((task) => task.id).sort().join();
@@ -45,7 +46,7 @@ export function useScheduledTasks({ onRunsChanged, onToast }: { onRunsChanged: (
   const replace = (next: ScheduledTask) => setTasks((list) => list?.map((task) => (task.id === next.id ? next : task)) ?? null);
 
   const change = async (task: ScheduledTask, shown: Partial<ScheduledTask>, send: () => Promise<{ task: ScheduledTask }>, failed: string) => {
-    changes.current++;
+    pending.current++;
     replace({ ...task, ...shown });
     try {
       replace((await send()).task);
@@ -53,6 +54,7 @@ export function useScheduledTasks({ onRunsChanged, onToast }: { onRunsChanged: (
       replace(task);
       onToast(errMsg(err, failed), { tone: "error" });
     }
+    pending.current--;
     changes.current++;
     await load(true);
   };

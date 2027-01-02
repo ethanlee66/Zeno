@@ -482,6 +482,11 @@ fn work_in_flight_is_refused() {
     };
     busy(&|r| Lock::wait(&r.join("state/locks/sync.lock"), 0.0).unwrap());
     busy(&|r| Lock::wait(&r.join("state/locks/chat-s_fam00001.lock"), 0.0).unwrap());
+    // The first run of a scheduled task: its topic is not stored yet.
+    busy(&|r| {
+        crate::data::scheduled_tasks::update(r, |tasks| tasks[0].session_id = "s_fam00009".into()).unwrap();
+        Lock::wait(&r.join("state/locks/chat-s_fam00009.lock"), 0.0).unwrap()
+    });
     busy(&|r| { w(r, "state/chat_queue/s_x.json", json!({"items": [{"id": "q_0000000000000001", "text": "t", "domain": "fam", "created_at": "x"}]})); None });
     busy(&|r| { seed_runner(r, "sess2", json!({"state": "running", "domain": "family"}), vec![], vec![]); None });
     busy(&|r| { w(r, "state/sessions/queues/todo__family__abc123.json", json!({"items": [{"id": "qt_1"}]})); None });

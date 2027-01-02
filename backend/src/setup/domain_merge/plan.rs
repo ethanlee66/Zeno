@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     base::{config::Domains, i18n::Locale, rules, sources::{self, Connection}, util::{self, Lock, s}},
-    data::{records::scope::Scope, todos},
+    data::{records::scope::Scope, scheduled_tasks, todos},
     knowledge::memory,
 };
 use serde_json::{Value, json};
@@ -265,7 +265,9 @@ pub(super) fn in_flight(root: &Path, ctx: &Ctx, locale: Locale, hold: bool) -> M
         None => busy.push(t("数据源同步正在进行（sync.lock）".into(), "a source sync is running (sync.lock)".into())),
     }
     let (chats, running) = sessions::in_use(root, &is_from)?;
-    for sid in chats {
+    // A scheduled task's topic is stored only when its first run ends, with the workspace that run began in.
+    let topics = scheduled_tasks::list(root)?.into_iter().filter(|t| is_from(&t.domain)).map(|t| t.session_id);
+    for sid in chats.into_iter().chain(topics).collect::<BTreeSet<_>>() {
         match Lock::wait(&root.join("state/locks").join(format!("chat-{sid}.lock")), 0.0).map_err(MergeError::from)? {
             Some(l) => if hold { held.push(l) },
             None => busy.push(t(format!("对话 {sid} 正在运行"), format!("chat session {sid} is running"))),

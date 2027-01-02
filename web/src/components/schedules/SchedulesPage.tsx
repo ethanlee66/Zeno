@@ -30,6 +30,9 @@ export function SchedulesPage({ engines, onOpenEngines, onOpenTopic, onRunsChang
   const { confirm, dialog } = useConfirm();
   const [editor, setEditor] = useState<{ task: ScheduledTask | null; preset?: SchedulePreset } | null>(null);
 
+  // As it is now: it may have run since the editor was opened.
+  const edited = editor?.task ? tasks?.find((task) => task.id === editor.task?.id) ?? editor.task : null;
+
   const createButton = <Button variant="primary" size="sm" onClick={() => setEditor({ task: null })}><Plus className="h-3.5 w-3.5" />{ts.create}</Button>;
 
   async function askDelete(task: ScheduledTask) {
@@ -84,7 +87,7 @@ export function SchedulesPage({ engines, onOpenEngines, onOpenTopic, onRunsChang
       </div>
       {editor && (
         <ScheduleEditor
-          task={editor.task} preset={editor.preset} now={now} engines={engines} onOpenEngines={onOpenEngines}
+          task={edited} preset={editor.preset} now={now} engines={engines} onOpenEngines={onOpenEngines}
           onSave={save} onClose={() => setEditor(null)}
         />
       )}

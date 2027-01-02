@@ -151,7 +151,7 @@ export function ScheduleEditor({ task, preset, now, engines, onOpenEngines, onSa
             {!isSingleSpace(domains.list) && (
               <Field label={tf.workspace}>
                 <Select<DomainScope>
-                  value={form.domain} onValueChange={(domain) => set({ domain })} disabled={task?.has_topic} aria-label={tf.workspace}
+                  value={form.domain} onValueChange={(domain) => set({ domain })} disabled={task?.has_topic || task?.running} aria-label={tf.workspace}
                   options={[{ value: "all", label: t.common.all }, ...domains.list.map((d) => ({ value: d.id, label: d.label, dotColor: d.color }))]}
                 />
               </Field>

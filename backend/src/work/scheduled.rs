@@ -107,8 +107,8 @@ fn save(root: &Path, body: &Value, now: DateTime<Utc>) -> Done<ScheduledTask> {
         if title.is_empty() { title = clip(&util::clean(prompt.lines().next().unwrap_or_default()), TITLE_MAX_CHARS - 1); }
         if title.chars().count() > TITLE_MAX_CHARS { return refused(root, 400, "schedule_title", &[("max", &TITLE_MAX_CHARS.to_string())]); }
         let domain = match (given("domain"), &old) { (None, Some(t)) => t.domain.clone(), (v, _) => domain_of(root, v.map(s).unwrap_or_default().trim())? };
-        // A topic keeps the workspace it was started in.
-        if old.as_ref().is_some_and(|t| t.domain != domain && chat_log::session_exists(root, &t.session_id)) { return refused(root, 400, "schedule_domain_fixed", &[]); }
+        // A topic keeps the workspace it was started in; the first run stores it only at its end.
+        if old.as_ref().is_some_and(|t| t.domain != domain && (running(root, t) || chat_log::session_exists(root, &t.session_id))) { return refused(root, 400, "schedule_domain_fixed", &[]); }
         let repeat = match (given("repeat"), &old) {
             (None, Some(t)) => t.repeat.clone(),
             (v, _) => match v.and_then(|v| serde_json::from_value::<Repeat>(v.clone()).ok()).filter(Repeat::valid) {

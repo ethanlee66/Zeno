@@ -46,7 +46,10 @@ fn a_change_keeps_the_rest_and_the_next_time_unless_the_time_changed() {
     assert_eq!(next(&change(json!({"repeat": {"kind": "once", "at": "2027-01-04T09:00"}}), later).unwrap()), None, "still switched off");
     assert_eq!(change(json!({"enabled": true}), "2027-01-04T09:00:00+08:00").unwrap_err().1["code"], "schedule_past");
     assert_eq!(next(&change(json!({"enabled": true}), later).unwrap()).as_deref(), Some("2027-01-04T09:00:00+08:00"));
-    // The workspace may change until there is a conversation.
+    // The workspace may change until there is a conversation, or a run that is about to store one.
+    let run = InFlight::claim(r, &t.id).unwrap();
+    assert_eq!(change(json!({"domain": "side"}), later).unwrap_err().1["code"], "schedule_domain_fixed");
+    drop(run);
     assert_eq!(change(json!({"domain": "side"}), later).unwrap().domain, "side");
     seed_chat(r, json!({"id": t.session_id, "domain": "side", "messages": []}));
     assert_eq!(change(json!({"domain": "work"}), later).unwrap_err().1["code"], "schedule_domain_fixed");

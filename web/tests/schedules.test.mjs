@@ -88,6 +88,8 @@ test("a one-off task that is over keeps its time while its text changes, and a n
   assert.equal(form.issueOf({ ...f, time: "09:05" }, NOW, over), "past");
   assert.equal(form.payloadOf({ ...f, date: "2027-01-09" }, NOW, over).enabled, true);
   assert.equal(form.payloadOf({ ...f, kind: "daily" }, NOW, over).enabled, true);
+  // The server may have run it, and switched it off, since the list was read.
+  assert.equal(form.payloadOf({ ...f, date: "2027-01-09" }, NOW, { ...over, enabled: true }).enabled, true);
   const off = task({ enabled: false });
   assert.equal(form.payloadOf({ ...form.formOf(off, NOW), time: "10:00" }, NOW, off).enabled, undefined);
 });
