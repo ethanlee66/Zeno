@@ -100,6 +100,8 @@ function applyThemeColor(color: string): void {
   root.dataset.accent = color;
 }
 
+/** Told of every theme put in place: it also changes with the system, without a new choice. */
+const themeListeners = new Set<() => void>();
 function applyResolvedTheme(resolved: "light" | "dark", prefs: AppearancePrefs): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
@@ -107,6 +109,7 @@ function applyResolvedTheme(resolved: "light" | "dark", prefs: AppearancePrefs):
   applyThemeColor(prefs.logo.tile);
   root.dataset.density = prefs.density;
   root.style.colorScheme = resolved;
+  for (const fn of themeListeners) fn();
 }
 
 let lastSyncedDesktopTheme: ThemeMode | null = null;
@@ -187,12 +190,7 @@ export function rereadAppearance(): void {
 }
 
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
-/** The theme may also change with the system, without a new choice. */
-function subscribeTheme(notify: () => void): () => void {
-  const observer = new MutationObserver(notify);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-  return () => observer.disconnect();
-}
+const subscribeTheme = (fn: () => void) => { themeListeners.add(fn); return () => { themeListeners.delete(fn); }; };
 /** Dark mode, for what is drawn and not styled. */
 export const useIsNight = (): boolean => useSyncExternalStore(subscribeTheme, () => document.documentElement.dataset.theme === "dark", () => false);
 /** The look of Zeno the owner chose. */

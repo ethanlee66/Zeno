@@ -55,16 +55,20 @@ export function useDrawing({ drawn, draggable = true, onStart, onStroke, onDrawn
     g.at = e.timeStamp;
     if (g.length > 5) onStroke({ line: lineFromHand(g.raw), tip: [p.x, p.y] });
   };
-  const onPointerUp = () => {
-    const g = gesture.current;
+  const letGo = () => {
     gesture.current = null;
     onStroke(null);
     setMoved(null);
-    if (g?.kind === "bot" && g.moved && moved) onDrawn(moved);
-    else if (g?.kind === "draw" && g.length > 16) {
+  };
+  const onPointerUp = () => {
+    const g = gesture.current;
+    if (!g) return;
+    letGo();
+    if (g.kind === "bot" && g.moved && moved) onDrawn(moved);
+    else if (g.kind === "draw" && g.length > 16) {
       const line = centred(lineFromHand(g.raw));
       onDrawn({ line, bot: placeBot(line) });
     } else onPoke();
   };
-  return { moved, board: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: onPointerUp, className: "cursor-crosshair touch-none" } };
+  return { moved, board: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: letGo, className: "cursor-crosshair touch-none" } };
 }

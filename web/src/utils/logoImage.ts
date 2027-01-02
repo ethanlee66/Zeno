@@ -10,7 +10,7 @@ let current = "/favicon.svg";
 export const logoImageUrl = (): string => current;
 
 /** Pictures are used outside the page too, so the body goes into them. */
-const markupOf = (style: LogoStyle, id: string, detail: "fine" | "coarse") => logoMarkup(style, id, detail, logoBody(style, detail)?.embedded);
+const markupOf = (style: LogoStyle, id: string, detail: "fine" | "coarse") => logoMarkup(style, id, detail, logoBody(style, detail)?.embedded());
 
 function drawnSvg(style: LogoStyle, inner: string, detail: "fine" | "coarse", viewBox: string, size: number): string {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");

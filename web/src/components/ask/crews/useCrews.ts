@@ -141,16 +141,17 @@ export function useCrews({ sessions, refreshSessions, topics, activeId, onSelect
     onOpenLead: (row) => { setProfile(null); onSelect(row.lead.id); }, onOpenMember: (row, member) => openMember(row, member),
     onEdit: (row, member) => setEditing({ crewId: row.id, memberId: member?.id ?? null }), onDelete: (row) => void remove(row),
   };
-  const editedRow = editing && rows.find((r) => r.id === editing.crewId);
+  // Only what was read can be edited. Once the bot is gone, what was typed for it must not reach another one.
+  const editedRow = editing && rows.find((r) => r.id === editing.crewId && r.crew !== null);
   const editedMember = editedRow?.members.find((m) => m.id === editing?.memberId) ?? null;
+  const editedBot = editing && editedRow && (editedMember || editing.memberId === null) ? { crew: editedRow, member: editedMember } : null;
+  if (editing && !editedBot) setEditing(null);
   return {
     list, chat, lead, page, member, covering, tab, setTab: (next: CrewTab) => setProfile(next === "profile" ? key : null),
     drafted, isDirty: (row: CrewRow) => row.crew !== null && unsaved(row.crew, patches[row.id]) !== null,
     edit, editMember, save, discard: (row: CrewRow) => dropPatch(row.id), saving, openMember, lookOf, talk, toMember: t.toMember,
-    /** The dialog for a bot that is there; null while it is closed, and once a member is gone: what was typed for it must not reach the lead. */
-    editing: editing && editedRow && (editedMember || editing.memberId === null)
-      ? { crew: editedRow, member: editedMember, onClose: () => setEditing(null), onSaved: (crew: Crew) => savedBot(crew, editing.memberId) }
-      : null,
+    /** The dialog for a bot that is there; null while it is closed. */
+    editing: editedBot && { ...editedBot, onClose: () => setEditing(null), onSaved: (crew: Crew) => savedBot(crew, editedMember?.id ?? null) },
     /** The dialog for a new one; null while it is closed. */
     adding: adding && { crew: adding === "lead" ? null : rows.find((r) => r.id === adding.crewId) ?? null, rows, onClose: () => setAdding(null), onLead: (crew: Crew) => void created(crew), onMember: createdMember },
   };

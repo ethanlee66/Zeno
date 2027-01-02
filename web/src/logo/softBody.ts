@@ -8,8 +8,8 @@ export interface SoftLook {
   /** `#rrggbb`. The colour of the tile shines back on the body. */
   skin: string; tile: string;
 }
-/** A body without eyes, in a square picture. `embedded` is for pictures that leave the page. */
-export interface SoftBody { url: string; embedded: string }
+/** A body without eyes, in a square picture. `embedded` draws it once more as text, for pictures that leave the page. */
+export interface SoftBody { url: string; embedded: () => string | null }
 
 /** How a picture lies around the middle of its body: half the width of the body is 1. */
 export const SOFT_PLACE = { x: -1.948, y: -2.226, size: 3.896 } as const;
@@ -48,7 +48,7 @@ function open(): Studio | null {
 let studio: Studio | null | undefined;
 const linear = (hex: string) => hexToRgb(hex).map((v) => (v / 255) ** 2.2);
 
-function photograph({ shape, material, skin, tile }: SoftLook, pixels: number): SoftBody | null {
+function photograph({ shape, material, skin, tile }: SoftLook, pixels: number): string | null {
   // The graphics process may have been restarted since the last picture.
   if (studio === undefined || studio?.gl.isContextLost()) studio = open();
   if (!studio) return null;
@@ -67,11 +67,26 @@ function photograph({ shape, material, skin, tile }: SoftLook, pixels: number): 
   const to = small.getContext("2d")!;
   to.imageSmoothingQuality = "high";
   to.drawImage(canvas, 0, canvas.height - drawn, drawn, drawn, 0, 0, pixels, pixels);
-  const embedded = small.toDataURL("image/png"), bytes = Uint8Array.from(atob(embedded.slice(embedded.indexOf(",") + 1)), (c) => c.charCodeAt(0));
-  return { embedded, url: URL.createObjectURL(new Blob([bytes], { type: "image/png" })) };
+  return small.toDataURL("image/png");
+}
+
+function bodyOf(look: SoftLook, pixels: number): SoftBody | null {
+  const text = photograph(look, pixels);
+  if (!text) return null;
+  const bytes = Uint8Array.from(atob(text.slice(text.indexOf(",") + 1)), (c) => c.charCodeAt(0));
+  return { url: URL.createObjectURL(new Blob([bytes], { type: "image/png" })), embedded: () => photograph(look, pixels) };
 }
 
 const kept = new Map<string, SoftBody>();
+/** Lets go of the picture that was not asked for the longest. One on the page stays: a logo that is put there anew would miss its body. */
+function dropOldest(): void {
+  for (const [key, body] of [...kept]) {
+    kept.delete(key);
+    if (!document.querySelector(`image[href="${body.url}"]`)) { URL.revokeObjectURL(body.url); return; }
+    kept.set(key, body);
+  }
+}
+
 /**
  * The body of Zeno or of a bot as a picture. It is drawn once for each look: shape, material and colours can be anything,
  * and a logo on the page costs no more than an image. null: no WebGL here, so the caller draws a plain body.
@@ -79,15 +94,10 @@ const kept = new Map<string, SoftBody>();
 export function softBody(look: SoftLook, detail: "fine" | "coarse"): SoftBody | null {
   if (typeof document === "undefined") return null;
   const key = `${look.shape} ${look.material} ${look.skin} ${look.tile} ${detail}`;
-  const body = kept.get(key) ?? photograph(look, PIXELS[detail]);
+  const body = kept.get(key) ?? bodyOf(look, PIXELS[detail]);
   if (!body) return null;
-  // The one used longest ago goes first. A page that still shows it keeps its image.
   kept.delete(key);
+  if (kept.size >= KEPT) dropOldest();
   kept.set(key, body);
-  if (kept.size > KEPT) {
-    const [oldest, { url }] = kept.entries().next().value!;
-    kept.delete(oldest);
-    URL.revokeObjectURL(url);
-  }
   return body;
 }

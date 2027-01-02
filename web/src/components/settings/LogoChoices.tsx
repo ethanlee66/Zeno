@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { useT } from "../../i18n";
 import {
   INK_COLORS, LOGO_PRESETS, MATERIAL_KEYS, PERSONALITY_KEYS, PRESET_KEYS, SKIN_COLORS, TILE_COLORS, presetOf, type LogoPersonality, type LogoStyle,
@@ -12,8 +12,8 @@ import { ZenoLogo } from "../ZenoLogo";
 /** The parts of a logo that have a colour, with the colours offered at once. */
 const PARTS = [{ part: "tile", colors: TILE_COLORS }, { part: "ink", colors: INK_COLORS }, { part: "skin", colors: SKIN_COLORS }] as const;
 
-/** Everything about a logo that is picked and not drawn. */
-export function LogoChoices({ logo, onChange, onTry }: {
+/** Everything about a logo that is picked and not drawn. Its many pictures stay as they are while a colour is being dragged. */
+export const LogoChoices = memo(function LogoChoices({ logo, onChange, onTry }: {
   logo: LogoStyle; onChange: (next: LogoStyle) => void;
   /** A colour that is still being dragged. */
   onTry: (next: LogoStyle) => void;
@@ -63,4 +63,4 @@ export function LogoChoices({ logo, onChange, onTry }: {
       </LookRow>
     </LookRows>
   );
-}
+});
