@@ -22,6 +22,16 @@ pub struct TokenUsage {
     pub calls: u32,
 }
 
+/// Live context-window occupancy reported by `claude`'s `get_context_usage` control RPC.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub total_tokens: u64,
+    pub max_tokens: u64,
+    pub percentage: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_threshold: Option<u64>,
+}
+
 fn n(v: &Value) -> u64 { v.as_u64().or_else(|| v.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64)).unwrap_or(0) }
 fn max_n(u: &Value, keys: &[&str]) -> u64 { keys.iter().map(|k| n(&u[*k])).max().unwrap_or(0) }
 

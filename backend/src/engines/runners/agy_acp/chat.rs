@@ -183,6 +183,7 @@ pub fn try_execute_chat_acp(
         num_turns: None,
         cost_usd: None,
         usage,
+        context_usage: None,
         summary: String::new(),
         full_text: String::new(),
         error: None,

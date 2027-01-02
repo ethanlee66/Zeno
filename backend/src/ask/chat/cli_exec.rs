@@ -23,6 +23,13 @@ pub fn execute_chat_streaming(
     {
         return res;
     }
+    if cfg.provider == "claude"
+        && let Some(res) = crate::engines::runners::claude_chat::try_execute_chat_claude(
+            root, cfg, prompt, images, session_id, channels, cancel, steer.clone(), on_event,
+        )
+    {
+        return res;
+    }
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
     let (tx, rx) = std::sync::mpsc::channel::<ChatStreamEvent>();
     let provider = cfg.provider.clone();

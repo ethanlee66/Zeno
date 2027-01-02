@@ -681,14 +681,18 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     }
   }, [onToast, refreshSessions]);
 
-  const decidePermission = useCallback(async (requestId: string, decision: ChatPermissionDecision) => {
+  const decidePermission = useCallback(async (
+    requestId: string,
+    decision: ChatPermissionDecision,
+    extra?: { answers?: Record<string, string>; reason?: string },
+  ) => {
     const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
     const setStatus = (status: AskPermission["status"]) =>
       setMessages((prev) => prev.map((m) => m.permissions?.some((p) => p.request_id === requestId)
         ? { ...m, permissions: m.permissions.map((p) => (p.request_id === requestId ? { ...p, status } : p)) } : m));
     setStatus("deciding");
     try {
-      await decideChatPermission({ session_id: targetSid, request_id: requestId, decision });
+      await decideChatPermission({ session_id: targetSid, request_id: requestId, decision, ...extra });
       void refreshSessions();
     } catch (err) {
       setStatus("expired"); onToast(errMsg(err, askCtlText().approvalFailed), { tone: "error" });

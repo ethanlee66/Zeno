@@ -91,7 +91,10 @@ pub fn build_invocation(
 
     match cfg.provider.as_str() {
         "claude" => {
-            args.extend(runtime::strings(&["-p", "--no-session-persistence", "--output-format", "json", "--mcp-config", &mcp_str, "--strict-mcp-config"]));
+            args.extend(runtime::strings(&["-p", "--no-session-persistence", "--output-format", "json"]));
+            if !super::claude::has_managed_mcp_config() {
+                args.extend(runtime::strings(&["--mcp-config", &mcp_str, "--strict-mcp-config"]));
+            }
             push_opt_flag(&mut args, "--model", model);
             push_opt_flag(&mut args, "--effort", effort);
             args.extend(runtime::strings(&["--permission-mode", "dontAsk", "--permission-prompts", "none"]));
@@ -210,6 +213,7 @@ pub fn execute_with_binding(
     let started = Instant::now();
     let cwd = scope.workdir.as_deref().unwrap_or(root);
     let mut env = cli_env(root);
+    if cfg.provider == "claude" { super::claude::apply_runtime_env(&mut env); }
     if let Some(tok) = run_token { env.insert(crate::data::mcp_binding::ENV_RUN_TOKEN.into(), tok.into()); }
     // Background runs never inherit a chat actor marker (it would give their MCP server the chat tool subset).
     let stripped: Vec<&str> = STRIPPED_ENV.iter().copied().chain([

@@ -95,19 +95,60 @@ pub const STEER_IDLE_CLOSE: Duration = Duration::from_secs(2);
 pub struct ClaudeSteerPipe { pub(crate) stdin: runtime::LiveStdin, state: std::sync::Mutex<SteerPipeState> }
 
 #[derive(Default)]
-struct SteerPipeState { written: Vec<String>, acked: std::collections::HashSet<String>, saw_result: bool, last_line: Option<Instant> }
+struct SteerPipeState {
+    written: Vec<String>,
+    acked: std::collections::HashSet<String>,
+    saw_result: bool,
+    last_line: Option<Instant>,
+    pooled: bool,
+    pooled_closed: bool,
+    queued: Vec<(String, String)>,
+}
 
 impl ClaudeSteerPipe {
     fn state(&self) -> std::sync::MutexGuard<'_, SteerPipeState> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
-    /// One stream-json user message on the live stdin; false = stdin already closed (nothing written).
+    /// Routes subsequent `send` calls into the in-memory queue drained by the resident `claude_pool` turn loop.
+    pub fn enable_pooled(&self) {
+        let mut st = self.state();
+        st.pooled = true;
+        st.pooled_closed = false;
+    }
+    /// Restores direct `LiveStdin` mode when falling back from the resident pool to a one-shot CLI run.
+    pub fn disable_pooled(&self) {
+        let mut st = self.state();
+        st.pooled = false;
+        st.pooled_closed = false;
+    }
+    /// Drains steers queued while running on the resident pool.
+    pub fn take_queued(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.state().queued)
+    }
+    /// Records that a queued steer was echoed back by the CLI (`isReplay: true`).
+    pub fn mark_acked(&self, id: &str) {
+        if !id.is_empty() { self.state().acked.insert(id.to_string()); }
+    }
+    /// Marks the pooled pipe closed so late steers are deferred rather than queued into a finished turn.
+    pub fn close_pooled(&self) {
+        self.state().pooled_closed = true;
+    }
+    /// One stream-json user message on the live stdin (or queued for the resident pool); false = already closed.
     pub fn send(&self, id: &str, text: &str) -> bool {
         let mut st = self.state();
+        if st.pooled {
+            if st.pooled_closed { return false; }
+            st.queued.push((id.into(), text.into()));
+            st.written.push(id.into());
+            return true;
+        }
         let line = format!("{}\n", json!({"type": "user", "uuid": id, "message": {"role": "user", "content": [{"type": "text", "text": not_a_command(text)}]}}));
         if !self.stdin.lock().write(&line) { return false; }
         st.written.push(id.into());
         true
     }
-    pub fn is_closed(&self) -> bool { let _st = self.state(); self.stdin.lock().is_closed() }
+    pub fn is_closed(&self) -> bool {
+        let st = self.state();
+        if st.pooled { st.pooled_closed } else { self.stdin.lock().is_closed() }
+    }
     /// Written steers the CLI never acknowledged (meaningful once the run is over).
     pub fn undelivered(&self) -> Vec<String> {
         let st = self.state();

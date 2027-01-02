@@ -75,7 +75,7 @@ fn private_empty_dir() -> Result<tempfile::TempDir> {
 #[allow(clippy::too_many_arguments)]
 fn cli_shot(
     root: &Path, cfg: &BrainConfig, provider: &str, need: Need, prompt: &str, effort: &str, session: Session,
-    extra_args: bool, max_timeout: u64, ctl: &RunControl,
+    extra_args: bool, max_timeout: u64, json_schema: Option<&str>, ctl: &RunControl,
 ) -> Result<CliRunResult> {
     let requested = if !cfg.binary.trim().is_empty() { cfg.binary.trim() } else { providers::spec(provider).map_or(provider, |p| p.default_binary) };
     let binary = providers::resolve_binary(root, requested).ok_or_else(|| format!("未找到 CLI 可执行文件：{requested}"))?;
@@ -108,10 +108,12 @@ fn cli_shot(
     let timeout = cfg.timeout_seconds.clamp(max_timeout.min(30), max_timeout);
     let eff = if effort.trim().is_empty() { cfg.effort.trim() } else { effort.trim() };
     let inv = sandbox::sandbox_args(root, provider, cfg, &need, &SandboxSpec {
-        binary: &binary, prompt, effort: eff, timeout, session, extra_args: extra_args && provider == "agy", cwd: &cwd, secrets: &secrets, host: &host,
+        binary: &binary, prompt, effort: eff, timeout, session, extra_args: extra_args && provider == "agy", cwd: &cwd, secrets: &secrets, json_schema, host: &host,
     })?;
     let (preview, started) = (providers::invocation_preview(&inv.args, prompt), Instant::now());
-    let out = runtime::run_controlled(root, &inv.args, timeout as f64, Some(&cwd), Some(&inv.stdin), &providers::cli_env(root), providers::STRIPPED_ENV, ctl);
+    let mut env = providers::cli_env(root);
+    if provider == "claude" { providers::apply_claude_runtime_env(&mut env); }
+    let out = runtime::run_controlled(root, &inv.args, timeout as f64, Some(&cwd), Some(&inv.stdin), &env, providers::STRIPPED_ENV, ctl);
     drop(inv.settings);
     let cancelled = out.code == runtime::CANCELLED_EXIT_CODE && ctl.cancel.is_some_and(|c| c());
     let mut parsed = providers::parse_output_full(provider, out.code, &out.stdout, &out.stderr);
@@ -125,7 +127,7 @@ pub(crate) fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunR
     let preview = format!("fast_brain {} {}", fb.provider, fast::effective_model(fb));
     let base = |ok, exit_code| CliRunResult {
         ok, exit_code, duration_seconds: 0.0, resolved_model: String::new(), conversation_id: String::new(), num_turns: None,
-        cost_usd: None, usage: Default::default(), summary: String::new(), full_text: String::new(), error: None, error_code: None,
+        cost_usd: None, usage: Default::default(), context_usage: None, summary: String::new(), full_text: String::new(), error: None, error_code: None,
         command_preview: preview.clone(), cancelled: false, engine: "fast_brain",
     };
     let mut res = match fast::complete_chat(root, fb, FAST_SYSTEM, &[fast::ChatTurnMessage::user(prompt)], &[]) {
@@ -145,11 +147,25 @@ pub fn single(root: &Path, cfg: &BrainConfig, prompt: &str, effort_override: &st
     single_within(root, cfg, prompt, effort_override, session, 120)
 }
 
+/// [`single`] with a JSON Schema enforced by `claude --json-schema` (`structured_output`). Other providers run as normal.
+pub fn single_json(root: &Path, cfg: &BrainConfig, prompt: &str, effort_override: &str, session: Session, schema: &serde_json::Value) -> Result<CliRunResult> {
+    let schema_str = serde_json::to_string(schema).map_err(|e| format!("序列化 JSON Schema 失败：{e}"))?;
+    match plan(root, cfg, Need::Text) {
+        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort_override, session, true, 120, Some(&schema_str), &RunControl::default()),
+        Engine::FastBrain => {
+            let mut cfg = cfg.clone();
+            cfg.fast_brain.timeout_seconds = cfg.fast_brain.timeout_seconds.min(120);
+            Ok(fast_shot(root, &cfg, prompt))
+        }
+        Engine::Unsupported(why) => Err(why),
+    }
+}
+
 /// [`single`] with its own time cap (`max_timeout` seconds, at least 10), for callers on a total time budget.
 pub fn single_within(root: &Path, cfg: &BrainConfig, prompt: &str, effort_override: &str, session: Session, max_timeout: u64) -> Result<CliRunResult> {
     let max_timeout = max_timeout.max(10);
     match plan(root, cfg, Need::Text) {
-        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort_override, session, true, max_timeout, &RunControl::default()),
+        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort_override, session, true, max_timeout, None, &RunControl::default()),
         Engine::FastBrain => {
             let mut cfg = cfg.clone();
             cfg.fast_brain.timeout_seconds = cfg.fast_brain.timeout_seconds.min(max_timeout);
@@ -168,7 +184,7 @@ pub fn run(root: &Path, cfg: &BrainConfig, prompt: &str) -> Result<CliRunResult>
 /// request cannot be interrupted.
 pub fn run_with(root: &Path, cfg: &BrainConfig, prompt: &str, effort: &str, ctl: &RunControl) -> Result<CliRunResult> {
     match plan(root, cfg, Need::Text) {
-        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort, Session::Off, false, 300, ctl),
+        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort, Session::Off, false, 300, None, ctl),
         Engine::FastBrain => Ok(fast_shot(root, cfg, prompt)),
         Engine::Unsupported(why) => Err(why),
     }
@@ -182,7 +198,7 @@ pub fn readonly(root: &Path, cfg: &BrainConfig, prompt: &str, effort: &str, read
         Engine::FastBrain | Engine::Unsupported(_) => return Err(format!("{UNSUPPORTED}: {} / {}", cfg.mode, cfg.provider)),
     };
     let read_dir = crate::base::util::canonicalize(read_dir).map_err(|e| format!("验收目录不可用：{e}"))?;
-    cli_shot(root, cfg, provider, Need::ReadOnly(&read_dir), prompt, effort, Session::Off, false, max_timeout.max(30), &RunControl::default())
+    cli_shot(root, cfg, provider, Need::ReadOnly(&read_dir), prompt, effort, Session::Off, false, max_timeout.max(30), None, &RunControl::default())
 }
 
 pub fn text_of(res: CliRunResult) -> Result<String> {
@@ -322,6 +338,22 @@ mod tests {
         for args in [&text_args, &ro] {
             assert!(args.iter().all(|a| !a.contains("allowedTools") && !a.contains("dangerously") && !a.starts_with("--mcp-config") && !a.contains("--resume")), "{args:?}");
         }
+    }
+
+    #[test]
+    fn claude_single_json_passes_schema_and_reads_structured_output() {
+        let root = util::test_root();
+        let r = root.path();
+        let reply = r#"{"type":"result","is_error":false,"result":"","structured_output":{"adds":[],"updates":[],"completes":[],"summary":"all clear"},"session_id":"sj1"}"#;
+        let (bin, log) = argv_logger(r, "fake-claude-schema.sh", reply);
+        let cfg = BrainConfig { provider: "claude".into(), binary: bin.to_string_lossy().into(), ..Default::default() };
+        let schema = json!({"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]});
+        let res = single_json(r, &cfg, "triage", "low", Session::Off, &schema).unwrap();
+        assert!(res.ok, "{:?}", res.error);
+        let parsed: serde_json::Value = serde_json::from_str(&res.full_text).unwrap();
+        assert_eq!(parsed["summary"], "all clear");
+        let args = args_of(&log);
+        assert!(has_pair(&args, "--json-schema", &schema.to_string()), "{args:?}");
     }
 
     #[test]

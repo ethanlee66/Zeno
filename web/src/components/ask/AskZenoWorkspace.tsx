@@ -37,6 +37,7 @@ import { NewBotDialog } from "./crews/NewBotDialog";
 import { useCrews } from "./crews/useCrews";
 import { engineSupportsLiveSteer } from "./engineDisplay";
 import { EnginePicker } from "./EnginePicker";
+import { ContextUsagePill } from "./ContextUsagePill";
 import { SessionSidebar, SessionSwitcher } from "./SessionRail";
 import { AskVoiceComposerBridge } from "../voice/VoiceControls";
 import { isThreadMessage, queuedMessage, sessionLabel } from "./askModelHelpers";
@@ -359,7 +360,7 @@ export function AskZenoWorkspace({
       draftReply: (text) => L().draftReply(text),
       editMessage: (id) => L().startMessageEdit(id),
       retryLast: () => L().retryLast(),
-      decidePermission: (requestId, decision) => L().decidePermission(requestId, decision),
+      decidePermission: (requestId, decision, extra) => L().decidePermission(requestId, decision, extra),
       updateDraft: (next) => L().updateDraft(next),
       stopBackgroundRun: (messageId, runSessionId) => L().stopBackgroundRun(messageId, runSessionId),
       openBrainSettings: () => L().openBrainSettings(),
@@ -375,17 +376,21 @@ export function AskZenoWorkspace({
     };
   }, [canOpenMsg, domains, share.toggle, openImage]);
 
+  const latestContextUsage = [...sessionMessages].reverse().find((m) => m.role === "assistant" && m.status !== "running")?.contextUsage;
   const composerShared = {
     value: input, onChange: setInput, onSubmit: submitCurrentInput, onStop: stopStreaming, actionOf,
     edit, onCancelEdit: cancelEdit, onEditLast: editLastQueued,
     streaming, placeholder: !dock.step || dock.collapsed ? (crews.chat ? tt.crews.toLead : t.composer.placeholder) : dock.step.kind === "plan" ? t.plan.placeholder : t.choice.ownWordsPlaceholder, inputRef: composerRef,
     attachments, onAddFiles: addFiles, onRemoveAttachment: removeAttachment,
     enginePicker: (
-      <EnginePicker
-        engines={engines} value={enginePref} onChange={chooseEnginePref} onOpen={() => void refreshEngines()} disabled={streaming}
-        chatPermissionMode={chatPermissionMode} savingPermissionMode={savingPermissionMode}
-        onSelectPermissionMode={(next) => void handleSelectChatPermissionMode(next)} onOpenBrainSettings={openBrainSettings}
-      />
+      <>
+        <EnginePicker
+          engines={engines} value={enginePref} onChange={chooseEnginePref} onOpen={() => void refreshEngines()} disabled={streaming}
+          chatPermissionMode={chatPermissionMode} savingPermissionMode={savingPermissionMode}
+          onSelectPermissionMode={(next) => void handleSelectChatPermissionMode(next)} onOpenBrainSettings={openBrainSettings}
+        />
+        <ContextUsagePill usage={latestContextUsage} />
+      </>
     ),
     // Not while something hides this composer, and per session: a recording never ends up in another input.
     rightExtra: !covered && (

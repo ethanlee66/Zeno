@@ -174,6 +174,8 @@ pub(super) struct TurnState {
     pub(super) spawns: Vec<SpawnItem>,
     /// Native CLI/runner session handle established or refreshed by this turn.
     pub(super) native_handle: Option<NativeHandle>,
+    /// Live context-window occupancy snapshot reported at the end of a pooled Claude turn.
+    pub(super) context_usage: Option<providers::ContextUsage>,
 }
 
 impl TurnCtx {
@@ -545,7 +547,8 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
         role: "assistant".into(), content: reply_text.clone(), at: ts.clone(),
         engine: Some(st.engine_used.clone()), model: Some(st.model_used.clone()), tool_calls: st.tools_used, thoughts: st.trace.thoughts,
         drafts: st.drafts_created.clone(), images: images.clone(),
-        duration_seconds: Some(duration_seconds), cancelled: st.cancelled, error: st.error.clone(), error_code: st.error_code.clone(), usage: turn_usage.clone(),
+        duration_seconds: Some(duration_seconds), cancelled: st.cancelled, error: st.error.clone(), error_code: st.error_code.clone(),
+        usage: turn_usage.clone(), context_usage: st.context_usage.clone(),
         channel: Some(ctx.origin_channel), event_domain, run_id: spawn_run, spawns: st.spawns.clone(), ..Default::default()
     };
     let effective_native = if st.engine_used == "fast_brain" || ctx.scoped_history {
@@ -601,6 +604,7 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
     if !st.spawns.is_empty() { (done["run_id"], done["spawns"]) = (json!(st.run_id), json!(st.spawns)); }
     if !thoughts_done.is_empty() { done["thoughts"] = json!(thoughts_done); }
     if let Some(u) = turn_usage { done["usage"] = json!(u); }
+    if let Some(cu) = &st.context_usage { done["context_usage"] = json!(cu); }
     emit("done", done);
     Ok(compaction_due)
 }

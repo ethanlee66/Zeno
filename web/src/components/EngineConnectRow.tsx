@@ -1,4 +1,4 @@
-import { Loader2 } from "lucide-react";
+import { ExternalLink, Loader2 } from "lucide-react";
 import { useT } from "../i18n";
 import type { EngineConnection } from "../types";
 import { ProviderIcon } from "./ask/engineDisplay";
@@ -18,6 +18,17 @@ function NextStep({ engine, step, name, onAct }: {
       <>
         <Loader2 className="h-3.5 w-3.5 animate-spin text-stone-400" aria-hidden="true" />
         <span className="text-xs text-stone-500">{engine.running === "installing" ? t.downloading : t.signingIn}</span>
+        {engine.running === "signing_in" && engine.auth_url && (
+          <a
+            href={engine.auth_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-stone-700 underline underline-offset-2 transition hover:text-stone-900"
+          >
+            <span>{t.openSignInPage}</span>
+            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+          </a>
+        )}
         <Button variant="ghost" size="xs" onClick={() => onAct(true)}>{t.cancel}</Button>
       </>
     );

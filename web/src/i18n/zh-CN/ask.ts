@@ -322,6 +322,14 @@ const ask = {
     deny: "拒绝",
     allowSession: "本次对话允许",
     allowOnce: "允许一次",
+    submitAnswers: "提交回答",
+    skipQuestion: "跳过",
+    customAnswerPlaceholder: "或输入自定义回答…",
+  },
+  contextUsage: {
+    label: (pct: number) => `上下文已用 ${pct}%`,
+    detail: (used: string, max: string, pct: number) => `上下文窗口：${used} / ${max} tokens (${pct}%)`,
+    autoCompact: (threshold: string) => `自动压缩阈值：${threshold} tokens`,
   },
   draft: {
     channel: { wechat: "微信", feishu: "飞书", slack: "Slack", other: "其他渠道" },

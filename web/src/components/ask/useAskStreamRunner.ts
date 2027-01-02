@@ -195,6 +195,7 @@ export function useAskStreamRunner({
           status: "done",
           content: typeof ev.data.full_text === "string" ? ev.data.full_text : cur.content,
           engine: ev.data.engine, model: ev.data.model, durationSeconds: ev.data.duration_seconds, usage: ev.data.usage,
+          contextUsage: ev.data.context_usage ?? cur.contextUsage,
           images: ev.data.images?.length ? ev.data.images : cur.images,
           thoughts: ev.data.thoughts?.length ? ev.data.thoughts : cur.thoughts,
           drafts: ev.data.drafts?.length ? upsertById(cur.drafts, ev.data.drafts) : cur.drafts,

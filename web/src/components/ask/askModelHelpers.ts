@@ -2,7 +2,7 @@ import { tr } from "../../i18n";
 import type {
   ActionProposal, ChatActiveRun, ChatAttachmentMeta, ChatQueueItem,
   ChatPermissionMode, ChatPermissionRequestEvent, ChatPermissionStatus, ChatQueue, ChatRecord, ChatRunOrigin,
-  ChatSession, ChatSessionSummary, ChatSteerStatus, ChatThoughtRecord, ChatToolRecord, DomainScope, Draft,
+  ChatSession, ChatSessionSummary, ChatSteerStatus, ChatThoughtRecord, ChatToolRecord, ContextUsage, DomainScope, Draft,
   ReplyImage, SpawnItem, TaskGroupView, TokenUsage,
 } from "../../types";
 import { bareToolName } from "../../legacy";
@@ -24,7 +24,7 @@ export interface AskMessage {
   attachments?: AskAttachment[]; images?: ReplyImage[]; engine?: string; model?: string; chatPermissionMode?: ChatPermissionMode;
   toolCalls?: ChatToolRecord[]; thoughts?: ChatThoughtRecord[]; proposals?: ActionProposal[]; drafts?: Draft[]; permissions?: AskPermission[];
   taskGroups?: TaskGroupView[];
-  durationSeconds?: number; usage?: TokenUsage; status: "running" | "done" | "error"; errorText?: string; errorCode?: string;
+  durationSeconds?: number; usage?: TokenUsage; contextUsage?: ContextUsage; status: "running" | "done" | "error"; errorText?: string; errorCode?: string;
   busySessionId?: string; channel?: string; eventKind?: string; eventDomain?: string; eventRef?: string;
   steers?: AskSteer[];
   origin?: ChatRunOrigin; runDomain?: DomainScope;
@@ -183,7 +183,7 @@ const seqOf = (s: ChatSession, m: ChatRecord, idx: number) => m.seq ?? (s.archiv
 const recordToMessage = (s: ChatSession, m: ChatRecord, idx: number): AskMessage => ({
   id: `${s.id}-${seqOf(s, m, idx)}`, seq: seqOf(s, m, idx), editable: m.editable || undefined, role: m.role, content: m.content, at: m.at, attachments: toAskAttachments(s.id, m.attachments), images: m.images?.length ? m.images : undefined, engine: m.engine, model: m.model,
   toolCalls: m.tool_calls, thoughts: m.thoughts?.length ? m.thoughts : undefined, proposals: m.proposals, drafts: m.drafts?.length ? m.drafts : undefined, taskGroups: m.task_groups?.length ? m.task_groups : undefined,
-  durationSeconds: m.duration_seconds, usage: m.usage, channel: m.channel, eventKind: m.event_kind, eventDomain: m.event_domain, eventRef: m.event_ref,
+  durationSeconds: m.duration_seconds, usage: m.usage, contextUsage: m.context_usage, channel: m.channel, eventKind: m.event_kind, eventDomain: m.event_domain, eventRef: m.event_ref,
   runId: m.run_id, spawns: m.spawns?.length ? m.spawns : undefined,
   status: m.error ? "error" : "done", errorText: m.error || undefined, errorCode: m.error_code || undefined,
 });

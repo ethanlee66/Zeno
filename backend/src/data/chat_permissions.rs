@@ -46,7 +46,12 @@ struct RequestBody { nonce: Option<String>, session: Option<String>, tool_name: 
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct DecideBody { session_id: Option<String>, request_id: Option<String>, decision: Option<String> }
+struct DecideBody {
+    session_id: Option<String>,
+    request_id: Option<String>,
+    decision: Option<String>,
+    answers: Option<Value>,
+}
 
 struct Run {
     session: String,
@@ -60,7 +65,18 @@ struct Run {
 }
 
 /// `shown` is the `permission_request` payload, so a device that missed the stream can still list the request.
-struct Pending { nonce: String, session: String, allow_session_available: bool, decision: Option<Decision>, shown: Value, since: Instant }
+struct Pending {
+    nonce: String,
+    session: String,
+    tool_use_id: String,
+    is_ask_question: bool,
+    allow_session_available: bool,
+    cancelled: bool,
+    decision: Option<Decision>,
+    answers: Option<Value>,
+    shown: Value,
+    since: Instant,
+}
 
 #[derive(Default)]
 struct State { runs: HashMap<String, Run>, pending: HashMap<String, Pending>, rules: HashMap<String, Vec<SessionRule>> }
@@ -160,6 +176,7 @@ fn classify(tool: &str, input: &Value, work_dirs: &[PathBuf], secrets: &[String]
             item("访问网页", url, (!host.is_empty()).then_some(SessionRule::WebHost(host)), "本次对话允许此网站")
         }
         "WebSearch" => item("联网搜索", s(&input["query"]), Some(SessionRule::WebSearch), "本次对话允许联网搜索"),
+        "AskUserQuestion" => item("需要你的选择", String::new(), None, ""),
         other => item("调用工具", format!("{other} {}", serde_json::to_string(input).unwrap_or_default()), None, ""),
     }
 }
@@ -209,6 +226,21 @@ impl Broker {
         self.cv.notify_all();
     }
 
+    /// Expires a pending approval when the CLI cancels the underlying `can_use_tool` control request.
+    pub fn cancel_tool_use(&self, nonce: &str, tool_use_id: &str) {
+        if nonce.is_empty() || tool_use_id.is_empty() { return; }
+        let mut st = self.state.lock().unwrap();
+        let mut changed = false;
+        for p in st.pending.values_mut() {
+            if p.nonce == nonce && p.tool_use_id == tool_use_id && p.decision.is_none() {
+                p.cancelled = true;
+                changed = true;
+            }
+        }
+        drop(st);
+        if changed { self.cv.notify_all(); }
+    }
+
     pub fn request(&self, body: &Value) -> Value {
         let req: RequestBody = serde_json::from_value(body.clone()).unwrap_or_default();
         let (nonce, session, tool) = (req.nonce.unwrap_or_default(), req.session.unwrap_or_default(), req.tool_name.unwrap_or_default());
@@ -218,7 +250,7 @@ impl Broker {
         let mut st = self.state.lock().unwrap();
         let Some(run) = st.runs.get_mut(&nonce) else { return deny("未知或已结束的对话运行") };
         if run.session != session { return deny("会话不匹配"); }
-        if tool_use_id.is_empty() || !run.seen_tool_use.insert(tool_use_id) { return deny("重复或无效的工具调用 ID"); }
+        if tool_use_id.is_empty() || !run.seen_tool_use.insert(tool_use_id.clone()) { return deny("重复或无效的工具调用 ID"); }
         let c = classify(&tool, &input, &run.work_dirs, &run.secrets);
         let (sink, cancel, remote) = (run.sink.clone(), run.cancel.clone(), run.remote.clone());
         if c.rule.as_ref().is_some_and(|rule| st.rules.get(&session).is_some_and(|r| r.contains(rule))) {
@@ -226,11 +258,20 @@ impl Broker {
         }
         let Some(sink) = sink else { return deny(NON_INTERACTIVE_MESSAGE) };
         let request_id = random_hex();
-        let shown = json!({
+        let mut shown = json!({
             "request_id": request_id, "tool": tool, "title": c.title, "full_input": c.full_input,
             "allow_session_available": c.rule.is_some(), "allow_session_label": c.rule_label, "expires_in_seconds": self.timeout.as_secs(),
         });
-        st.pending.insert(request_id.clone(), Pending { nonce: nonce.clone(), session: session.clone(), allow_session_available: c.rule.is_some(), decision: None, shown: shown.clone(), since: Instant::now() });
+        let is_ask_question = tool == "AskUserQuestion" && input["questions"].as_array().is_some_and(|a| !a.is_empty());
+        if is_ask_question {
+            shown["kind"] = json!("ask_user_question");
+            shown["questions"] = input["questions"].clone();
+        }
+        st.pending.insert(request_id.clone(), Pending {
+            nonce: nonce.clone(), session: session.clone(), tool_use_id, is_ask_question,
+            allow_session_available: c.rule.is_some(), cancelled: false,
+            decision: None, answers: None, shown: shown.clone(), since: Instant::now(),
+        });
         drop(st);
 
         let sent = sink.send("permission_request", shown);
@@ -238,22 +279,34 @@ impl Broker {
         let (started, mut st) = (Instant::now(), self.state.lock().unwrap());
         let outcome = loop {
             if !sent { break Err("对话连接已断开"); }
-            if let Some(d) = st.pending.get(&request_id).and_then(|p| p.decision) { break Ok(d); }
+            if let Some(p) = st.pending.get(&request_id) {
+                if let Some(d) = p.decision { break Ok(d); }
+                if p.cancelled { break Err("工具调用已取消"); }
+            }
             if !st.runs.contains_key(&nonce) { break Err("对话已结束"); }
             if cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) { break Err("主人已停止本次对话"); }
             let elapsed = started.elapsed();
             if elapsed >= self.timeout { break Err("超时未审批，已自动拒绝"); }
             st = self.cv.wait_timeout(st, (self.timeout - elapsed).min(Duration::from_millis(500))).unwrap().0;
         };
-        st.pending.remove(&request_id);
+        let answers = st.pending.remove(&request_id).and_then(|p| p.answers);
         if outcome == Ok(Decision::AllowSession) && let Some(rule) = c.rule {
             let rules = st.rules.entry(session.clone()).or_default();
             if !rules.contains(&rule) { rules.push(rule); }
         }
         drop(st);
         let (status, answer) = match outcome {
-            Ok(Decision::Deny) => ("deny", deny("主人拒绝了此操作")),
-            Ok(d) => (d.as_str(), allow(&input)),
+            Ok(Decision::Deny) => {
+                let msg = if is_ask_question { "主人跳过了此问题" } else { "主人拒绝了此操作" };
+                ("deny", deny(msg))
+            }
+            Ok(d) => {
+                let mut updated = input.clone();
+                if is_ask_question && let Some(ans) = answers.filter(Value::is_object) && let Some(obj) = updated.as_object_mut() {
+                    obj.insert("answers".into(), ans);
+                }
+                (d.as_str(), allow(&updated))
+            }
             Err(reason) => ("expired", deny(reason)),
         };
         sink.send("permission_resolved", json!({"request_id": request_id, "decision": status}));
@@ -272,7 +325,12 @@ impl Broker {
         if p.session != session || !st.runs.contains_key(&p.nonce) { return err(403, "会话不匹配或对话已结束"); }
         if p.decision.is_some() { return err(409, "该审批请求已处理"); }
         if decision == Decision::AllowSession && !p.allow_session_available { return err(400, "该操作不支持「本次对话允许」"); }
+        if p.is_ask_question && decision == Decision::AllowOnce {
+            let has_answers = req.answers.as_ref().and_then(Value::as_object).is_some_and(|m| !m.is_empty());
+            if !has_answers { return err(400, "请先选择或填写回答后再提交"); }
+        }
         p.decision = Some(decision);
+        p.answers = req.answers.filter(Value::is_object);
         drop(guard);
         self.cv.notify_all();
         (200, json!({"ok": true, "request_id": request_id, "decision": decision.as_str()}))
@@ -420,5 +478,39 @@ mod tests {
         for (path, want) in [(home.join(".ssh/id_rsa"), true), (PathBuf::from("/w/repo/.env.local"), true), (PathBuf::from("/w/repo/sub/.netrc"), true), (PathBuf::from("/w/repo/src/env.rs"), false)] {
             assert_eq!(is_secret_path(&path, &pats), want, "{path:?}");
         }
+    }
+
+    #[test]
+    fn ask_user_question_and_cancel_tool_use_round_trip() {
+        let (broker, sink, guard, _dir) = setup(2000);
+        let q_input = json!({
+            "questions": [{
+                "question": "Pick DB",
+                "options": [{"label": "SQLite"}, {"label": "Postgres"}],
+                "multiSelect": false
+            }]
+        });
+        let (before, b) = (sink.events.lock().unwrap().len(), broker.clone());
+        let body = req(&guard.nonce, "AskUserQuestion", q_input, "q1");
+        let h = std::thread::spawn(move || b.request(&body));
+        let ev = wait_request(&sink, before);
+        assert_eq!((&ev["kind"], &ev["questions"][0]["question"]), (&json!("ask_user_question"), &json!("Pick DB")));
+        // Bare allow_once without answers (e.g. from older mobile client) is rejected.
+        assert_eq!(broker.decide(&json!({"session_id": "s1", "request_id": ev["request_id"], "decision": "allow_once"})).0, 400);
+        let (code, _) = broker.decide(&json!({
+            "session_id": "s1", "request_id": ev["request_id"], "decision": "allow_once",
+            "answers": {"Pick DB": "SQLite"},
+        }));
+        assert_eq!(code, 200);
+        let out = h.join().unwrap();
+        assert_eq!((&out["behavior"], &out["updatedInput"]["answers"]["Pick DB"]), (&json!("allow"), &json!("SQLite")));
+
+        let (before, b) = (sink.events.lock().unwrap().len(), broker.clone());
+        let body = req(&guard.nonce, "Bash", json!({"command": "ls"}), "c1");
+        let h = std::thread::spawn(move || b.request(&body));
+        let _ev = wait_request(&sink, before);
+        broker.cancel_tool_use(&guard.nonce, "c1");
+        let out = h.join().unwrap();
+        assert!(out["behavior"] == "deny" && s(&out["message"]).contains("取消") && has_resolved(&sink, "expired"));
     }
 }
