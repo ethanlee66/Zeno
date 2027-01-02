@@ -31,6 +31,8 @@ export interface SidebarRailProps {
   askUnread?: number;
   /** An agent finished a to-do and its reply is neither opened nor on the list in view. */
   todoUnread?: boolean;
+  /** When an agent last finished something, in ms. */
+  finishedAt?: number;
   syncing?: boolean;
   health?: ZenoHealth | null;
   updateState?: ZenoUpdateState | null;
@@ -48,7 +50,7 @@ const RAIL_BTN = "relative flex size-9 shrink-0 items-center justify-center roun
 export function SidebarRail({
   shown, activeView, onViewChange, activeSegment, onSegmentChange, domainScope, onDomainScopeChange,
   domainCounts, openCount, snoozedCount, doneCount,
-  askRunning = 0, askNeedsApproval = false, askUnread = 0, todoUnread = false,
+  askRunning = 0, askNeedsApproval = false, askUnread = 0, todoUnread = false, finishedAt,
   syncing, health, updateState, rulesDirty, reminders, onSearch, onOpenSettings, onExpand,
   desktopPlatform, desktopFullScreen,
 }: SidebarRailProps) {
@@ -102,7 +104,7 @@ export function SidebarRail({
             aria-label={ts.expand}
             className="flex size-9 items-center justify-center rounded-xl transition hover:bg-pill active:scale-[0.95]"
           >
-            <ZenoLogo size={26} busy={Boolean(syncing)} sign={brandSign(askNeedsApproval, hasAlerts)} brief sleepy expressive paused={!shown} />
+            <ZenoLogo size={32} busy={Boolean(syncing)} sign={brandSign(askNeedsApproval, hasAlerts)} brief signFirst finishedAt={finishedAt} sleepy expressive paused={!shown} />
           </button>
         </Tooltip>
         <Tooltip content={ts.expand} side="right">

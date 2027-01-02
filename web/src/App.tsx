@@ -29,7 +29,7 @@ import { hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isPlainS
 import { errMsg, readJsonStorage, writeJsonStorage } from "./utils/common";
 import { logoImageUrl } from "./utils/logoImage";
 import { useReplySeen } from "./utils/replySeen";
-import { hasUnseenTodoReply, isSessionRunning, isSnoozedNow, type AttentionKind } from "./utils/todoMeta";
+import { hasUnseenTodoReply, isSessionRunning, isSnoozedNow, lastFinishedAt, type AttentionKind } from "./utils/todoMeta";
 import type { ToastOptions } from "./utils/toast";
 
 const AskZenoDrawer = lazyPart(() => import("./components/AskZenoDrawer"), "AskZenoDrawer");
@@ -444,6 +444,7 @@ export default function App() {
           askRunning={askController.sessions.filter((s) => (s.id === askController.sessionId && !askController.isNewDraft ? askController.streaming || s.running : s.running)).length + (askController.isNewDraft && askController.streaming ? 1 : 0) + askController.topics.children.filter((c) => isWorking(c.state)).length}
           askNeedsApproval={askController.sessions.some((s) => s.pending_permission) || askController.topics.children.some((c) => c.state === "needs_owner")}
           askUnread={askController.unreadIds.size + askController.topics.children.filter((c) => c.unseen).length} todoUnread={todoUnread}
+          finishedAt={lastFinishedAt(data, askController.topics.children, askController.sessions.filter((s) => !s.running && askController.unreadIds.has(s.id)))}
           syncTime={status?.sync_status.last_sync_at ?? undefined}
           syncing={syncing || statusBusy || askController.streaming || askController.sessions.some((s) => s.running)}
           feishuRunning={feishuDaemon?.running} health={status?.health} updateState={updateState}

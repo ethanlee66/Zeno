@@ -124,15 +124,20 @@ function RunCost({ m }: { m: AskMessage }) {
   );
 }
 
-export function InteractiveZenoButton({ size, busy, label, className, glow, logoClassName }: {
-  size: number; busy: boolean; label: string; className: string; glow?: boolean; logoClassName?: string;
+/** It greets once, not each time a new thread is opened. */
+let greeted = false;
+const markGreeted = () => { greeted = true; };
+
+export function InteractiveZenoButton({ size, busy, label, className, glow, greets = false, logoClassName }: {
+  size: number; busy: boolean; label: string; className: string; glow?: boolean; greets?: boolean; logoClassName?: string;
 }) {
+  const [greeting] = useState(() => greets && !greeted);
   const [hovered, setHovered] = useState(false);
   const [poke, setPoke] = useState(0);
   return (
-    <button type="button" onClick={() => setPoke((n) => n + 1)} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} aria-label={label} className={className}>
+    <button ref={greeting ? markGreeted : undefined} type="button" onClick={() => setPoke((n) => n + 1)} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} aria-label={label} className={className}>
       {glow && <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(circle,rgba(246,206,130,0.28)_0%,rgba(246,206,130,0)_72%)]" />}
-      <SpeakerLogo size={size} busy={busy} hovered={hovered} pokeSignal={poke} className={logoClassName} />
+      <SpeakerLogo size={size} busy={busy} hovered={hovered} pokeSignal={poke} initialReaction={greeting ? "happy_orbit" : undefined} className={logoClassName} />
     </button>
   );
 }
