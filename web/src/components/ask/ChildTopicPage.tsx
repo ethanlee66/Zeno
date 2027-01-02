@@ -4,7 +4,7 @@ import { addTodo } from "../../api";
 import { useDomains } from "../../domains";
 import { useT } from "../../i18n";
 import type { CrewMemberKind } from "../../crewTypes";
-import type { LogoStyle } from "../../logo/logoStyle";
+import type { BotLook } from "../../logo/botLook";
 import type { ActionProposal, ChildView, DispatchView, DomainId } from "../../types";
 import { cn } from "../../utils/cn";
 import { errMsg, useDomainRepos } from "../../utils/common";
@@ -15,7 +15,7 @@ import { ChangesButton, ChangesRow } from "../changes/ChangesParts";
 import { useCodeChanges } from "../changes/useCodeChanges";
 import { SessionComposer, SessionQueuedMessages, useAgentSession, useSessionShare, ZenoSessionThread } from "../session";
 import { Badge, Button, Skeleton } from "../ui";
-import { ZenoLogo } from "../ZenoLogo";
+import { BotFigure } from "../BotFigure";
 import { ShareBar } from "./AskComposerParts";
 import { canRetryDispatch, childStatus, dispatchStatus, isWorking } from "./childTopics";
 import { CrewTabs } from "./crews/CrewProfile";
@@ -34,7 +34,7 @@ const MAX_CONCLUSION = 200;
 const WIDTH = "max-w-[680px]";
 const NO_REPOS: never[] = [];
 
-export interface MemberPage { name: string; kind: CrewMemberKind; look: LogoStyle; leadChat: string; tab: CrewTab; onTab: (tab: CrewTab) => void; profile: ReactNode;
+export interface MemberPage { name: string; kind: CrewMemberKind; look: BotLook; leadChat: string; tab: CrewTab; onTab: (tab: CrewTab) => void; profile: ReactNode;
   /** Its chat while it has no topic. */
   firstTalk: ReactNode;
   /** What was said before its session, and since; `box`: to write to it when there is no session to write to. */
@@ -219,7 +219,7 @@ function ChildTopicView({ id, member, topics, sourceTitle, onOpenSource, onOpenT
     return (
       <PageFrame
         title={member?.name ?? child.title}
-        logo={member && <ZenoLogo size={28} look={member.look} animated={false} trackCursor={false} />}
+        logo={member && <BotFigure size={32} look={member.look} />}
         meta={(
           <>
             {child.kind === "todo" && <Badge tone="neutral">{t.todoMark}</Badge>}
@@ -289,7 +289,7 @@ function ChildTopicView({ id, member, topics, sourceTitle, onOpenSource, onOpenT
   );
 }
 
-function MemberBot({ look, children }: { look: LogoStyle; children: ReactNode }) {
+function MemberBot({ look, children }: { look: BotLook; children: ReactNode }) {
   const bot = useMemo(() => ({ look }), [look]);
   return <BotProvider value={bot}>{children}</BotProvider>;
 }
@@ -303,7 +303,7 @@ export function ChildTopicPage({ topic, ...rest }: ChildTopicPageProps) {
   if (topic.kind === "member") {
     const { member } = rest;
     return member && (
-      <PageFrame title={member.name} logo={<ZenoLogo size={28} look={member.look} animated={false} trackCursor={false} />} back={<BackLink label={t.topics.from(rest.sourceTitle(member.leadChat))} onClick={() => rest.onOpenSource(member.leadChat)} />} actions={<CrewTabs tab={member.tab} onTab={member.onTab} />}>
+      <PageFrame title={member.name} logo={<BotFigure size={32} look={member.look} />} back={<BackLink label={t.topics.from(rest.sourceTitle(member.leadChat))} onClick={() => rest.onOpenSource(member.leadChat)} />} actions={<CrewTabs tab={member.tab} onTab={member.onTab} />}>
         {member.tab === "profile" ? member.profile : <MemberBot look={member.look}>{member.firstTalk}</MemberBot>}
       </PageFrame>
     );

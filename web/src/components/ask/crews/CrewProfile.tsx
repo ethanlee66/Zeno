@@ -3,15 +3,15 @@ import { ChevronRight, Plus, X } from "lucide-react";
 import type { CrewMember } from "../../../crewTypes";
 import { useT } from "../../../i18n";
 import type { ToastFn } from "../../../utils/useTodoActions";
-import { encodeLogo, type LogoStyle } from "../../../logo/logoStyle";
+import { encodeBot, type BotLook } from "../../../logo/botLook";
 import { FieldError } from "../../FormBits";
-import { LogoEditor } from "../../settings/LogoEditor";
 import { Button, Dialog, DialogContent, DialogTitle, Input, SegmentedControl, Textarea, Tooltip } from "../../ui";
-import { ZenoLogo } from "../../ZenoLogo";
+import { BotFigure } from "../../BotFigure";
 import { FOCUS } from "../ChildTopicRows";
 import type { MemberPage } from "../ChildTopicPage";
 import { leadLook, memberLook } from "./crewLooks";
 import { DUTY_MAX, isComplete, MEMBERS_MAX, NAME_MAX, type CrewRow, type MemberPatch } from "./crewRows";
+import { LookPicker } from "./LookPicker";
 import { FirstTalk, TalkBox, TalkLines } from "./MemberTalk";
 import type { Crews, CrewTab } from "./useCrews";
 
@@ -27,7 +27,7 @@ export function CrewTabs({ tab, onTab }: { tab: CrewTab; onTab: (tab: CrewTab) =
 export function LeadHeader({ row, crews }: { row: CrewRow; crews: Crews }) {
   return (
     <header className="hidden shrink-0 items-center gap-2.5 border-b border-line bg-surface px-4 py-2 sm:px-6 md:flex">
-      <ZenoLogo size={28} look={leadLook(row.id, row.logo)} animated={false} trackCursor={false} />
+      <BotFigure size={32} look={leadLook(row.id, row.logo)} />
       <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-ink" title={row.name}>{row.name}</h2>
       <CrewTabs tab={crews.tab} onTab={crews.setTab} />
     </header>
@@ -53,20 +53,20 @@ function NameField({ value, onChange }: { value: string; onChange: (next: string
   );
 }
 
-function LogoField({ look, onChange }: { look: LogoStyle; onChange: (logo: string) => void }) {
+function LogoField({ look, onChange }: { look: BotLook; onChange: (logo: string) => void }) {
   const t = useT().crews;
   const [open, setOpen] = useState(false);
   return (
     <Field label={t.logo}>
       <div className="flex items-center gap-3">
-        <ZenoLogo size={48} look={look} animated={false} trackCursor={false} />
+        <BotFigure size={56} look={look} />
         <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>{t.changeLogo}</Button>
       </div>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="flex max-h-[90vh] max-w-3xl flex-col" aria-label={t.logo}>
-          <DialogTitle className="shrink-0 px-5 pt-5 text-base font-semibold text-stone-900">{t.logo}</DialogTitle>
-          <div className="min-h-0 flex-1 overflow-y-auto p-5"><LogoEditor logo={look} onChange={(next) => onChange(encodeLogo(next))} shown="own" onTouched={() => {}} /></div>
-          <div className="flex shrink-0 justify-end px-5 pb-5"><Button variant="primary" size="md" onClick={() => setOpen(false)}>{t.done}</Button></div>
+        <DialogContent className="max-w-sm p-5" aria-label={t.logo}>
+          <DialogTitle className="text-base font-semibold text-stone-900">{t.logo}</DialogTitle>
+          <LookPicker look={look} onLook={(next) => onChange(encodeBot(next))} />
+          <div className="mt-5 flex justify-end"><Button variant="primary" size="md" onClick={() => setOpen(false)}>{t.done}</Button></div>
         </DialogContent>
       </Dialog>
     </Field>
@@ -102,7 +102,7 @@ export function LeadProfile({ row, crews }: { row: CrewRow; crews: Crews }) {
         type="button" onClick={() => crews.openMember(row, { id: m.id, childId: row.members.find((x) => x.id === m.id)?.childId ?? null }, "profile")}
         className={`group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-2 text-left ${FOCUS}`}
       >
-        <ZenoLogo size={22} look={memberLook(m.id, m.logo)} animated={false} trackCursor={false} />
+        <BotFigure size={26} look={memberLook(m.id, m.logo)} />
         <span className="max-w-32 shrink-0 truncate text-sm text-ink" title={m.name}>{m.name || t.newMember}</span>
         <span className="min-w-0 flex-1 truncate text-xs text-ink-3" title={m.duty}>{m.duty}</span>
         <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-3 opacity-0 transition group-hover:opacity-100" aria-hidden="true" />

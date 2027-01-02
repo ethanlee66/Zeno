@@ -16,7 +16,7 @@ const settingsGeneral = {
     tile: "Theme",
     ink: "Line",
     skin: "Body",
-    colors: { ink: "Ink", emerald: "Emerald", cobalt: "Cobalt", paper: "Paper", white: "White", vermilion: "Vermilion", cream: "Cream", gold: "Champagne gold", coal: "Coal" },
+    colors: { ink: "Ink", emerald: "Emerald", cobalt: "Cobalt", paper: "Paper", white: "White", vermilion: "Vermilion", cream: "Cream", gold: "Champagne gold", coal: "Coal", amber: "Amber", rose: "Rose", violet: "Violet", teal: "Teal" },
     ownColor: "Mix your own",
     materialLabel: "Material",
     materials: { fur: "Fur", smooth: "Smooth", metal: "Metal", slime: "Slime", mecha: "Mecha" },

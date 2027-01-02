@@ -4,18 +4,17 @@ import type { TalkLine } from "../../../crewTypes";
 import { useT } from "../../../i18n";
 import type { ToastFn } from "../../../utils/useTodoActions";
 import { SessionDictation } from "../../voice/VoiceControls";
-import { ZenoLogo } from "../../ZenoLogo";
 import { ZenoComposerBox } from "../ZenoComposerBox";
-import { useBot } from "./crewLooks";
+import { SpeakerLogo } from "./SpeakerLogo";
 import type { MemberTalk } from "./useMemberTalk";
 
 const Mine = ({ children }: { children: ReactNode }) => <div className="flex justify-end"><div className="bui-user-bubble">{children}</div></div>;
 
 function Answer({ children }: { children?: string }) {
-  const { look } = useBot(), t = useT().crews, busy = children === undefined;
+  const t = useT().crews, busy = children === undefined;
   return (
     <div className="flex items-start gap-2.5 sm:gap-3" role={busy ? "status" : undefined} aria-label={busy ? t.answering : undefined}>
-      <div className="shrink-0 pt-0.5"><ZenoLogo size={28} look={look} animated={busy} busy={busy} trackCursor={false} /></div>
+      <div className="shrink-0 pt-0.5"><SpeakerLogo size={28} animated={busy} busy={busy} trackCursor={false} /></div>
       {!busy && <p className="min-w-0 flex-1 pt-1 text-sm leading-relaxed whitespace-pre-wrap text-ink">{children}</p>}
     </div>
   );
@@ -53,7 +52,7 @@ export function TalkBox({ talk, placeholder, onToast }: { talk: MemberTalk; plac
 
 /** The chat of a member before its first work. */
 export function FirstTalk({ talk, name, duty, onToast }: { talk: MemberTalk; name: string; duty: string; onToast: ToastFn }) {
-  const t = useT().crews, { look } = useBot();
+  const t = useT().crews;
   const started = Boolean(talk.lines?.length) || talk.sending !== null;
   return (
     <>
@@ -61,7 +60,7 @@ export function FirstTalk({ talk, name, duty, onToast }: { talk: MemberTalk; nam
       <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto px-4 py-6 sm:px-6">
         {started ? <div className="mx-auto mb-auto w-full max-w-[680px] space-y-5"><TalkLines lines={talk.lines ?? []} sending={talk.sending} /></div> : talk.lines && (
           <div className="m-auto flex flex-col items-center gap-3">
-            <ZenoLogo size={60} look={look} />
+            <SpeakerLogo size={72} />
             <h3 className="text-xl font-semibold tracking-tight text-ink">{duty ? t.welcome : t.askDuty}</h3>
           </div>
         )}
