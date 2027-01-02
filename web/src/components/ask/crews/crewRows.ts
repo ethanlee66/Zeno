@@ -69,6 +69,16 @@ export function withPatch(crew: Crew, { members = {}, ...fields }: CrewPatch = {
   return { ...crew, ...fields, members: crew.members.flatMap((m) => (members[m.id] === null ? [] : [{ ...m, ...members[m.id] }])) };
 }
 
+/** `patch` with `change` on top. A field put back to what is saved is no longer touched: it would undo what is learned later. */
+export function edited(crew: Crew, { members: touched = {}, ...fields }: CrewPatch = {}, { members: changed = {}, ...rest }: CrewPatch): CrewPatch {
+  const differing = <T extends object>(from: T, to: Partial<T>) => Object.fromEntries(Object.entries(to).filter(([key, value]) => value !== from[key as keyof T])) as Partial<T>;
+  const members = crew.members.flatMap((m): Array<[string, MemberPatch]> => {
+    const now = m.id in changed ? changed[m.id] && { ...touched[m.id], ...changed[m.id] } : touched[m.id];
+    return now === undefined ? [] : [[m.id, now && differing<CrewMember>(m, now)]];
+  });
+  return { ...differing(crew, { ...fields, ...rest }), members: Object.fromEntries(members) };
+}
+
 /** What has to be saved of `patch`, field by field; null when nothing differs. */
 export function unsaved(crew: Crew, patch: CrewPatch = {}): CrewChange | null {
   const differs = <T extends object>(from: T, to: Partial<T>) => Object.entries(to).filter(([key, value]) => String(value).trim() !== String(from[key as keyof T]).trim());

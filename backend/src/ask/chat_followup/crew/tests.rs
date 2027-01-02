@@ -339,6 +339,41 @@ fn the_owner_cannot_start_a_second_member_and_other_topics_are_not_held_up() {
     assert_eq!(e.states(&next), [State::Running]);
 }
 
+/// Messages of the owner that wait in two sessions: neither waits for the other, and the next step for both.
+#[test]
+fn what_the_owner_queued_for_two_members_is_sent_one_after_the_other() {
+    let e = env(); let r = e.r();
+    e.owner(&["backend", "frontend"]);
+    let done = [e.work("backend", "好了", None), e.work("frontend", "好了", None)];
+    for d in &done {
+        let scope = crate::data::records::scope::Scope::session("work", d.proposal_id.as_deref().unwrap());
+        sessions::queue::enqueue(r, &scope, &json!({"message": "再改一处"}), None).unwrap().unwrap();
+    }
+    let next = e.owner(&["tester"]);
+    fs::write(r.join("change"), "").unwrap();
+    for _ in 0..2 {
+        assert_eq!(e.states(&next), [State::Waiting]);
+        e.tick();
+        let now: Vec<_> = done.iter().filter(|d| e.session(d).is_running()).collect();
+        assert_eq!(now.len(), 1, "exactly one at work");
+        crate::tools::turn_host::run_worker(r, now[0].runner_session_id.as_deref().unwrap()).unwrap();
+        // Settles it, without starting the next one yet.
+        sessions::settle::harvest_all(r, false);
+    }
+    e.tick();
+    assert_eq!(e.states(&next), [State::Running]);
+}
+
+#[test]
+fn the_steps_of_a_removed_member_never_start() {
+    let e = env(); let r = e.r();
+    let ids = e.owner(&["backend", "tester"]);
+    assert_eq!(crew_api::amend_api(r, &json!({"id": e.crew.id, "remove": ["tester"]})).unwrap().0, 200);
+    e.tick();
+    assert_eq!(e.states(&ids), [State::Running, State::NotStarted]);
+    assert!(e.rec(&ids[1]).reason.unwrap().contains("已移除"));
+}
+
 #[test]
 fn a_restart_keeps_the_order_and_never_sends_twice() {
     let e = env(); let r = e.r();
@@ -408,6 +443,13 @@ fn a_plan_first_repository_asks_for_one_plan_per_job() {
     assert_eq!(e.owner(&["tester"]).len() + ids.len(), 4);
     assert_eq!(e.work("tester", "都通过\nverdict: pass", None).state, State::Completed);
     server.join().unwrap();
+    // Its check before the first change does not stand for the plan.
+    e.owner(&["tester", "backend"]);
+    let checked = e.work("tester", "能重现\nverdict: pass", None);
+    let planned = e.work("backend", "方案：改一行", None);
+    assert_eq!(planned.state, State::NeedsOwner);
+    let path = |d: &Dispatch| e.session(d).receipt.unwrap().worktree_path;
+    assert_eq!(path(&planned), path(&checked));
 }
 
 #[test]
@@ -579,6 +621,14 @@ fn a_member_learns_its_duty_in_its_own_chat_and_starts_work_from_there() {
     let until = Instant::now() + Duration::from_secs(20);
     while member("backend").duty != "只管 api/，接口都写测试" { assert!(Instant::now() < until, "not kept"); std::thread::sleep(Duration::from_millis(50)); }
     assert!(crews::again_message(r, &d).contains("你现在的职责：只管 api/，接口都写测试"));
+    // Two at once: the second is read with what the first changed, and nothing is written over a duty it did not read.
+    let server = e.model(vec![hears(json!("甲"), json!(null), json!(null)), hears(json!("甲和乙"), json!(null), json!(null))]);
+    let was = member("backend");
+    for message in ["还管甲", "还管乙"] { crate::ask::crew_talk::learn_async(r, &json!({"domain": "work", "proposal_id": p.id, "message": message})); }
+    assert!(server.join().unwrap()[1].contains(r"\n甲\n"));
+    let until = Instant::now() + Duration::from_secs(20);
+    while member("backend").duty != "甲和乙" { assert!(Instant::now() < until, "not kept"); std::thread::sleep(Duration::from_millis(50)); }
+    assert!(!config::teach(r, &e.crew.id, &was, &json!({"members": [{"id": "backend", "duty": "旧的"}]})).unwrap() && member("backend").duty == "甲和乙");
     // A member that is gone leaves nothing to a later one.
     crew_api::save_api(r, &json!({"id": e.crew.id, "members": []})).unwrap();
     assert!(config::talk::read(r, &e.crew.id, "backend").is_empty());

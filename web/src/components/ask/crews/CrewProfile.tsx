@@ -119,11 +119,11 @@ export function LeadProfile({ row, crews }: { row: CrewRow; crews: Crews }) {
   );
   return (
     <Page row={row} crews={crews}>
-      <LogoField look={leadLook(row.id, crew.logo)} onChange={(logo) => crews.edit(row.id, { logo })} />
-      <NameField value={crew.name} onChange={(name) => crews.edit(row.id, { name })} />
+      <LogoField look={leadLook(row.id, crew.logo)} onChange={(logo) => crews.edit(row, { logo })} />
+      <NameField value={crew.name} onChange={(name) => crews.edit(row, { name })} />
       <Field label={t.repo}><p className="truncate pt-1.5 text-sm text-ink" title={crew.repo}>{crew.repo.split(/[\\/]/).filter(Boolean).at(-1)}</p></Field>
       <Field label={t.brief}>
-        <Textarea value={crew.brief} maxLength={BRIEF_MAX} rows={4} aria-label={t.brief} onChange={(e) => crews.edit(row.id, { brief: e.target.value })} />
+        <Textarea value={crew.brief} maxLength={BRIEF_MAX} rows={4} aria-label={t.brief} onChange={(e) => crews.edit(row, { brief: e.target.value })} />
       </Field>
       <Field label={t.members}>
         <ul>{crew.members.map(memberRow)}</ul>

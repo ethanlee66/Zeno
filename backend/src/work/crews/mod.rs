@@ -24,11 +24,12 @@ use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 pub(crate) enum Gate {
     Go,
     Wait,
-    /// It never can: a step before it in the batch did not succeed, or the crew is gone. Why, in the owner's language.
+    /// It never can: a step before it in the batch did not succeed, or the crew or its member is gone. Why, in the owner's language.
     Never(String),
 }
 
-pub(crate) fn of_crew(root: &Path, crew: &str) -> Vec<Dispatch> { store::records(root, Records::OfCrew(crew)) }
+/// `chat`: the lead's topic.
+pub(crate) fn of_crew(root: &Path, chat: &str) -> Vec<Dispatch> { store::records(root, Records::OfCrew(chat)) }
 pub(crate) fn of_job(root: &Path, job: &str) -> Vec<Dispatch> { store::records(root, Records::OfJob(job)) }
 
 /// The newest record of every step in `records` (of one job).
@@ -72,6 +73,24 @@ enum Asks<'a> {
     Session(&'a str, &'a str),
 }
 
+/// Where the owner may talk to members directly: `(workspace, proposal id, member)` of their sessions now, and of those
+/// of jobs that are not over.
+fn sessions(root: &Path, crew: &str, records: &[Dispatch]) -> BTreeSet<(String, String, String)> {
+    let mut out = BTreeSet::new();
+    for m in crews::get(root, crew).map(|c| c.members).unwrap_or_default() {
+        if let Some(t) = store::child(root, &m.child_id).map(|c| c.target) && let Some(pid) = t.proposal_id { out.insert((t.domain, pid, m.name)); }
+    }
+    for d in records.iter().filter(|d| !d.reported) {
+        if let (Some(c), Some(pid), Some(step)) = (child_of(root, d), &d.proposal_id, &d.crew) { out.insert((c.target.domain, pid.clone(), name(root, step))); }
+    }
+    out
+}
+
+/// The sessions whose own queue [`at_work`] waits for: somebody has to send what is in it once the code is free.
+pub(crate) fn queues(root: &Path) -> Vec<Scope> {
+    crews::list(root).iter().flat_map(|c| sessions(root, &c.id, &of_crew(root, &c.chat_session))).map(|(domain, pid, _)| Scope::session(&domain, &pid)).collect()
+}
+
 /// The member of `crew` that is at work, or about to be, apart from the one who asks.
 fn at_work(root: &Path, crew: &str, records: &[Dispatch], who: Asks) -> Option<String> {
     let busy = |d: &&Dispatch| matches!(d.state, State::Sending | State::Queued | State::Running) && match who {
@@ -80,17 +99,10 @@ fn at_work(root: &Path, crew: &str, records: &[Dispatch], who: Asks) -> Option<S
     };
     let but = match who { Asks::Session(pid, _) => Some(pid), Asks::Record(_) => None };
     if let Some(d) = records.iter().find(busy) { return d.crew.as_ref().map(|c| name(root, c)); }
-    // The owner may also talk to a member directly. Its session now, and those of jobs that are not over.
-    let mut sessions: BTreeSet<(String, String, String)> = BTreeSet::new();
-    for m in crews::get(root, crew).map(|c| c.members).unwrap_or_default() {
-        if let Some(t) = store::child(root, &m.child_id).map(|c| c.target) && let Some(pid) = t.proposal_id { sessions.insert((t.domain, pid, m.name)); }
-    }
-    for d in records.iter().filter(|d| !d.reported) {
-        if let (Some(c), Some(pid), Some(step)) = (child_of(root, d), &d.proposal_id, &d.crew) { sessions.insert((c.target.domain, pid.clone(), name(root, step))); }
-    }
-    sessions.into_iter().filter(|(_, pid, _)| Some(pid.as_str()) != but).find(|(domain, pid, _)| {
+    sessions(root, crew, records).into_iter().filter(|(_, pid, _)| Some(pid.as_str()) != but).find(|(domain, pid, _)| {
         card_store::read_proposal(root, domain, pid).ok().flatten().is_some_and(|p| p.is_running())
-            || { let q = session_queue::load_queue(root, &Scope::session(domain, pid)); !q.paused && !q.items.is_empty() }
+            // A step lets the owner's messages go first. Two sessions that wait for each other's would both wait for good.
+            || but.is_none() && { let q = session_queue::load_queue(root, &Scope::session(domain, pid)); !q.paused && !q.items.is_empty() }
     }).map(|(.., name)| name)
 }
 
@@ -113,8 +125,8 @@ fn blocks(root: &Path, d: &Dispatch) -> Option<String> {
 /// Whether the waiting step `d` may start (design §4.2).
 pub(crate) fn gate(root: &Path, d: &Dispatch) -> Gate {
     let Some(step) = &d.crew else { return Gate::Go };
-    if crews::deleted(root, &step.crew_id) { return Gate::Never(i18n::t(root, "crew.blocked.deleted", &[])); }
-    let all = of_crew(root, &step.crew_id);
+    if let Some(key) = crews::gone(root, &step.crew_id, &step.member_id) { return Gate::Never(i18n::t(root, key, &[])); }
+    let all = of_crew(root, &d.chat_session);
     let job = |id: &'_ str| { let id = id.to_string(); all.iter().filter(move |x| x.crew.as_ref().is_some_and(|c| c.job_id == id)) };
     let mut open = false;
     for before in steps(job(&step.job_id).filter(|x| x.run_id == d.run_id)).range(..step.step).map(|(_, d)| *d) {
@@ -145,10 +157,10 @@ pub(crate) fn lock(root: &Path, crew: &str) -> Option<Lock> { Lock::try_acquire(
 /// taken. Nothing to hold for a session that is no crew's.
 pub(crate) fn hold(root: &Path, scope: &Scope) -> std::result::Result<Option<Lock>, String> {
     let Some(pid) = scope.proposal_id() else { return Ok(None) };
-    let Some((step, child)) = store::records(root, Records::OfSession(pid)).pop().and_then(|d| Some((d.crew?, d.child_id))) else { return Ok(None) };
+    let Some((step, child, chat)) = store::records(root, Records::OfSession(pid)).pop().and_then(|d| Some((d.crew?, d.child_id, d.chat_session))) else { return Ok(None) };
     let busy = |who: &str| refused(root, "crew_busy", &[("member", who)]);
     let Some(lock) = lock(root, &step.crew_id) else { return Err(busy(&i18n::t(root, "crew.other_member", &[]))) };
-    match at_work(root, &step.crew_id, &of_crew(root, &step.crew_id), Asks::Session(pid, &child)) { Some(who) => Err(busy(&who)), None => Ok(Some(lock)) }
+    match at_work(root, &step.crew_id, &of_crew(root, &chat), Asks::Session(pid, &child)) { Some(who) => Err(busy(&who)), None => Ok(Some(lock)) }
 }
 
 /// The session step `d` goes on in: the one its member already has in this job. `None`: a new one.
@@ -169,6 +181,11 @@ pub(crate) fn member_session(job: &[Dispatch], member: &str, but: &str) -> Optio
 pub(crate) fn job_open(root: &Path, pid: &str) -> bool {
     let step = store::records(root, Records::OfSession(pid)).pop().and_then(|d| d.crew);
     step.is_some_and(|c| of_job(root, &c.job_id).iter().any(|d| !d.state.ended()))
+}
+
+/// A member that changes code was at work on the job: when a plan was wanted first, it was asked for then.
+pub(crate) fn code_begun(root: &Path, job: &[Dispatch]) -> bool {
+    job.iter().any(|d| d.crew.as_ref().is_some_and(|c| !c.check) && session(root, d).is_some())
 }
 
 /// The code of a job: what its first session works on.

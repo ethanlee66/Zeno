@@ -59,7 +59,7 @@ pub(crate) fn block(root: &Path, loc: Locale, turn: &CrewTurn, external: bool) -
         Some(id) => vec![id.clone()],
         None => {
             let (mut seen, mut ids) = (BTreeSet::new(), vec![]);
-            for id in of_crew(root, &crew.id).iter().rev().filter_map(|d| d.crew.as_ref()).map(|c| c.job_id.clone()) { if seen.insert(id.clone()) { ids.push(id); } }
+            for id in of_crew(root, &crew.chat_session).iter().rev().filter_map(|d| d.crew.as_ref()).map(|c| c.job_id.clone()) { if seen.insert(id.clone()) { ids.push(id); } }
             ids.truncate(JOBS_SHOWN);
             ids.reverse();
             ids

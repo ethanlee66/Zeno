@@ -38,8 +38,13 @@ pub fn list(root: &Path) -> Vec<Crew> {
     read(root).unwrap_or_else(|e| { events::log_error(root, &format!("{FILE} not read: {}", events::redact(&e, 200))); vec![] })
 }
 pub fn get(root: &Path, id: &str) -> Option<Crew> { list(root).into_iter().find(|c| c.id == id) }
-/// The crew was deleted, as opposed to a file that cannot be read.
-pub(crate) fn deleted(root: &Path, id: &str) -> bool { read(root).is_ok_and(|l| l.iter().all(|c| c.id != id)) }
+/// The text for a crew that was deleted or a member that was removed, as opposed to a file that cannot be read.
+pub(crate) fn gone(root: &Path, id: &str, member: &str) -> Option<&'static str> {
+    match read(root).ok()?.iter().find(|c| c.id == id) {
+        None => Some("crew.blocked.deleted"),
+        Some(c) => c.member(member).is_none().then_some("crew.blocked.removed"),
+    }
+}
 /// The crew this chat topic leads.
 pub fn of_chat(root: &Path, session: &str) -> Option<Crew> { list(root).into_iter().find(|c| !session.is_empty() && c.chat_session == session) }
 /// The crew and member this child topic belongs to.
@@ -101,6 +106,18 @@ pub(crate) fn save(root: &Path, body: &Value) -> Result<std::result::Result<Crew
 /// A member without an id is a new one. Returns the crew and the ids of the new members.
 pub(crate) fn amend(root: &Path, id: &str, patch: &Value) -> Result<std::result::Result<(Crew, Vec<String>), Http>> {
     let _config = lock(root)?;
+    amend_locked(root, id, patch)
+}
+
+/// [`amend`] with what `was` was taught. `false`: its duty changed since it was read, and nothing is changed.
+pub(crate) fn teach(root: &Path, id: &str, was: &Member, patch: &Value) -> Result<bool> {
+    let _config = lock(root)?;
+    let now = read(root)?.into_iter().find(|c| c.id == id).and_then(|c| c.member(&was.id).cloned());
+    if now.is_some_and(|m| m.duty != was.duty || m.kind != was.kind) { return Ok(false); }
+    amend_locked(root, id, patch)?.map(|_| true).map_err(|(_, body)| s(&body["error"]))
+}
+
+fn amend_locked(root: &Path, id: &str, patch: &Value) -> Result<std::result::Result<(Crew, Vec<String>), Http>> {
     let Some(crew) = read(root)?.into_iter().find(|c| c.id == id) else { return Ok(Err(error_tr(root, 404, "crew_not_found", &[]))) };
     let (mut members, mut added) = (crew.members, vec![]);
     for m in patch["members"].as_array().into_iter().flatten() {

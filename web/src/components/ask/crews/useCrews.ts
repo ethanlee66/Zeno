@@ -10,7 +10,7 @@ import type { ConfirmOptions } from "../../ui";
 import type { ChildTopics } from "../useChildTopics";
 import type { CrewListActions } from "./CrewList";
 import { memberLook } from "./crewLooks";
-import { crewRows, unsaved, withPatch, type CrewPatch, type CrewRow, type MemberPatch, type MemberRow } from "./crewRows";
+import { crewRows, edited, unsaved, withPatch, type CrewPatch, type CrewRow, type MemberPatch, type MemberRow } from "./crewRows";
 import { useMemberTalk } from "./useMemberTalk";
 
 export type CrewTab = "talk" | "profile";
@@ -42,7 +42,8 @@ export function useCrews({ sessions, refreshSessions, topics, activeId, onSelect
   const rows = useMemo(() => crewRows(sessions, crews), [sessions, crews]);
 
   const drafted = useCallback((row: CrewRow): Crew | null => row.crew && withPatch(row.crew, patches[row.id]), [patches]);
-  const edit = (id: string, patch: CrewPatch) => setPatches((all) => ({ ...all, [id]: { ...all[id], ...patch } }));
+  const edit = ({ id, crew }: CrewRow, change: CrewPatch) => { if (crew) setPatches((all) => ({ ...all, [id]: edited(crew, all[id], change) })); };
+  const editMember = (row: CrewRow, id: string, change: MemberPatch) => edit(row, { members: { [id]: change } });
   const dropPatch = (id: string) => setPatches(({ [id]: _, ...rest }) => rest);
 
   const { open, openChild, openMember: openWithoutTopic, close } = topics;
@@ -94,10 +95,6 @@ export function useCrews({ sessions, refreshSessions, topics, activeId, onSelect
       setSaving(false);
     }
   };
-  const editMember = (row: CrewRow, id: string, change: MemberPatch) => setPatches((all) => {
-    const of = all[row.id], before = of?.members?.[id];
-    return { ...all, [row.id]: { ...of, members: { ...of?.members, [id]: change && { ...before, ...change } } } };
-  });
 
   const rename = async (id: string, name: string): Promise<boolean> => {
     try {

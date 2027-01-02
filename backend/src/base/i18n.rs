@@ -184,6 +184,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("crew.blocked.stopped", "{member}被停止了", "{member} was stopped"),
     ("crew.blocked.failed", "{member}没有完成", "{member} did not finish"),
     ("crew.blocked.deleted", "小队已删除", "The crew was deleted"),
+    ("crew.blocked.removed", "这名队员已移除", "The member was removed"),
     ("crew.note.after", "等{member}", "after {member}"),
     ("crew.note.queued", "排队中", "queued"),
     ("crew.note.not_passed", "没通过", "not passed"),

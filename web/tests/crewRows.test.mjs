@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { load } from "./load.mjs";
 
-const { crewRows, memberMark, leadMark, deliveryOf, unsaved, withPatch, isComplete } = await load("src/components/ask/crews/crewRows.ts");
+const { crewRows, edited, memberMark, leadMark, deliveryOf, unsaved, withPatch, isComplete } = await load("src/components/ask/crews/crewRows.ts");
 
 const member = (id, childId = "") => ({ id, name: id, kind: "build", duty: "", logo: "", child_id: childId });
 const crew = (id, members) => ({ id, name: id, repo: "/code/sample", workspace: "side", brief: "", logo: "", members, chat_session: `s-${id}` });
@@ -67,8 +67,17 @@ test("only what differs from the saved crew is unsaved", () => {
   assert.equal(isComplete(crew("a", [])), true);
 });
 
+test("a field put back to what is saved is not touched any more", () => {
+  const saved = crew("a", [member("web", "c1"), member("qa")]);
+  const typed = edited(saved, edited(saved, undefined, { name: "b", members: { qa: null } }), { members: { web: { duty: "x" } } });
+  assert.deepEqual(unsaved(saved, typed), { name: "b", members: [{ id: "web", duty: "x" }], remove: ["qa"] });
+  const back = edited(saved, typed, { name: saved.name, members: { web: { duty: saved.members[0].duty } } });
+  const learned = { ...saved, name: "c", members: [{ ...saved.members[0], duty: "api only" }, saved.members[1]] };
+  assert.deepEqual(unsaved(learned, back), { remove: ["qa"] });
+});
+
 test("what a member learned meanwhile is not undone by saving its profile", () => {
   const patch = { members: { web: { name: "Web" }, qa: null } };
   const learned = crew("a", [{ ...member("web", "c1"), duty: "api only", kind: "check" }, member("qa"), member("new")]);
-assert.deepEqual(unsaved(learned, patch), { members: [{ id: "web", name: "Web" }], remove: ["qa"] });
+  assert.deepEqual(unsaved(learned, patch), { members: [{ id: "web", name: "Web" }], remove: ["qa"] });
 });

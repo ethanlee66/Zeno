@@ -152,9 +152,10 @@ fn create(root: &Path, d: &Dispatch) -> Result<Http> {
     let new = d.new.clone().ok_or("no session to continue")?;
     let loc = crate::base::runtime::locale(root);
     // The members of a crew's job share the code of its first session.
-    let shared = match &d.crew { Some(step) => crews::job_dir(root, &crews::of_job(root, &step.job_id))?, None => None };
+    let job = d.crew.as_ref().map(|step| crews::of_job(root, &step.job_id)).unwrap_or_default();
+    let shared = crews::job_dir(root, &job)?;
     // A plan is asked for once per job, and never of a member that only checks.
-    let design_settled = shared.is_some() || d.crew.as_ref().is_some_and(|c| c.check);
+    let design_settled = d.crew.as_ref().is_some_and(|c| c.check) || crews::code_begun(root, &job);
     let mut prompt = prompts::tr(loc, "session.dispatch.lead", &[("instruction", &d.message)]);
     prompt.push_str(&folder_line(loc, &new));
     prompt.push_str(&crews::first_block(root, loc, d));
@@ -254,10 +255,8 @@ fn recover_queued(root: &Path, d: &Dispatch) {
 /// Sends queued messages whose session has nothing running: the hook that should have done it after the last turn did
 /// not run.
 pub fn drain_idle(root: &Path) {
-    let open = store::records(root, Records::Open);
     // The owner's messages to a crew's member may have waited for another member.
-    let members = open.iter().filter(|d| d.crew.is_some()).filter_map(|d| store::child(root, &d.child_id)?.target.scope());
-    for scope in queued_scopes(root, &open).into_iter().chain(members).collect::<HashSet<_>>() {
+    for scope in queued_scopes(root, &store::records(root, Records::Open)).into_iter().chain(crews::queues(root)).collect::<HashSet<_>>() {
         if !session_running(root, &scope) { let _ = sessions::queue::drain_next_if_idle(root, &scope); }
     }
 }

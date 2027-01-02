@@ -21,25 +21,25 @@ pub(crate) fn member_of(root: &Path, d: &Dispatch) -> Option<MemberRef> {
 
 fn failed(d: &Dispatch) -> bool { d.state == State::Completed && d.crew.as_ref().is_some_and(|c| !c.passed()) }
 
-/// A short note on the member's part of the newest job; the row's state says the rest.
-fn note(root: &Path, crew: &Crew, all: &[Dispatch], member: &str) -> Option<String> {
+/// A short note on the member's part of the newest job, and whether that did not pass; the row's state says the rest.
+fn note(root: &Path, crew: &Crew, all: &[Dispatch], member: &str) -> Option<(String, bool)> {
     let job_id = &all.last()?.crew.as_ref()?.job_id;
     let job = || all.iter().filter(|d| d.crew.as_ref().is_some_and(|c| c.job_id == *job_id));
     let steps = steps(job());
     let (n, mine) = steps.iter().rev().find(|(_, d)| d.crew.as_ref().is_some_and(|c| c.member_id == member))?;
-    let step = mine.crew.as_ref()?;
     if mine.state == State::Waiting {
         let before = steps.range(..*n).map(|(_, d)| d).rfind(|d| d.run_id == mine.run_id && (!d.state.ended() || d.state == State::NeedsOwner));
-        return Some(match before.and_then(|d| d.crew.as_ref()) {
+        let text = match before.and_then(|d| d.crew.as_ref()) {
             Some(c) => i18n::t(root, "crew.note.after", &[("member", crew.name_of(&c.member_id))]),
             None => i18n::t(root, "crew.note.queued", &[]),
-        });
+        };
+        return Some((text, false));
     }
-    if mine.state == State::Completed && !step.passed() { return Some(i18n::t(root, "crew.note.not_passed", &[])); }
+    if failed(mine) { return Some((i18n::t(root, "crew.note.not_passed", &[]), true)); }
     // Work in its session after the step is the owner's, as a push is.
     if mine.state.ended() { return None; }
     let back = auto_steps(job(), member);
-    (back > 0).then(|| i18n::t(root, "crew.note.back", &[("n", &back.to_string())]))
+    (back > 0).then(|| (i18n::t(root, "crew.note.back", &[("n", &back.to_string())]), false))
 }
 
 /// The newest job when it is done and can be handed over: every member's last step passed, it was reported, and nobody
@@ -75,15 +75,13 @@ fn sent(root: &Path, p: &ActionProposal) -> Option<Value> {
 pub(crate) fn annotate(root: &Path, rows: &mut [Value]) {
     for crew in crews::list(root) {
         let Some(row) = rows.iter_mut().find(|r| r["id"] == crew.chat_session.as_str()) else { continue };
-        let all = of_crew(root, &crew.id);
+        let all = of_crew(root, &crew.chat_session);
         row["crew"] = json!({"id": crew.id, "name": crew.name, "logo": crew.logo, "delivery": delivery(root, &all)});
         let Some(children) = row["children"].as_array_mut() else { continue };
         for child in children {
             let Some(m) = crew.members.iter().find(|m| !m.child_id.is_empty() && child["id"] == m.child_id.as_str()) else { continue };
-            let note = note(root, &crew, &all, &m.id);
-            // Of the newest job, as the note is.
-            let failed = note.is_some() && all.iter().rfind(|d| d.child_id == m.child_id).is_some_and(failed);
-            child["member"] = json!({"id": m.id, "name": m.name, "kind": m.kind, "note": note, "failed": failed});
+            let (note, failed) = note(root, &crew, &all, &m.id).unzip();
+            child["member"] = json!({"id": m.id, "name": m.name, "kind": m.kind, "note": note, "failed": failed == Some(true)});
         }
     }
 }

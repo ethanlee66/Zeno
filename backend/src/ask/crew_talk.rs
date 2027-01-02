@@ -2,12 +2,12 @@
 //! at once; there is no form for it. A message that is work goes to the member as a job of its own, in the owner's words.
 //! Once the member has a session, the owner writes to that, and only what it teaches is taken from it ([`learn`]).
 use crate::{
-    base::{http::{Http, error_tr}, prompts, untrusted, usage::{self, UsageRow}, util::{self, Result, redact_secrets, s}},
+    base::{http::{Http, error_tr}, prompts, untrusted, usage::{self, UsageRow}, util::{self, Lock, Result, redact_secrets, s}},
     data::{
         chat_turns::TurnBinding, crews::{self, talk}, records::{crew::{Crew, CrewTurn, Member, MemberKind}, scope::Scope}, session_store::dispatch::Records,
     },
     engines::brain::{self, oneshot},
-    work::{crews::api::amend, dispatch, dispatch_records as store},
+    work::{dispatch, dispatch_records as store},
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -16,6 +16,8 @@ const TEXT_MAX_CHARS: usize = dispatch::MESSAGE_MAX_CHARS;
 const TIMEOUT_SECONDS: u64 = 90;
 /// Earlier messages the model reads again.
 const TOLD_AGAIN: usize = 12;
+/// A duty that changes while the model reads a message makes it read again, this often in all.
+const TRIES: usize = 3;
 
 /// What the model made of a message.
 struct Heard { reply: String, patch: Option<Value>, acceptance: Vec<String> }
@@ -38,9 +40,9 @@ pub fn send_api(root: &Path, body: &Value) -> Result<Http> {
     let text = redact_secrets(s(&body["text"]).trim());
     if text.is_empty() || text.chars().count() > TEXT_MAX_CHARS { return Ok(error_tr(root, 400, "crew_talk_text", &[])); }
     let Some((crew, m)) = find(root, &s(&body["id"]), &s(&body["member"])) else { return Ok(error_tr(root, 404, "crew_not_found", &[])) };
+    let _turn = turn(root, &crew, &m)?;
     let failed = |why: &str| Ok(error_tr(root, 502, "crew_talk", &[("error", &util::clip(&redact_secrets(why), 200))]));
-    let heard = match hear(root, &crew, &m, &text) { Ok(h) => h, Err(e) => return failed(&e) };
-    if let Some(patch) = &heard.patch && let Err(e) = amend(root, &crew.id, patch) { return failed(&e); }
+    let heard = match take_in(root, &crew.id, &m.id, &text) { Ok(h) => h, Err(e) => return failed(&e) };
     let (mut reply, mut child) = (heard.reply, None);
     if !heard.acceptance.is_empty() {
         match start(root, &crew, &m, &text, &heard.acceptance) { Ok(id) => child = Some(id), Err(why) => reply = why }
@@ -69,8 +71,23 @@ pub fn learn_async(root: &Path, body: &Value) {
 
 fn learn(root: &Path, crew: &str, member: &str, text: &str) -> Result<()> {
     let Some((crew, m)) = find(root, crew, member) else { return Ok(()) };
-    if let Some(patch) = hear(root, &crew, &m, text)?.patch { amend(root, &crew.id, &patch)?; }
-    Ok(())
+    let _turn = turn(root, &crew, &m)?;
+    take_in(root, &crew.id, &m.id, text).map(|_| ())
+}
+
+/// One message to a member after another: the next is read with what the one before it changed.
+fn turn(root: &Path, crew: &Crew, m: &Member) -> Result<Lock> { Lock::acquire(root, &format!("crew-talk-{}-{}.lock", crew.id, m.id)) }
+
+/// Reads a message and keeps what it says about the duty. The model rewrites the whole duty, so what it wrote only counts
+/// when the duty is still the one it read.
+fn take_in(root: &Path, crew: &str, member: &str, text: &str) -> Result<Heard> {
+    for _ in 0..TRIES {
+        let (crew, m) = find(root, crew, member).ok_or("the member is gone")?;
+        let heard = hear(root, &crew, &m, text)?;
+        let kept = match &heard.patch { Some(patch) => crews::teach(root, &crew.id, &m, patch)?, None => true };
+        if kept { return Ok(heard); }
+    }
+    Err("the duty kept changing".into())
 }
 
 /// One model call; `Err` when it did not answer, or not in the asked form.
