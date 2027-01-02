@@ -86,6 +86,14 @@ export function edited(crew: Crew, { members: touched = {}, ...fields }: CrewPat
   return { ...differing(crew, { ...fields, ...rest }), members: Object.fromEntries(members) };
 }
 
+/** `patch` after the look and the name of a lead (`memberId` null) or a member were saved on their own: what it held of both is out of date. */
+export function withoutLook(patch: CrewPatch, memberId: string | null): CrewPatch {
+  const rest = <T extends { name?: string; logo?: string }>({ name: _name, logo: _logo, ...others }: T) => others;
+  if (memberId === null) return rest(patch);
+  const touched = patch.members?.[memberId];
+  return touched ? { ...patch, members: { ...patch.members, [memberId]: rest(touched) } } : patch;
+}
+
 /** What has to be saved of `patch`, field by field; null when nothing differs. */
 export function unsaved(crew: Crew, patch: CrewPatch = {}): CrewChange | null {
   const differs = <T extends object>(from: T, to: Partial<T>) => Object.entries(to).filter(([key, value]) => String(value).trim() !== String(from[key as keyof T]).trim());

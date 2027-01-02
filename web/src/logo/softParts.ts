@@ -27,6 +27,13 @@ export function glowingLine(id: string, fill: string, glow: string, detail: "fin
     + `<path ${at} fill="${fill}"/>`;
 }
 
+/** The shade of a crossing line is shorter than the line, by this share of it at both ends. */
+export const FRONT_SHADE = 0.27;
+/** The part of a line that passes in front of the body, with its shade on the body. `d` and `shadeD`: their outlines, where they never move. */
+export const crossingLine = (id: string, fill: string, shade: string, detail: "fine" | "coarse", d = "", shadeD = "") =>
+  (detail === "fine" ? `<path data-front-shade${shadeD && ` d="${shadeD}"`} fill="${shade}" fill-opacity=".34" transform="translate(0 1.4)" filter="url(#${id}-soft)"/>` : "")
+  + `<path data-front${d && ` d="${d}"`} fill="${fill}"/>`;
+
 /** The radius of a soft body whose group has the scale 1. */
 export const SOFT_RADIUS = BODY * 1.04;
 /** Of a picture's units in those of the group. */

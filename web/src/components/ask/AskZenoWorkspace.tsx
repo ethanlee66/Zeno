@@ -33,7 +33,7 @@ import { CrewDelivery } from "./crews/CrewDelivery";
 import { BotProvider, leadLook } from "./crews/crewLooks";
 import { CrewTabs, LeadHeader, LeadProfile, memberPage } from "./crews/CrewProfile";
 import { deliveryOf } from "./crews/crewRows";
-import { NewBotDialog } from "./crews/NewBotDialog";
+import { EditBotDialog, NewBotDialog } from "./crews/BotDialogs";
 import { useCrews } from "./crews/useCrews";
 import { engineSupportsLiveSteer } from "./engineDisplay";
 import { EnginePicker } from "./EnginePicker";
@@ -657,6 +657,7 @@ export function AskZenoWorkspace({
       <TopicAnnouncer items={topics.children} />
       <ImageLightbox image={lightbox} onClose={() => setLightboxTarget(null)} />
       {crews.adding && <NewBotDialog {...crews.adding} onToast={onToast} />}
+      {crews.editing && <EditBotDialog {...crews.editing} onToast={onToast} />}
     </div>
     </TopicActionsProvider>
   );

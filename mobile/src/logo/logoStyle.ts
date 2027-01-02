@@ -7,10 +7,11 @@ export type LogoPersonality = "classic" | "lively" | "quiet" | "tsundere";
 export const MATERIAL_KEYS: readonly LogoMaterial[] = ["smooth", "fur", "metal", "slime", "mecha"];
 export const PERSONALITY_KEYS: readonly LogoPersonality[] = ["classic", "lively", "quiet", "tsundere"];
 
+/** A line, and where the body stands next to it. */
+export interface Drawn { line: Line; bot: { x: number; y: number; r: number } }
+
 /** What the owner chose for their Zeno. Kept and passed on as one short text, see `encodeLogo`. */
-export interface LogoStyle {
-  line: Line;
-  bot: { x: number; y: number; r: number };
+export interface LogoStyle extends Drawn {
   /** `#rrggbb`. The tile is also the theme colour of the console, see `themeColors`. */
   tile: string;
   ink: string;
@@ -59,8 +60,10 @@ const PERS_CODE: readonly LogoPersonality[] = ["classic", "lively", "quiet", "ts
 // `z3-` + tile, ink, skin + 2-char material/personality code + bot + 48 points + 16 widths.
 // Legacy `z2-` (single 0/1 fur digit, implicit `classic` personality) is decoded seamlessly.
 const KEPT_POINTS = 48, KEPT_WIDTHS = 16;
-const FORM_V2 = new RegExp(`^z2-([0-9a-f]{6})-([0-9a-f]{6})-([0-9a-f]{6})-([01])-([0-9a-z]{6})-([0-9a-z]{${KEPT_POINTS * 4}})-([0-9a-z]{${KEPT_WIDTHS * 2}})$`);
-const FORM_V3 = new RegExp(`^z3-([0-9a-f]{6})-([0-9a-f]{6})-([0-9a-f]{6})-([0-4])([0-3])-([0-9a-z]{6})-([0-9a-z]{${KEPT_POINTS * 4}})-([0-9a-z]{${KEPT_WIDTHS * 2}})$`);
+/** What `writeDrawn` writes, as part of a pattern. */
+export const DRAWN_FORM = `([0-9a-z]{6}-[0-9a-z]{${KEPT_POINTS * 4}}-[0-9a-z]{${KEPT_WIDTHS * 2}})`;
+const FORM_V2 = new RegExp(`^z2-([0-9a-f]{6})-([0-9a-f]{6})-([0-9a-f]{6})-([01])-${DRAWN_FORM}$`);
+const FORM_V3 = new RegExp(`^z3-([0-9a-f]{6})-([0-9a-f]{6})-([0-9a-f]{6})-([0-4])([0-3])-${DRAWN_FORM}$`);
 const digits = (v: number) => Math.round(Math.min(100, Math.max(0, v)) * 12.95).toString(36).padStart(2, "0");
 const numbers = (s: string) => (s.match(/../g) ?? []).map((p) => parseInt(p, 36) / 12.95);
 
@@ -76,11 +79,13 @@ function writeLine(line: Line): string {
   return text;
 }
 
-export function encodeLogo({ line, bot, tile, ink, skin, material, personality }: LogoStyle): string {
+export const writeDrawn = ({ line, bot }: Drawn): string => `${digits(bot.x)}${digits(bot.y)}${digits(bot.r)}-${writeLine(line)}`;
+
+export function encodeLogo({ tile, ink, skin, material, personality, ...drawn }: LogoStyle): string {
   const colors = [tile, ink, skin].map((color) => color.replace("#", "")).join("-");
   const m = Math.max(0, MAT_CODE.indexOf(material));
   const p = Math.max(0, PERS_CODE.indexOf(personality));
-  return `z3-${colors}-${m}${p}-${digits(bot.x)}${digits(bot.y)}${digits(bot.r)}-${writeLine(line)}`;
+  return `z3-${colors}-${m}${p}-${writeDrawn(drawn)}`;
 }
 
 const presetLines = new Map(PRESET_KEYS.map((key) => [writeLine(LOGO_PRESETS[key].line), LOGO_PRESETS[key].line]));
@@ -89,29 +94,13 @@ const presetTexts = new Map(PRESET_KEYS.map((key) => [encodeLogo(LOGO_PRESETS[ke
 /** Which ready-made look this is, whatever its personality; null: it was changed or drawn. */
 export const presetOf = (look: LogoStyle): LogoPreset | null => presetTexts.get(encodeLogo({ ...look, personality: "classic" })) ?? null;
 
-/** null: not a logo, or one of a later version. */
-export function decodeLogo(text: string | null | undefined): LogoStyle | null {
-  const raw = text ?? "";
-  let tileHex: string, inkHex: string, skinHex: string, material: LogoMaterial, personality: LogoPersonality, botStr: string, ptsStr: string, wStr: string;
-  const m3 = FORM_V3.exec(raw);
-  if (m3) {
-    [, tileHex, inkHex, skinHex] = m3 as unknown as [string, string, string, string];
-    material = MAT_CODE[Number(m3[4])]!;
-    personality = PERS_CODE[Number(m3[5])]!;
-    botStr = m3[6]!; ptsStr = m3[7]!; wStr = m3[8]!;
-  } else {
-    const m2 = FORM_V2.exec(raw);
-    if (!m2) return null;
-    [, tileHex, inkHex, skinHex] = m2 as unknown as [string, string, string, string];
-    material = m2[4] === "1" ? "fur" : "smooth";
-    personality = "classic";
-    botStr = m2[5]!; ptsStr = m2[6]!; wStr = m2[7]!;
-  }
-  const [x, y, r] = numbers(botStr) as [number, number, number], flat = numbers(ptsStr), thick = numbers(wStr);
+/** `text` has the form `DRAWN_FORM`. null: the body has no useful size. */
+export function readDrawn(text: string): Drawn | null {
+  const [place, pointsText, widthsText] = text.split("-") as [string, string, string];
+  const [x, y, r] = numbers(place) as [number, number, number], flat = numbers(pointsText), thick = numbers(widthsText);
   if (r < 5 || r > 40) return null;
-  const look = { bot: { x, y, r }, tile: `#${tileHex}`, ink: `#${inkHex}`, skin: `#${skinHex}`, material, personality };
-  const kept = `${ptsStr}-${wStr}`, preset = presetLines.get(kept);
-  if (preset) return { line: preset, ...look };
+  const bot = { x, y, r }, kept = `${pointsText}-${widthsText}`, preset = presetLines.get(kept);
+  if (preset) return { line: preset, bot };
   const points = resample(Array.from({ length: KEPT_POINTS }, (_, i): Point => [flat[i * 2]!, flat[i * 2 + 1]!]));
   const widths = Array.from({ length: LINE_POINTS }, (_, i) => {
     const at = (i / (LINE_POINTS - 1)) * (KEPT_WIDTHS - 1), k = Math.min(KEPT_WIDTHS - 2, Math.floor(at));
@@ -119,5 +108,18 @@ export function decodeLogo(text: string | null | undefined): LogoStyle | null {
   });
   const line = { points, widths };
   lineTexts.set(line, kept);
-  return { line, ...look };
+  return { line, bot };
+}
+
+/** null: not a logo, or one of a later version. */
+export function decodeLogo(text: string | null | undefined): LogoStyle | null {
+  const raw = text ?? "", v3 = FORM_V3.exec(raw), found = v3 ?? FORM_V2.exec(raw);
+  const drawn = found && readDrawn(found.at(-1)!);
+  if (!drawn) return null;
+  const [, tile, ink, skin] = found;
+  return {
+    ...drawn, tile: `#${tile}`, ink: `#${ink}`, skin: `#${skin}`,
+    material: v3 ? MAT_CODE[Number(v3[4])]! : found[4] === "1" ? "fur" : "smooth",
+    personality: v3 ? PERS_CODE[Number(v3[5])]! : "classic",
+  };
 }

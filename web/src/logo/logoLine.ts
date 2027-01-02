@@ -67,6 +67,12 @@ export const SIGNS: Record<LogoSign, SignPose> = {
 
 export const fixed = (v: number) => (Math.round(v * 100) / 100).toString();
 
+/** The part of a line that passes in front of the bot; `less`: without this share of the line at both ends. */
+export function frontOf(front: NonNullable<Line["front"]>, x: Float64Array, y: Float64Array, widths: Float64Array, less = 0): [Float64Array, Float64Array, Float64Array] {
+  const last = x.length - 1, from = Math.round((front[0] + less) * last), to = Math.round((front[1] - less) * last) + 1;
+  return [x.subarray(from, to), y.subarray(from, to), widths.subarray(from, to)];
+}
+
 /** The filled outline of a line. Ends and bends get a round joint, the rest is one strip. */
 export function outlineOf(x: ArrayLike<number>, y: ArrayLike<number>, w: ArrayLike<number>, step = 1): string {
   const n = x.length, at: number[] = [];

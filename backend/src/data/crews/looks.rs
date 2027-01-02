@@ -1,5 +1,5 @@
-//! What a new bot looks like when nobody chose: a shape in a colour, kept as `b1-<shape>-<rrggbb>`. A bot of another
-//! material than the usual one has it behind that (`-fur`).
+//! What a new bot looks like when nobody chose: a shape in a colour, kept as `b1-<shape>-<rrggbb>`. What else the owner
+//! chose is behind that: the material, and for a lead the colours of line and body and a line of its own.
 //! The console draws it (`web/src/logo/botLook.ts`, whose lists are the same).
 use crate::data::records::crew::Crew;
 
@@ -48,6 +48,15 @@ mod tests {
         let before = crew.clone();
         fill(&mut crew, &[]);
         assert_eq!(serde_json::to_value(&crew).unwrap(), serde_json::to_value(&before).unwrap());
+    }
+
+    /// A line of its own is a long run of letters and digits, and must not be taken for a secret.
+    #[test]
+    fn a_look_with_everything_chosen_is_kept_as_it_is() {
+        let look = "b1-cat-7c5cf0-fur-1b1c21f4ca6c-i0i090-evc4g9bfhpasj5a7km9om498nn8wp78nqr8jsb8mtu8xv79pw4axw9chvvdzv5fdu9gnt9hu\
+            s5iyqyjzpqkyoglun5mplsnhkfo8j0owhkpig4q2emqjd3qxbkr8a0rf8grg6wr95gqq49pq3qoa3vmr4glb59jy68iq7ahl8fgj9mfjawelc6\
+            dpdicwevc4-181a1f1m1v23292d2d29231v1m1f1a18";
+        assert_eq!(super::super::short(&serde_json::json!(look), super::super::LOGO_MAX_CHARS).as_deref(), Some(look));
     }
 
     #[test]

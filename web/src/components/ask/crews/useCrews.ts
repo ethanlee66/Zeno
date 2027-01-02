@@ -10,7 +10,7 @@ import type { ConfirmOptions } from "../../ui";
 import type { ChildTopics } from "../useChildTopics";
 import type { CrewListActions } from "./CrewList";
 import { memberLook } from "./crewLooks";
-import { crewRows, edited, unsaved, withPatch, type CrewPatch, type CrewRow, type MemberPatch, type MemberRow } from "./crewRows";
+import { crewRows, edited, unsaved, withoutLook, withPatch, type CrewPatch, type CrewRow, type MemberPatch, type MemberRow } from "./crewRows";
 import { useMemberTalk } from "./useMemberTalk";
 
 export type CrewTab = "talk" | "profile";
@@ -31,6 +31,8 @@ export function useCrews({ sessions, refreshSessions, topics, activeId, onSelect
   const [saving, setSaving] = useState(false);
   /** A new lead, or a member for that crew. */
   const [adding, setAdding] = useState<"lead" | { crewId: string } | null>(null);
+  /** The bot whose look and name are being changed; a lead has no member. */
+  const [editing, setEditing] = useState<{ crewId: string; memberId: string | null } | null>(null);
 
   // The topic list notices a change first: a new name, a member that got its topic, a crew made in another window.
   // What the lead changed shows once its turn is over, and a profile never opens on what it was before.
@@ -96,16 +98,11 @@ export function useCrews({ sessions, refreshSessions, topics, activeId, onSelect
     }
   };
 
-  const rename = async (id: string, name: string): Promise<boolean> => {
-    try {
-      putCrew((await changeCrew(id, { name })).crew);
-      setPatches((all) => { const { name: _, ...rest } = all[id] ?? {}; return { ...all, [id]: rest }; });
-      await refreshSessions();
-      return true;
-    } catch (err) {
-      onToast(errMsg(err, t.renameFailed), { tone: "error" });
-      return false;
-    }
+  const savedBot = (crew: Crew, memberId: string | null) => {
+    setEditing(null);
+    putCrew(crew);
+    setPatches((all) => { const patch = all[crew.id]; return patch ? { ...all, [crew.id]: withoutLook(patch, memberId) } : all; });
+    void refreshSessions();
   };
   const remove = async (row: CrewRow) => {
     if (!await confirm({ title: t.removeTitle(row.name), description: t.removeDesc, confirmText: t.remove, cancelText: tt.common.cancel, tone: "danger" })) return;
@@ -142,12 +139,18 @@ export function useCrews({ sessions, refreshSessions, topics, activeId, onSelect
   const list: CrewListActions = {
     rows, openKey: page && keyOf(page.row.id, page.memberId), onAdd: () => setAdding("lead"), onAddMember: (row) => setAdding({ crewId: row.id }),
     onOpenLead: (row) => { setProfile(null); onSelect(row.lead.id); }, onOpenMember: (row, member) => openMember(row, member),
-    onRename: rename, onDelete: (row) => void remove(row),
+    onEdit: (row, member) => setEditing({ crewId: row.id, memberId: member?.id ?? null }), onDelete: (row) => void remove(row),
   };
+  const editedRow = editing && rows.find((r) => r.id === editing.crewId);
+  const editedMember = editedRow?.members.find((m) => m.id === editing?.memberId) ?? null;
   return {
     list, chat, lead, page, member, covering, tab, setTab: (next: CrewTab) => setProfile(next === "profile" ? key : null),
     drafted, isDirty: (row: CrewRow) => row.crew !== null && unsaved(row.crew, patches[row.id]) !== null,
     edit, editMember, save, discard: (row: CrewRow) => dropPatch(row.id), saving, openMember, lookOf, talk, toMember: t.toMember,
+    /** The dialog for a bot that is there; null while it is closed, and once a member is gone: what was typed for it must not reach the lead. */
+    editing: editing && editedRow && (editedMember || editing.memberId === null)
+      ? { crew: editedRow, member: editedMember, onClose: () => setEditing(null), onSaved: (crew: Crew) => savedBot(crew, editing.memberId) }
+      : null,
     /** The dialog for a new one; null while it is closed. */
     adding: adding && { crew: adding === "lead" ? null : rows.find((r) => r.id === adding.crewId) ?? null, rows, onClose: () => setAdding(null), onLead: (crew: Crew) => void created(crew), onMember: createdMember },
   };

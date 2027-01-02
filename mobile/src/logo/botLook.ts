@@ -14,9 +14,9 @@ export interface BotLook {
   lead?: boolean;
 }
 
-/** `b1-<shape>-<rrggbb>`, with the material of the console's body behind it, which a line does not have. null: not a bot's look, or one of a later version. */
+/** `b1-<shape>-<rrggbb>`, and behind it what only the console draws: the material, other colours and a line of its own. null: not a bot's look, or one of a later version. */
 export function decodeBot(text: string): BotLook | null {
-  const [, shape, color] = /^b1-([a-z]+)-([0-9a-f]{6})(?:-[a-z]+)?$/.exec(text) ?? [];
+  const [, shape, color] = /^b1-([a-z]+)-([0-9a-f]{6})(?:-[a-z0-9-]+)?$/.exec(text) ?? [];
   const known = BOT_SHAPES.find((s) => s === shape);
   return known ? { shape: known, color: `#${color}` } : null;
 }

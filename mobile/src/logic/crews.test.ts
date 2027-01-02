@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BOT_FIGURES } from "../logo/botDrawing.ts";
 import { BOT_COLORS, BOT_SHAPES, decodeBot } from "../logo/botLook.ts";
+import { LOGO_PRESETS } from "../logo/logoStyle.ts";
 import { parseTopics } from "./chat.ts";
 import { leadLook, lengthOf, memberLook } from "./crewLooks.ts";
 import { childrenNews, crewNews, crewRows, memberMark, partOf, topicsNews } from "./crews.ts";
@@ -121,6 +122,8 @@ test("the phone knows every look the console can give a bot", async () => {
   const web = await import(consoleFile("logo/botLook.ts").href);
   assert.deepEqual({ shapes: BOT_SHAPES, colors: BOT_COLORS }, { shapes: web.BOT_SHAPES, colors: web.BOT_COLORS });
   for (const shape of BOT_SHAPES) for (const material of web.BOT_MATERIALS) assert.deepEqual(decodeBot(web.encodeBot({ shape, color: "#2f74f5", material })), { shape, color: "#2f74f5" });
+  const own = web.encodeBot({ shape: "cat", color: "#2f74f5", material: "fur", ink: "#1b1c21", drawn: LOGO_PRESETS.planet });
+  assert.deepEqual([own.length > 200, decodeBot(own)], [true, { shape: "cat", color: "#2f74f5" }]);
 });
 
 test("a bot without a chosen look gets the one the console gives it", () => {

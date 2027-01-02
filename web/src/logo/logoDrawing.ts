@@ -1,7 +1,7 @@
 import { eyeGrowth, eyePlace } from "./logoEyes.ts";
 import { facePainter } from "./logoFaces.ts";
 import { BODY, furOutline, lineFur } from "./logoFur.ts";
-import { fixed, outlineOf } from "./logoLine.ts";
+import { fixed, frontOf, outlineOf } from "./logoLine.ts";
 import {
   MECHA_FACE, MECHA_FACE_GLOSS, MECHA_FACE_JAW, MECHA_SHELLS,
   MECHA_CRESCENT, SLIME_BODY, mechaHeadPose,
@@ -9,7 +9,7 @@ import {
 import { logoShades } from "./logoShades.ts";
 import type { LogoStyle } from "./logoStyle.ts";
 import { softBody, type SoftBody } from "./softBody.ts";
-import { glowingLine, softBodyLayers, softFilter, stops, tile } from "./softParts.ts";
+import { crossingLine, FRONT_SHADE, glowingLine, softBodyLayers, softFilter, stops, tile } from "./softParts.ts";
 import { mix } from "./themeColors.ts";
 import type { LogoPose } from "./zenoLogoMotion";
 
@@ -84,8 +84,7 @@ function softLayers(style: LogoStyle, id: string, detail: "fine" | "coarse", pic
   return {
     defs: `<linearGradient id="${id}-ink" x1="20" y1="14" x2="80" y2="88" gradientUnits="userSpaceOnUse">${stops([[0, ink[0]], [1, ink[1]]])}</linearGradient>${fine ? softFilter(id) : ""}${defs}`,
     line: glowingLine(id, fill, mix(style.ink, t.mid, 0.25), detail) + (style.material === "fur" && fine ? `<path data-fur fill="${fill}"/>` : ""),
-    front: (fine ? `<path data-front-shade fill="${t.shadow}" fill-opacity=".34" transform="translate(0 1.4)" filter="url(#${id}-soft)"/>` : "")
-      + `<path data-front fill="${fill}"/>${style.material === "fur" && fine ? `<path data-front-fur fill="${fill}"/>` : ""}`,
+    front: `${crossingLine(id, fill, t.shadow, detail)}${style.material === "fur" && fine ? `<path data-front-fur fill="${fill}"/>` : ""}`,
     body: `${layers}${EYE(eye).repeat(2)}<g data-face="${id}"/>`,
   };
 }
@@ -139,17 +138,16 @@ function* attributes(pose: LogoPose, detail: "fine" | "coarse", { material, line
     yield ["[data-line-core]", 0, "d", outlineOf(pose.lineX, pose.lineY, coreW, 2)];
   }
   if (line.front) {
-    const [from, to] = line.front, last = pose.lineX.length - 1;
-    const part = (left: number) => { const a = Math.round((from + left) * last), b = Math.round((to - left) * last) + 1; return [pose.lineX.subarray(a, b), pose.lineY.subarray(a, b), pose.lineW.subarray(a, b)] as const; };
-    yield ["[data-front]", null, "d", outlineOf(...part(0), fine ? 1 : 2)];
+    const [from, to] = line.front, front = frontOf(line.front, pose.lineX, pose.lineY, pose.lineW);
+    yield ["[data-front]", null, "d", outlineOf(...front, fine ? 1 : 2)];
     if (fine && material !== "mecha") {
       // Its shade falls on the bot, so there is none while the line is a sign somewhere else.
-      const middle = Math.round(((from + to) / 2) * last), away = Math.hypot(pose.lineX[middle]! - pose.x, pose.lineY[middle]! - pose.y);
-      yield ["[data-front-shade]", 0, "d", outlineOf(...part((to - from) * 0.27), 2)];
+      const middle = Math.round(((from + to) / 2) * (pose.lineX.length - 1)), away = Math.hypot(pose.lineX[middle]! - pose.x, pose.lineY[middle]! - pose.y);
+      yield ["[data-front-shade]", 0, "d", outlineOf(...frontOf(line.front, pose.lineX, pose.lineY, pose.lineW, (to - from) * FRONT_SHADE), 2)];
       yield ["[data-front-shade]", 0, "opacity", fixed(unit((pose.r - away) / 4))];
     }
-    if (fine && material === "fur") yield ["[data-front-fur]", 0, "d", lineFur(...part(0))];
-    if (fine && material === "mecha") { const [x, y, w] = part(0); yield ["[data-front-core]", 0, "d", outlineOf(x, y, w.map((v) => v * 0.28), 2)]; }
+    if (fine && material === "fur") yield ["[data-front-fur]", 0, "d", lineFur(...front)];
+    if (fine && material === "mecha") { const [x, y, w] = front; yield ["[data-front-core]", 0, "d", outlineOf(x, y, w.map((v) => v * 0.28), 2)]; }
   }
   yield ["[data-spin]", null, "transform", `rotate(${fixed(pose.spin)} 50 50)`];
   yield ["[data-glow]", 0, "opacity", fixed(pose.glow)];

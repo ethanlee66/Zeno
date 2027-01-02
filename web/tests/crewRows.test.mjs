@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { load } from "./load.mjs";
 
-const { crewNews, crewRows, edited, memberMark, leadMark, deliveryOf, unsaved, withPatch, isComplete } = await load("src/components/ask/crews/crewRows.ts");
+const { crewNews, crewRows, edited, memberMark, leadMark, deliveryOf, unsaved, withoutLook, withPatch, isComplete } = await load("src/components/ask/crews/crewRows.ts");
 
 const member = (id, childId = "") => ({ id, name: id, kind: "build", duty: "", logo: "", child_id: childId });
 const crew = (id, members) => ({ id, name: id, repo: "/code/sample", workspace: "side", brief: "", logo: "", members, chat_session: `s-${id}` });
@@ -89,4 +89,11 @@ test("what a member learned meanwhile is not undone by saving its profile", () =
   const patch = { members: { web: { name: "Web" }, qa: null } };
   const learned = crew("a", [{ ...member("web", "c1"), duty: "api only", kind: "check" }, member("qa"), member("new")]);
   assert.deepEqual(unsaved(learned, patch), { members: [{ id: "web", name: "Web" }], remove: ["qa"] });
+});
+
+test("a look saved on its own leaves the rest of what was typed", () => {
+  const patch = { name: "b", logo: "x", brief: "new", members: { web: { name: "w", duty: "d" }, qa: null } };
+  assert.deepEqual(withoutLook(patch, null), { brief: "new", members: patch.members });
+  assert.deepEqual(withoutLook(patch, "web"), { ...patch, members: { web: { duty: "d" }, qa: null } });
+  for (const id of ["qa", "gone"]) assert.equal(withoutLook(patch, id), patch);
 });

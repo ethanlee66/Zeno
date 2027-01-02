@@ -5,6 +5,7 @@ import { cn } from "../../../utils/cn";
 import { BotFigure } from "../../BotFigure";
 import { FOCUS } from "../ChildTopicRows";
 import { topicRowCls } from "../TopicRowParts";
+import { ContextMenu, type ContextMenuItem } from "../../ui";
 import { TopicDot, TopicStateText } from "../TopicStatus";
 import { leadLook, memberLook } from "./crewLooks";
 import { crewNews, memberMark, type CrewRow, type MemberRow } from "./crewRows";
@@ -13,7 +14,7 @@ import { crewNews, memberMark, type CrewRow, type MemberRow } from "./crewRows";
  * A folded crew: the lead in front, its members in a line next to it. The lead's row names the member that is pointed
  * at, else the one that has something to say, else the one whose page is open.
  */
-export function CrewLineup({ row, selected, openId, compact, note, end, onOpenLead, onOpenMember, onAdd }: {
+export function CrewLineup({ row, selected, openId, compact, note, end, onOpenLead, onOpenMember, menuOf, onAdd }: {
   row: CrewRow; selected: boolean; compact?: boolean;
   /** The member whose page is shown. */
   openId: string | null;
@@ -23,6 +24,7 @@ export function CrewLineup({ row, selected, openId, compact, note, end, onOpenLe
   end: ReactNode;
   onOpenLead: () => void;
   onOpenMember: (member: MemberRow) => void;
+  menuOf: (member: MemberRow) => ContextMenuItem[];
   /** Null: no member can be added. */
   onAdd: (() => void) | null;
 }) {
@@ -55,21 +57,23 @@ export function CrewLineup({ row, selected, openId, compact, note, end, onOpenLe
             const mark = memberMark(m.child), status = mark?.status, shown = m.id === openId;
             return (
               <li key={m.id}>
-                <button
-                  type="button" aria-current={shown ? "page" : undefined} onClick={() => onOpenMember(m)} {...pointing(m.name)}
-                  aria-label={mark ? `${m.name} · ${mark.text ?? states[mark.status]}` : m.name}
-                  className={cn(place, "w-[34px]", shown ? "bg-white shadow-pill-active" : "hover:-translate-y-0.5", FOCUS)}
-                >
-                  <BotFigure size={26} look={memberLook(m.id, m.logo)} busy={status === "running"} sign={status === "needs_owner" ? "waiting" : status === "failed" ? "failed" : null} />
-                  {(status === "result" || status === "queued") && <TopicDot status={status} className="absolute top-0.5 right-0.5" />}
-                </button>
+                <ContextMenu items={menuOf(m)} label={t.menuOf(m.name)}>
+                  <button
+                    type="button" aria-current={shown ? "page" : undefined} onClick={() => onOpenMember(m)} {...pointing(m.name)}
+                    aria-label={mark ? `${m.name} · ${mark.text ?? states[mark.status]}` : m.name}
+                    className={cn(place, "w-[34px]", shown ? "bg-white shadow-pill-active" : "hover:-translate-y-0.5", FOCUS)}
+                  >
+                    <BotFigure size={26} look={memberLook(m.id, m.logo)} busy={status === "running"} sign={status === "needs_owner" ? "waiting" : status === "failed" ? "failed" : null} />
+                    {(status === "result" || status === "queued") && <TopicDot status={status} className="absolute top-0.5 right-0.5" />}
+                  </button>
+                </ContextMenu>
               </li>
             );
           })}
           {onAdd && (
             <li>
               <button
-                type="button" onClick={onAdd} aria-label={t.addMemberTo(row.name)} {...(alone ? {} : pointing(t.addMember))}
+                type="button" onClick={onAdd} aria-label={t.addMemberTo(row.name)}
                 className={cn(
                   place, "text-stone-500 hover:text-stone-900", FOCUS,
                   alone ? "gap-1.5 pr-2 text-sm" : "w-[34px] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
