@@ -1,4 +1,5 @@
 import { eyeGrowth, eyePlace } from "./logoEyes.ts";
+import { facePainter } from "./logoFaces.ts";
 import { BODY, furOf, lineFur } from "./logoFur.ts";
 import { fixed, outlineOf } from "./logoLine.ts";
 import {
@@ -160,7 +161,7 @@ export function logoMarkup(style: LogoStyle, id: string, detail: "fine" | "coars
       ? `<filter id="${id}-soft" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="2.4"/></filter>`
       : `<radialGradient id="${id}-under" cx="0" cy="3.5" r="${reach + 2}" gradientUnits="userSpaceOnUse"><stop offset=".68" stop-color="${t.shadow}" stop-opacity="${pale ? 0.24 : 0.36}"/><stop offset="1" stop-color="${t.shadow}" stop-opacity="0"/></radialGradient>`)
     + `</defs><g clip-path="${url("tile")}"><rect width="100" height="100" fill="${url("bg")}"/><circle data-glow cx="34" cy="66" r="46" fill="${url("glow")}"/>`
-    + `<g data-spin>${lineLayers}</g><g data-bot>${bodyLayers}</g><path d="${LOGO_EDGE}" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="1.6"/></g>`;
+    + `<g data-spin>${lineLayers}</g><g data-bot>${bodyLayers}${mat === "mecha" ? "" : `<g data-face="${id}"/>`}</g><path d="${LOGO_EDGE}" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="1.6"/></g>`;
 }
 
 /** The same bot in one colour, for the menu bar. The eyes are holes. */
@@ -268,10 +269,11 @@ function* attributes(pose: LogoPose, detail: "fine" | "coarse", material: LogoMa
 }
 
 /** Returns a function that shows a pose in the drawing inside `svg`. */
-export function logoPainter(svg: Element, detail: "fine" | "coarse", material: LogoMaterial): (pose: LogoPose) => void {
+export function logoPainter(svg: Element, detail: "fine" | "coarse", style: LogoStyle): (pose: LogoPose) => void {
+  const paintFace = facePainter(svg, detail, style);
   const found = new Map<string, Element[]>(), shown = new Map<string, string>();
   return (pose) => {
-    for (const [selector, index, name, value] of attributes(pose, detail, material)) {
+    for (const [selector, index, name, value] of attributes(pose, detail, style.material)) {
       const key = `${selector}|${index}|${name}`;
       if (shown.get(key) === value) continue;
       shown.set(key, value);
@@ -280,5 +282,6 @@ export function logoPainter(svg: Element, detail: "fine" | "coarse", material: L
       if (!nodes.length) continue;
       (index === null ? nodes : nodes.slice(index, index + 1)).forEach((node) => node.setAttribute(name, value));
     }
+    paintFace(pose);
   };
 }

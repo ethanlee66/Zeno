@@ -43,6 +43,8 @@ export interface SidebarProps {
   askUnread?: number;
   /** An agent finished a to-do and its reply is neither opened nor on the list in view. */
   todoUnread?: boolean;
+  /** When an agent last finished something, in ms. */
+  finishedAt?: number;
   syncTime?: string | null;
   syncing?: boolean;
   feishuRunning?: boolean;
@@ -70,7 +72,7 @@ const UTILITY_ROW = "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-[7px]
 function SidebarBody({
   activeView, onViewChange, activeSegment, onSegmentChange, domainScope, onDomainScopeChange,
   domainCounts, openCount, snoozedCount, doneCount, monthDay,
-  askRunning = 0, askNeedsApproval = false, askUnread = 0, todoUnread = false,
+  askRunning = 0, askNeedsApproval = false, askUnread = 0, todoUnread = false, finishedAt,
   syncTime, syncing, feishuRunning, health, updateState, rulesDirty,
   reminders, onSearch, onSync, onOpenSettings, onOpenUpdateWindow, onCollapse, onCloseMobile, onOpenUsage,
   desktopPlatform, desktopFullScreen, shown = true,
@@ -176,7 +178,7 @@ function SidebarBody({
             aria-label="Zeno"
             className="flex shrink-0 items-center justify-center rounded-lg p-0.5 transition active:scale-[0.95]"
           >
-            <ZenoLogo size={28} busy={Boolean(syncing)} sign={brandSign(askNeedsApproval, hasAlerts)} brief sleepy expressive hovered={brandHovered} pokeSignal={pokeCount} listenReactions={shown && !onCloseMobile} paused={!shown} />
+            <ZenoLogo size={36} busy={Boolean(syncing)} sign={brandSign(askNeedsApproval, hasAlerts)} brief signFirst finishedAt={finishedAt} sleepy expressive hovered={brandHovered} pokeSignal={pokeCount} listenReactions={shown && !onCloseMobile} paused={!shown} />
           </button>
           <Popover open={brandMenuOpen} onOpenChange={setBrandMenuOpen}>
             <PopoverTrigger asChild>
@@ -570,6 +572,7 @@ export function Sidebar({
             askNeedsApproval={bodyProps.askNeedsApproval}
             askUnread={bodyProps.askUnread}
             todoUnread={bodyProps.todoUnread}
+            finishedAt={bodyProps.finishedAt}
             syncing={bodyProps.syncing}
             health={bodyProps.health}
             updateState={bodyProps.updateState}

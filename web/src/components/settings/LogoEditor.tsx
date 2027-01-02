@@ -87,9 +87,9 @@ function Stage({
         className="cursor-crosshair touch-none"
       >
         <ZenoLogo
-          ref={logo} size={STAGE} look={moved ?? look} busy={shown === "busy"} expressive hovered={hovered && shown === "own"}
+          ref={logo} size={STAGE} look={moved ?? look} busy={shown === "busy"} signFirst expressive hovered={hovered && shown === "own"}
           visorOpen={visorOpen && shown === "own"}
-          sign={shown === "own" || shown === "busy" ? null : shown} trackCursor={shown === "own"}
+          sign={shown === "own" || shown === "busy" ? null : shown}
         />
       </div>
       <p className="inline-flex items-center gap-1.5 text-xs text-stone-500"><Pencil className="h-3 w-3" aria-hidden="true" />{t.drawHint}</p>

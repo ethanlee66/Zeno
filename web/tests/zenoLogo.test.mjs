@@ -78,6 +78,82 @@ test("the line turns into a sign and back, and the logo rests each time", () => 
   assert.ok(play(motion, 93_000, 10, { ...AWAY, brief: true, busy: true }).last.wait > 0, "a brief sign gives way to the work that goes on");
 });
 
+/** The faces and signs a logo shows one after the other. */
+function shows(motion, from, seconds, input) {
+  const seen = [];
+  const { last } = play(motion, from, seconds, input, (pose) => {
+    const sign = Object.keys(SIGNS).find((key) => lineIs(pose, SIGNS[key].line));
+    const now = pose.face && pose.faceOpen > 0.9 ? pose.face : sign;
+    if (now && seen.at(-1) !== now) seen.push(now);
+  });
+  return { seen, last };
+}
+
+test("news is shown as a face for a moment, and a sign that still stands comes back", () => {
+  const input = { ...AWAY, faces: "instead", small: true };
+  const motion = logo();
+  play(motion, 0, 1, input);
+  motion.setSign("waiting", 1_000);
+  const asks = shows(motion, 1_000, 30, input);
+  assert.deepEqual(asks.seen, ["blank", "waiting"]);
+  assert.equal(asks.last.wait, Infinity);
+  motion.setSign("done", 31_000);
+  let widest = 0;
+  play(motion, 31_000, 2, input, (pose) => { widest = Math.max(widest, pose.r); });
+  assert.ok(widest > DEFAULT_LOGO.bot.r * 1.25, "a small logo makes its bot larger for the face");
+  const done = play(motion, 33_016, 30, input).last;
+  assert.equal(done.wait, Infinity);
+  assert.deepEqual(done.pose, restingPose(DEFAULT_LOGO));
+});
+
+test("the sidebar logo shows the sign, then the face, then rests, also for something finished elsewhere", () => {
+  const input = { ...AWAY, brief: true, faces: "after", small: true };
+  for (const [personality, face] of [["classic", "sad"], ["tsundere", "angry"]]) {
+    const style = { ...DEFAULT_LOGO, personality }, motion = createLogoMotion(0, style, null, () => 0.5);
+    play(motion, 0, 1, input);
+    motion.setSign("failed", 1_000);
+    assert.deepEqual(shows(motion, 1_000, 20, input).seen, ["failed", face]);
+    motion.finished(21_000);
+    const { seen, last } = shows(motion, 21_000, 20, input);
+    assert.deepEqual(seen, ["done", "shades"], "the older sign is no news any more");
+    assert.deepEqual(last.pose, restingPose(style));
+    assert.equal(last.wait, Infinity);
+  }
+});
+
+test("a failure that was known before a question is no news when the question is answered", () => {
+  const input = { ...AWAY, brief: true, faces: "after" }, motion = logo("failed");
+  play(motion, 0, 1, input);
+  motion.setSign("waiting", 1_000);
+  assert.deepEqual(shows(motion, 1_000, 20, input).seen, ["waiting", "blank"]);
+  motion.setSign("failed", 21_000);
+  assert.deepEqual(shows(motion, 21_000, 20, input).seen, []);
+  motion.setSign(null, 41_000);
+  motion.setSign("waiting", 42_000);
+  motion.setSign("failed", 43_000);
+  assert.deepEqual(shows(motion, 43_000, 20, input).seen, ["failed", "sad"]);
+  motion.finished(63_000);
+  play(motion, 63_000, 1, input);
+  motion.setSign(null, 64_000);
+  assert.deepEqual(shows(motion, 64_000, 20, input).seen, ["done", "shades"], "an older sign that goes away does not cut off what was finished");
+});
+
+test("a greeting has a face, but not in the mecha helmet", () => {
+  const input = { ...AWAY, faces: "instead" };
+  for (const [style, face] of [[DEFAULT_LOGO, "stars"], [{ ...DEFAULT_LOGO, personality: "tsundere" }, "sly"], [LOGO_PRESETS.mecha, null]]) {
+    const motion = createLogoMotion(0, style, null, () => 0.5);
+    motion.poke("happy_orbit", 0);
+    const { seen, last } = shows(motion, 0, 15, input);
+    motion.poke("happy_orbit", 15_000);
+    assert.ok(play(motion, 15_000, 2.5, input).last.wait > 0, "a face that stands still is not drawn again");
+    assert.deepEqual(seen, face ? [face] : []);
+    assert.deepEqual(last.pose, restingPose(style));
+  }
+  const mecha = createLogoMotion(0, LOGO_PRESETS.mecha, null, () => 0.5);
+  mecha.setSign("failed", 0);
+  assert.deepEqual(shows(mecha, 0, 10, input).seen, ["failed"]);
+});
+
 test("a brief sign is not shown again when the logo appears with it", () => {
   const { frames, last } = play(logo("failed"), 0, 60, { ...AWAY, brief: true });
   assert.ok(lineIs(last.pose, DEFAULT_LOGO.line));

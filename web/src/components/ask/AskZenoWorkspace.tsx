@@ -530,7 +530,7 @@ export function AskZenoWorkspace({
               className={`w-full space-y-6 ${welcomeMaxW}`}
             >
               <div className="flex flex-col items-center space-y-3 text-center">
-                <InteractiveZenoButton size={isCompact ? 48 : 60} busy={streaming} label={t.welcome.greet} glow logoClassName="relative" className="relative flex items-center justify-center rounded-3xl p-2 transition active:scale-[0.96]" />
+                <InteractiveZenoButton key={crews.chat ? "bot" : "zeno"} size={isCompact ? 48 : 96} busy={streaming} label={t.welcome.greet} glow greets={!crews.chat} logoClassName="relative" className="relative flex items-center justify-center rounded-3xl p-2 transition active:scale-[0.96]" />
                 <div className="space-y-1.5">
                   <h1 className={`font-semibold tracking-tight text-ink ${isCompact ? "text-base" : "text-xl"}`}>
                     {crews.chat ? tt.crews.welcome : todoId ? t.welcome.todoTitle : !hasDomains ? t.welcome.setupTitle : t.welcome.title}

@@ -1,5 +1,5 @@
 import { tr } from "../i18n";
-import type { OverviewResponse, TodoItem, TodoWorkbenchSummary } from "../types";
+import type { ChatSessionSummary, ChildView, OverviewResponse, TodoItem, TodoWorkbenchSummary } from "../types";
 import { hasUnseenReply, isHandoffDismissed, replyFinishedAt } from "./replySeen";
 
 export type DueState = "overdue" | "soon" | "normal";
@@ -69,6 +69,15 @@ const isSessionFailed = (wb: TodoWorkbenchSummary): boolean =>
 /** Whether any to-do has a finished session whose reply was not opened yet. */
 export const hasUnseenTodoReply = (data: Pick<OverviewResponse, "todos" | "todo_workbenches">): boolean =>
   Object.values(data.todos).flat().some((item) => sessionSignal(item, data.todo_workbenches?.[item.domain]?.[item.id]) === "reply");
+
+/** When an agent last finished something, in ms; 0: nothing yet. `unread` are threads with a reply nobody looked at. */
+export function lastFinishedAt(
+  data: Pick<OverviewResponse, "todo_workbenches"> | null, topics: ReadonlyArray<Pick<ChildView, "state" | "updated_at">>, unread: ReadonlyArray<Pick<ChatSessionSummary, "updated_at">>,
+): number {
+  const todos = Object.values(data?.todo_workbenches ?? {}).flatMap((byId) => Object.values(byId)).map((wb) => replyFinishedAt(wb) ?? 0);
+  const chats = [...topics.filter((topic) => topic.state === "completed"), ...unread].map((chat) => Date.parse(chat.updated_at) || 0);
+  return Math.max(0, ...todos, ...chats);
+}
 
 /** Whose turn it is on a to-do an agent worked on: the agent is `running`, or it `finished` (with a reply, seen or not,
  *  or by failing) and the owner has not closed, snoozed, continued or moved it back to to-dos. */

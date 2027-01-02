@@ -1,4 +1,5 @@
 import type { ZenoReactionKind } from "../configBus";
+import { FACES, faceOfSign, type LogoFace } from "./logoFaces.ts";
 import { LINE_POINTS, SIGNS, type Eyes, type Line, type LogoSign, type Point } from "./logoLine.ts";
 import type { LogoMaterial, LogoPersonality, LogoStyle } from "./logoStyle.ts";
 
@@ -17,6 +18,8 @@ export interface LogoPose {
   glint: number;
   /** Mecha suit-up layers: 0 = locked, 1 = open/retracted. */
   armorShell: number; armorFace: number; armorFlash: number; visorPower: number;
+  /** The face it has on, how far its eyes are open, how far the sunglasses came down, and for how many seconds it has it. */
+  face: LogoFace | null; faceOpen: number; faceDrop: number; faceAge: number;
   lineX: Float64Array; lineY: Float64Array; lineW: Float64Array;
 }
 export interface LogoInput {
@@ -26,6 +29,10 @@ export interface LogoInput {
   brief?: boolean;
   /** Nothing moves by itself at rest: no blinking, no looking around. */
   quiet?: boolean;
+  /** News is also shown as a face, for a moment: `instead` of its sign, or `after` it. Without this there are only signs. */
+  faces?: "instead" | "after";
+  /** Too small for a face on the usual body: the bot grows while it has one, and the line makes room. */
+  small?: boolean;
   /** Falls asleep when nobody has touched the window for a while. */
   sleepy?: boolean;
   /** Runs occasional personality idle quirks (only for primary brand/studio logos so per-message icons stay idle). */
@@ -116,6 +123,9 @@ const POKE_ORDER: ZenoReactionKind[] = ["happy_orbit", "wink", "curious"];
 const FOLLOW_SECONDS = 8;
 /** Work can go on for hours, so the logo then draws at about 30 fps, and 12 while another app is in use. */
 const BUSY_WAIT_MS = 28, BUSY_WAIT_BACKGROUND_MS = 74;
+/** `FACE_SETTLES`: by then every part of a face stands still. */
+const FACE_SECONDS = 2.8, SIGN_BEFORE_FACE_SECONDS = 1.4, FACE_SETTLES = 1.7;
+const SMALL_FACE = { r: 35.75, line: 1.23, width: 0.7 };
 const DONE_SECONDS = 2.2, BRIEF_SECONDS = 6, SLEEP_AFTER_SECONDS = 600;
 const RETURN_SECONDS = 0.5, GLINT_SECONDS = 0.65, SUITUP_SECONDS = 1.25;
 
@@ -131,6 +141,7 @@ export function restingPose(style: MotionStyle, shownSign: LogoSign | null = nul
     yaw: eyes.yaw, pitch: eyes.pitch, roll: eyes.roll, eyeL: lid, eyeR: lid, happy: eyes.happy ?? 0, closed: eyes.closed ?? 0, worry: eyes.worry ?? 0,
     x: at.x, y: at.y + (1 - squash) * at.r, r: at.r, sx: 1 / Math.sqrt(squash), sy: squash, spin: 0, glow: REST_GLOW,
     glint: 0, armorShell: 0, armorFace: style.material === "mecha" && !shownSign && visorOpen ? 1 : 0, armorFlash: 0, visorPower: shownSign === "asleep" ? 0.18 : 1,
+    face: null, faceOpen: 0, faceDrop: 0, faceAge: 0,
     lineX: Float64Array.from(shown.points, (p) => p[0]), lineY: Float64Array.from(shown.points, (p) => p[1]), lineW: Float64Array.from(shown.widths),
   };
 }
@@ -146,6 +157,7 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
     eyeL: spring(start.eyeL, 420, 26), eyeR: spring(start.eyeR, 420, 26), happy: spring(start.happy, 220, 21), closed: spring(start.closed, 90, 18), worry: spring(start.worry, 160, 18),
     glow: spring(REST_GLOW, 45, 10), spin: spring(0, 52, 11),
     armorShell: spring(0, 260, 22), armorFace: spring(0, 310, 24), armorFlash: spring(0, 75, 14), visorPower: spring(start.visorPower, 160, 18),
+    faceOpen: spring(0, 420, 24), faceDrop: spring(0, 230, 17),
   };
   const springs = Object.values(sp);
   const { lineX, lineY, lineW } = start;
@@ -172,8 +184,9 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
   let tsunPeekAt = -Infinity, tsunLastSide = 1;
   let suitUpAt = -Infinity, suitUpPhase = 0, wasVisorOpen = false;
   // A sign that is there from the start is no news: it stands still, or is not shown at all when it is a brief one.
-  let sign = startSign, signAt = -Infinity, shown: LogoSign | "busy" | null = startSign === "done" ? null : startSign;
+  let sign = startSign, covered: LogoSign | null = null, signAt = -Infinity, shown: LogoSign | "busy" | null = startSign === "done" ? null : startSign;
   let morphAt = -Infinity, busySince = 0;
+  let face: LogoFace | null = null, faceAt = 0, landed = false, finishedAt = -Infinity;
 
   const syncClock = (nowMs?: number) => {
     if (nowMs === undefined) return;
@@ -193,15 +206,23 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
   };
 
   /** What to show now, and when that ends by itself. */
-  function showing({ busy, brief, sleepy }: LogoInput): { now: LogoSign | "busy" | null; until: number } {
-    if (sign) {
+  function showing({ busy, brief, sleepy, faces }: LogoInput): { now: LogoSign | "busy" | null; until: number; mood?: LogoFace } {
+    const news = finishedAt > signAt ? "done" as const : sign, newsAt = Math.max(finishedAt, signAt);
+    const mood = news && faces && matOf() !== "mecha" ? faceOfSign(news, persOf()) : null;
+    if (news && mood) {
+      const from = newsAt + (faces === "after" ? SIGN_BEFORE_FACE_SECONDS : 0), until = from + FACE_SECONDS;
+      if (elapsed < from) return { now: news, until: from };
+      if (elapsed < until) return { now: null, until, mood };
+      if (sign && sign !== "done" && !brief) return { now: sign, until: Infinity };
+    } else if (sign) {
       if (sign !== "done" && !brief) return { now: sign, until: Infinity };
       const until = signAt + (sign === "done" ? DONE_SECONDS : BRIEF_SECONDS);
       if (elapsed < until) return { now: sign, until };
     }
+    if (elapsed < finishedAt + DONE_SECONDS) return { now: "done", until: finishedAt + DONE_SECONDS };
     if (busy) { touchedAt = elapsed; return { now: "busy", until: Infinity }; }
     if (!sleepy) return { now: null, until: Infinity };
-    const sleepAt = Math.max(touchedAt, Number.isFinite(signAt) ? signAt : 0) + SLEEP_AFTER_SECONDS;
+    const sleepAt = Math.max(touchedAt, finishedAt) + SLEEP_AFTER_SECONDS;
     return elapsed >= sleepAt ? { now: "asleep", until: Infinity } : { now: null, until: sleepAt };
   }
   const towards = ([x, y]: Point): Eyes => ({ yaw: clamp((x - sp.x.val) / 60, -0.62, 0.62), pitch: clamp((y - sp.y.val) / 75, -0.44, 0.44), roll: clamp((sp.x.val - x) / 260, -0.2, 0.2) });
@@ -250,9 +271,14 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
     pointerLeft() { followUntil = -1; },
     setSign(next: LogoSign | null, nowMs: number) {
       if (next === sign) return;
-      sign = next; signAt = (nowMs - startMs) / 1000;
+      // A question only covered the failure for a while: what comes back from under it is no news.
+      const known = sign === "waiting" && covered === next && next === "failed";
+      if (next === "waiting") covered = sign;
+      sign = next; touchedAt = (nowMs - startMs) / 1000; signAt = next && !known ? touchedAt : -Infinity;
       if (next === "done" && matOf() === "mecha") { syncClock(nowMs); sp.armorFlash.val = 0.72; glintAt = elapsed; }
     },
+    /** Something was finished elsewhere: shown once, whatever sign stands. */
+    finished(nowMs: number) { finishedAt = (nowMs - startMs) / 1000; },
     setStyle(next: MotionStyle, nowMs?: number) {
       if (own === next) return;
       syncClock(nowMs);
@@ -271,13 +297,17 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
     draw(next: { line: Line; tip: Point } | null) { drawing = next; if (next) morphAt = -Infinity; },
 
     step(nowMs: number, input: LogoInput): LogoStep {
-      const { quiet = false, expressive = false, visorOpen = false, hovered, focused, pointer } = input;
+      const { quiet = false, expressive = false, visorOpen = false, small = false, hovered, focused, pointer } = input;
       const dt = clamp((nowMs - lastMs) / 1000, 0.001, 0.05);
       lastMs = nowMs; elapsed = (nowMs - startMs) / 1000;
       const pers = persOf(), mat = matOf(), prof = PROFILES[pers];
-      const { now: current, until } = showing(input);
+      const { now: current, until, mood: signMood } = showing(input);
       if (current !== shown) { shown = current; morphAt = elapsed; if (current === "busy") busySince = elapsed; }
-      const as = current && current !== "busy" ? SIGNS[current] : null, idle = !current && !drawing;
+      const as = current && current !== "busy" ? SIGNS[current] : null, idle = !current && !signMood && !drawing;
+      const greets = Boolean(input.faces && mat !== "mecha" && idle && reaction === "happy_orbit");
+      let mood: LogoFace | null = signMood ?? null;
+      if (greets) mood = pers === "tsundere" ? "sly" : "stars";
+      if (drawing) mood = null;
 
       if (hovered && !wasHovered && idle && !reaction) {
         hoverSince = elapsed; glintAt = elapsed;
@@ -302,7 +332,7 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
       let scale = hovered ? (pers === "lively" ? 1.065 : pers === "quiet" ? 1.025 : 1.04) : 1;
       let { x, y, r } = as?.bot ?? own.bot, { points } = as?.line ?? own.line;
       const { widths } = as?.line ?? own.line;
-      let widthAt = (i: number) => widths[i]!, playing = false;
+      let widthAt = (i: number) => widths[i]!, playing = false, squashed = 1;
       let glowTarget = current === "busy" ? 0.58 : hovered || reaction ? 0.62 : REST_GLOW;
 
       let shellTarget = 0, faceTarget = mat === "mecha" && visorOpen ? 1 : 0, visorTarget = current === "asleep" ? 0.18 : 1;
@@ -385,7 +415,8 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
 
       if (reaction) {
         const age = elapsed - reactionAt;
-        if (!idle) { reaction = null; }
+        if (!idle || (greets && age > FACE_SECONDS)) reaction = null;
+        else if (greets) glowTarget = 0.64;
         else if (pers === "lively") {
           if (reaction === "happy_orbit") { eyes = { yaw: 0.16, pitch: -0.18, roll: -0.24, happy: age < 1 ? 1 : 0 }; scale = 1.09; if (!reactionHopped && age >= 0.38) { reactionHopped = true; impulse(1.8, -1.6, -34); } if (age > 1.25) reaction = null; }
           else if (reaction === "wink") { eyes = { yaw: 0.34, pitch: -0.16, roll: -0.28 }; scale = 1.08; if (age < 0.36) { eyeL = 1.1; eyeR = 0.08; } if (age > 0.65) reaction = null; }
@@ -417,9 +448,39 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
         const age = elapsed - blinkingSince, bd = prof.blinkDur;
         if (age < bd || (doubleBlink && age >= bd * 2 && age < bd * 3)) eyeL = eyeR = 0.08;
         else if (!doubleBlink || age >= bd * 3) { blinkingSince = -1; nextBlinkAt = elapsed + prof.blinkEvery[0] + random() * prof.blinkEvery[1]; }
-      } else if (!quiet && focused && current !== "asleep" && current !== "done" && !suitingUp && elapsed >= nextBlinkAt) {
+      } else if (!quiet && focused && current !== "asleep" && current !== "done" && !suitingUp && !face && !mood && elapsed >= nextBlinkAt) {
         blinkingSince = elapsed; doubleBlink = random() < prof.doubleBlinkChance; eyeL = eyeR = 0.08;
       }
+
+      // One face gives way to the next, and to the plain eyes, inside a blink. Sunglasses come down over open eyes instead.
+      if (face !== mood && sp.faceOpen.val < 0.06 && sp.faceDrop.val < 0.06) {
+        face = mood; faceAt = elapsed; landed = false;
+        sp.faceOpen.val = sp.faceOpen.vel = sp.faceDrop.val = sp.faceDrop.vel = 0;
+        if (face === "angry") impulse(2.4, -2.2);
+      }
+      const faceAge = face ? elapsed - faceAt : 0, wears = face !== null && face === mood;
+      let faceOpen = 0;
+      if (face) {
+        const { look, squash: faceSquash = 1 } = FACES[face], glasses = face === "shades";
+        if (wears) {
+          eyes = { ...look }; scale = 1;
+          faceOpen = faceAge > (glasses ? 0.3 : 0.1) ? 1 : 0;
+          if (glasses && !landed && faceAge > 0.26) { landed = true; impulse(2.6, -2.4, 22); }
+          if (face === "blank" && ((faceAge > 0.95 && faceAge < 1.07) || (faceAge > 1.2 && faceAge < 1.32))) faceOpen = 0.06;
+          if (face === "angry" && faceAge < 0.9) x += Math.sin(faceAge * 34) * 2.6 * (0.9 - faceAge);
+          if (face === "sad" && faceAge < 1.5) x += Math.sin(faceAge * 9) * 1.2 * (1.5 - faceAge);
+          if (small) {
+            x += 50 - own.bot.x; y = 50; r = SMALL_FACE.r;
+            points = points.map(([px, py]): Point => [50 + (px - 50) * SMALL_FACE.line, 50 + (py - 50) * SMALL_FACE.line]);
+            widthAt = (i) => widths[i]! * SMALL_FACE.width;
+          }
+          squashed = faceSquash;
+          playing ||= faceAge < FACE_SETTLES;
+        }
+        const glassesCover = wears ? faceAge > 0.2 : sp.faceDrop.val > 0.6;
+        if (!glasses || glassesCover) eyeL = eyeR = 0.06;
+      }
+      sp.faceOpen.target = faceOpen; sp.faceDrop.target = wears && face === "shades" ? 1 : 0;
 
       const waveDur = pers === "quiet" ? 1.6 : pers === "lively" ? 1 : 1.3;
       const wave = (elapsed - waveAt) / (waveDur * 0.8);
@@ -440,7 +501,7 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
         line.points.forEach((p, i) => { [lineX[i], lineY[i]] = p; lineW[i] = line.widths[i]!; speedX[i] = speedY[i] = 0; });
       }
 
-      const squash = drawing ? 1 : as?.squash ?? 1;
+      const squash = drawing ? 1 : as?.squash ?? squashed;
       sp.yaw.target = eyes.yaw; sp.pitch.target = eyes.pitch; sp.roll.target = eyes.roll; sp.eyeL.target = eyeL; sp.eyeR.target = eyeR;
       sp.happy.target = eyes.happy ?? 0; sp.closed.target = eyes.closed ?? 0; sp.worry.target = eyes.worry ?? 0;
       sp.x.target = x; sp.y.target = y + (1 - squash) * r; sp.r.target = r; sp.sx.target = scale / Math.sqrt(squash); sp.sy.target = scale * squash;
@@ -456,14 +517,17 @@ export function createLogoMotion(startMs: number, style: MotionStyle, startSign:
         happy: clamp(sp.happy.val, 0, 1), closed: clamp(sp.closed.val, 0, 1), worry: sp.worry.val, x: sp.x.val, y: sp.y.val, r: sp.r.val, sx: sp.sx.val, sy: sp.sy.val,
         spin: sp.spin.val, glow: clamp(sp.glow.val, 0.2, 0.85), glint: glintActive ? (elapsed - glintAt) / GLINT_SECONDS : 0,
         armorShell: clamp(sp.armorShell.val, 0, 1.15), armorFace: clamp(sp.armorFace.val, 0, 1.15), armorFlash: Math.max(0, sp.armorFlash.val), visorPower: sp.visorPower.val,
+        face, faceOpen: sp.faceOpen.val, faceDrop: sp.faceDrop.val, faceAge,
         lineX, lineY, lineW,
       };
 
-      if (reaction || playing || glintActive || blinkingSince >= 0 || elapsed < winkUntil || drawing) return { pose, wait: 0 };
+      if ((reaction && !greets) || playing || glintActive || blinkingSince >= 0 || elapsed < winkUntil || drawing) return { pose, wait: 0 };
       if (current === "busy") return { pose, wait: focused ? BUSY_WAIT_MS : BUSY_WAIT_BACKGROUND_MS };
       if (lineMoves || !springs.every(atRest)) return { pose, wait: 0 };
       const due = [until];
-      if (focused && !quiet && current !== "asleep") {
+      if (greets) due.push(reactionAt + FACE_SECONDS);
+      // The plain eyes neither blink nor look around behind a face.
+      if (focused && !quiet && current !== "asleep" && !face) {
         due.push(nextBlinkAt);
         if (idle && !at) { due.push(nextGlanceAt); if (expressive && pers !== "classic") due.push(nextIdleQuirkAt); }
       }
