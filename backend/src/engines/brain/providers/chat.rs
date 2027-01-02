@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     base::{runtime, util::{self, Result}},
-    data::records::chat::ChatPermissionMode,
+    data::{chat_runs::not_a_command, records::chat::ChatPermissionMode},
     engines::brain::{BrainConfig, scope_paths},
 };
 use serde_json::{Value, json};
@@ -109,7 +109,7 @@ fn claude_stream_user_stdin(prompt: &str, images: &[ChatImageFile]) -> Result<St
         let bytes = std::fs::read(&img.path).map_err(|e| format!("读取图片失败：{e}"))?;
         Ok(json!({"type": "image", "source": {"type": "base64", "media_type": img.mime, "data": crate::data::chat_attachments::encode_base64(&bytes)}}))
     }).collect::<Result<Vec<Value>>>()?;
-    content.push(json!({"type": "text", "text": prompt}));
+    content.push(json!({"type": "text", "text": not_a_command(prompt)}));
     Ok(format!("{}\n", json!({"type": "user", "message": {"role": "user", "content": content}})))
 }
 
@@ -168,8 +168,9 @@ pub fn build_chat_invocation_with_session(
             args.extend(runtime::strings(&[
                 "--output-format", "stream-json", "--verbose",
                 "--include-partial-messages", "--mcp-config", &mcp.to_string_lossy(),
-                "--strict-mcp-config", "--disable-slash-commands",
-                "--setting-sources", if full_access { "" } else { "project" }, "--settings", &settings.to_string(),
+                "--strict-mcp-config",
+                // With full access the owner's own skills and global rules apply, as on the other engines.
+                "--setting-sources", if full_access { "user" } else { "project" }, "--settings", &settings.to_string(),
             ]));
             if full_access {
                 args.push("--dangerously-skip-permissions".into());
@@ -185,7 +186,8 @@ pub fn build_chat_invocation_with_session(
                 .map(|n| format!("mcp__zeno__{n}")).filter(|t| t != CHAT_PERMISSION_PROMPT_TOOL).collect();
             args.extend(["--allowedTools".into(), zeno_tools.join(",")]);
             if !full_access {
-                args.push("--disallowedTools".into());
+                // A skill can allow tools by itself, which would get round the approvals of these modes.
+                args.extend(["--disable-slash-commands".into(), "--disallowedTools".into()]);
                 args.extend(CLAUDE_CHAT_DENIED_TOOLS.iter().map(|t| (*t).into()));
                 args.extend(flag_safe(&hard_deny));
             }

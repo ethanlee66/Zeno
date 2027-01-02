@@ -11,6 +11,7 @@ use crate::{
         card_store, git_tools::{self, git_env, git_out, is_hex_oid, parse_status_z}, merge_watch,
         records::card::KIND_TASK_SESSION, todos::Todos,
     },
+    work::crews,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -424,6 +425,18 @@ pub(crate) fn link_entries(receipts: &[Receipt], repo: &Path, entries: &[Entry],
     link
 }
 
+/// Every receipt of the worktree `path`: the linked one first, then the others that worked in the same directory.
+pub(crate) fn users<'a>(receipts: &'a [Receipt], linked: Option<usize>, repo: &Path, path: &Path) -> Vec<&'a Receipt> {
+    let others = receipts.iter().enumerate().filter(|(i, r)| Some(*i) != linked && r.repo == repo && r.worktree_path.as_deref() == Some(path)).map(|(_, r)| r);
+    linked.map(|i| &receipts[i]).into_iter().chain(others).collect()
+}
+/// Why one of the sessions of a worktree still needs it.
+pub(crate) fn user_blockers(root: &Path, users: &[&Receipt], live: LiveFn) -> Vec<&'static str> {
+    // Between two steps of a crew's job no session runs, but the next one goes on in the same place.
+    if users.iter().any(|r| crews::job_open(root, &r.linked.proposal_id)) { return vec!["live_session"]; }
+    users.iter().map(|r| blockers::session_blockers(root, &blockers::SessionRef::of(r), live)).find(|b| !b.is_empty()).unwrap_or_default()
+}
+
 /// What git says about one repository.
 struct RepoState { listed: std::result::Result<Vec<Entry>, String>, target: Option<String>, target_commit: Option<String> }
 
@@ -509,8 +522,8 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
                 w.dirty = dirty(root, &path);
                 let in_root = wt_roots.iter().any(|r| path.starts_with(r) && path != r.as_path());
                 let mut b = blockers::worktree_static_blockers(w, in_root);
-                if b.iter().all(|c| blockers::SOFT.contains(c)) && let Some(r) = w.receipt.map(|i| &receipts[i]) {
-                    b.extend(blockers::session_blockers(root, &blockers::SessionRef::of(r), opts.live));
+                if b.iter().all(|c| blockers::SOFT.contains(c)) {
+                    b.extend(user_blockers(root, &users(receipts, w.receipt, &repo, &path), opts.live));
                 }
                 w.reclaimable = b.is_empty();
                 w.confirmable = !b.is_empty() && b.iter().all(|c| blockers::SOFT.contains(c));

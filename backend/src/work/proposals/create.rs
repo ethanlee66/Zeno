@@ -137,7 +137,7 @@ pub(super) fn validate_session_params(root: &Path, domain: &str, id: &str, paylo
         open_app: p.open_app.unwrap_or(payload.open_app),
         move_todo_to_active: p.move_todo_to_active.unwrap_or(payload.move_todo_to_active),
         reason: payload.reason.clone(),
-        design_first: p.design_first.unwrap_or(payload.design_first) || repo_requires_design(root, &repo.path),
+        design_first: p.design_first.unwrap_or(payload.design_first) || !p.design_settled && repo_requires_design(root, &repo.path),
         workspace_kind: new_kind.into(), acceptance, inputs, task_session_version: payload.task_session_version,
         source_attachments, removed_inputs, model_source,
     };
@@ -221,7 +221,7 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
     };
 
     let loc = crate::base::runtime::locale(root);
-    let design_first = input.design_first.unwrap_or(false) || (repo.is_git && repo_requires_design(root, &repo.path));
+    let design_first = input.design_first.unwrap_or(false) || (repo.is_git && !input.design_settled && repo_requires_design(root, &repo.path));
     // Design §16: a model named by the owner / brain wins; else the task type's default, then the global one.
     let (provider, model) = (non_empty_str(input.provider.as_deref()).map(str::to_string), non_empty_str(input.model.as_deref()).map(str::to_string));
     let (provider, model, model_options, model_source) = if provider.is_some() || model.is_some() || input.model_source.is_some() {

@@ -167,7 +167,7 @@ impl McpActor {
     pub fn is_chat(&self) -> bool { self.actor == "chat" }
     /// Any Ask Zeno chat run (claude `--actor chat` or agy via the inherited env).
     pub fn is_chat_run(&self) -> bool { self.is_chat() || self.chat_env }
-    /// This chat run may use `zeno_dispatch` and `zeno_schedule`.
+    /// This chat run may use `zeno_dispatch`, `zeno_crew` and `zeno_schedule`.
     pub fn can_dispatch(&self) -> bool { self.is_chat_run() && !self.dispatch_nonce.trim().is_empty() && !self.dispatch_url.trim().is_empty() }
 }
 
@@ -188,7 +188,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "zeno_propose_memory", "zeno_propose_skill", "zeno_get_memory",
     "zeno_search_history", "zeno_search_notes", "zeno_read_note", "zeno_save_note",
     "zeno_calendar_events", "zeno_draft_reply", "zeno_save_todo_draft", "zeno_prepare_worktree",
-    "zeno_get_decisions", "permission_prompt", "zeno_dispatch", "zeno_schedule", "zeno_work_overview", "zeno_read_session", "zeno_show_html",
+    "zeno_get_decisions", "permission_prompt", "zeno_dispatch", "zeno_crew", "zeno_schedule", "zeno_work_overview", "zeno_read_session", "zeno_show_html",
     "zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source",
 ];
 

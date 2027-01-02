@@ -2,8 +2,9 @@
 //! message or scheduled task, any engine, any chat permission mode) registers the nonce of its topic here while it runs, bound to
 //! {session, run, workspace, to-do, origin}. The turn's `zeno-mcp` gets the nonce and [`url`] through its environment and posts them
 //! back; Fast Brain passes its own in process. The model never supplies the binding, and a report turn, Feishu or a
-//! webhook has no nonce, so none of them can dispatch.
-use crate::data::chat_permissions::ChatEventSink;
+//! webhook has no nonce, so none of them can dispatch. The one exception is the report turn of a crew's lead: it is
+//! registered with [`TurnBinding::crew`] and only reaches the members of that crew, for the job it reports on.
+use crate::data::{chat_permissions::ChatEventSink, records::crew::CrewTurn};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -20,6 +21,8 @@ pub struct TurnBinding {
     pub todo_id: Option<String>,
     /// `console` / `queue` / `schedule` …
     pub origin: String,
+    /// The turn is the lead's of a crew (`crate::work::crews`).
+    pub crew: Option<CrewTurn>,
 }
 
 /// `frames`: the `spawn` frames of the work sent off so far (stored on the turn's reply, `chat::finalize_turn`).

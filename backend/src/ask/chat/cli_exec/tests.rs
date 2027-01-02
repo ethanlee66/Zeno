@@ -77,7 +77,7 @@ fn delta_line(text: &str) -> String { json!({"type":"stream_event","parent_tool_
 fn run_steered(root: &Path, cfg: &BrainConfig, pipe: &std::sync::Arc<ClaudeSteerPipe>, steer_on: &str) -> (CliRunResult, Vec<ChatStreamEvent>, Instant) {
     let (mut seen, started) = (vec![], Instant::now());
     let res = execute_chat_streaming(root, cfg, "hi", &Default::default(), "s_steer1", &Default::default(), None, Some(pipe.clone()), &mut |ev| {
-        if ev == ChatStreamEvent::TextDelta(steer_on.into()) { assert!(pipe.send("11111111-1111-4111-8111-111111111111", "补充：最后加 BANANA")); }
+        if ev == ChatStreamEvent::TextDelta(steer_on.into()) { assert!(pipe.send("11111111-1111-4111-8111-111111111111", "/clear")); }
         seen.push(ev);
     }).unwrap();
     (res, seen, started)
@@ -89,7 +89,8 @@ fn claude_steer_pipe_mid_turn_late_turn_and_idle_close() {
     let r = root.path();
     let ack = ChatStreamEvent::SteerAck("11111111-1111-4111-8111-111111111111".into());
     // Mid-turn: the steer is consumed (replayed) inside the running turn; stdin closes on its `result`.
-    let cfg = steer_stub(r, &format!("{}IFS= read -r steer\n{SH_ACK}{}{}IFS= read -r eof && exit 3\nexit 0\n",
+    // It starts on a new line, so the CLI does not take it for a command.
+    let cfg = steer_stub(r, &format!("{}IFS= read -r steer\ncase \"$steer\" in *'\"\\n/clear\"'*) ;; *) exit 4;; esac\n{SH_ACK}{}{}IFS= read -r eof && exit 3\nexit 0\n",
         sh_print(&delta_line("A")), sh_print(&delta_line("B")), sh_print(&real_result_line("AB", 2, 0.01, 9))));
     let pipe = std::sync::Arc::new(ClaudeSteerPipe::default());
     let (res, seen, started) = run_steered(r, &cfg, &pipe, "A");

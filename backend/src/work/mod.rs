@@ -1,6 +1,7 @@
 //! Task sessions: proposals, dispatch, worktrees, drafts.
 
 pub mod actions;
+pub mod crews;
 pub mod dispatch;
 pub(crate) mod dispatch_records;
 pub mod domain_pick;

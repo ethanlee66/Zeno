@@ -21,7 +21,6 @@ const FOLLOWUP_RESULT_WINDOW: usize = 6;
 
 /// Reusable harvest-time probe data for one proposal turn, computed once and shared across open dispatch records.
 pub struct HarvestContext {
-    turn: u32,
     design_ready: bool,
     git: git_snap::ProposalChanges,
     repo_gates: Vec<String>,
@@ -29,13 +28,13 @@ pub struct HarvestContext {
 }
 
 impl HarvestContext {
-    /// Runs the lightweight git probe, repo gate lookup, and SQLite tool-event query once for `p`.
-    pub fn collect(root: &Path, p: &ActionProposal) -> Option<Self> {
+    /// Runs the lightweight git probe, repo gate lookup, and SQLite tool-event query once for `p`. `checks_only`: the turn
+    /// was to check the code, not to change it, so a script it wrote elsewhere for that is no change.
+    pub fn collect(root: &Path, p: &ActionProposal, checks_only: bool) -> Option<Self> {
         let r = p.receipt.as_ref()?;
         let design_ready = r.is_design_ready();
         if design_ready {
             return Some(Self {
-                turn: r.turn,
                 design_ready: true,
                 git: git_snap::ProposalChanges::default(),
                 repo_gates: vec![],
@@ -48,8 +47,8 @@ impl HarvestContext {
         } else {
             policy::check_commands(root, &r.repo_path)
         };
-        let tools = inspect_turn_events(root, &r.session_id, r.turn + 1, r.session_dir.as_deref(), &repo_gates);
-        Some(Self { turn: r.turn, design_ready: false, git, repo_gates, tools })
+        let tools = inspect_turn_events(root, &r.session_id, r.turn + 1, Dirs { session: r.session_dir.as_deref(), worktree: r.worktree_path.as_deref(), checks_only }, &repo_gates);
+        Some(Self { design_ready: false, git, repo_gates, tools })
     }
 
     /// Evaluates one dispatch record against the collected turn probes and full unclipped texts.
@@ -59,7 +58,7 @@ impl HarvestContext {
             return None;
         }
         let git_changed = !self.git.files.is_empty()
-            && (self.turn == 0 || before_change_mark.is_none_or(|before| self.git.fingerprint.as_deref() != Some(before)));
+            && before_change_mark.is_none_or(|before| self.git.fingerprint.as_deref() != Some(before));
         let code_changed = git_changed || self.tools.code_changed;
         if !code_changed {
             return Some(Verification { code_changed: false, changed_files: vec![], verified: false, evidence: vec![] });
@@ -75,6 +74,17 @@ impl HarvestContext {
             push_unique(&mut changed_files, f.clone(), MAX_CHANGED_FILES);
         }
 
+        let evidence = self.evidence(texts);
+        Some(Verification {
+            code_changed: true,
+            changed_files,
+            verified: !evidence.is_empty(),
+            evidence,
+        })
+    }
+
+    /// The checks that were really run in the turn, with what came out of them.
+    pub fn evidence(&self, texts: &[Option<&str>]) -> Vec<String> {
         let mut evidence = Vec::new();
         for ev in &self.tools.verified_cmds {
             push_unique(&mut evidence, ev.clone(), MAX_EVIDENCE_ITEMS);
@@ -88,13 +98,7 @@ impl HarvestContext {
                 }
             }
         }
-
-        Some(Verification {
-            code_changed: true,
-            changed_files,
-            verified: !evidence.is_empty(),
-            evidence,
-        })
+        evidence
     }
 }
 
@@ -109,7 +113,7 @@ pub fn assess(
     if plan_only {
         return None;
     }
-    HarvestContext::collect(root, p)?.assess(false, before_change_mark, texts)
+    HarvestContext::collect(root, p, false)?.assess(false, before_change_mark, texts)
 }
 
 static VERIFY_CMD_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -135,7 +139,7 @@ static NEGATED_CMD_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)(?:",
         r"未执行|未运行|没运行|没跑|没有运行|没有执行|未跑|跳过|略过|无法运行|无法执行|未能运行|未能执行|尚未运行|尚未执行|未验证|尚未验证|待验证|暂未|建议运行|请运行|可运行|可以运行|如需验证",
-        r"|\b(?:not\s+run|did\s+not\s+run|didn'?t\s+run|haven'?t\s+run|hasn'?t\s+run|not\s+executed|not\s+tested|not\s+verified|unverified|skipped|unable\s+to\s+run|could\s+not\s+run|cannot\s+run|can'?t\s+run|failed\s+to\s+run|please\s+run|you\s+can\s+run|should\s+run)\b",
+        r"|\b(?:not\s+run|did\s+not\s+run|didn'?t\s+run|haven'?t\s+run|hasn'?t\s+run|not\s+executed|not\s+tested|not\s+verified|unverified|(?<!\b0\s)skipped|unable\s+to\s+run|could\s+not\s+run|cannot\s+run|can'?t\s+run|failed\s+to\s+run|please\s+run|you\s+can\s+run|should\s+run)\b",
         r")",
     ))
     .expect("negated command regex")
@@ -155,7 +159,7 @@ static PASS_OUTCOME_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"|\bexit(?:\s+code)?\s*[:=]?\s*0\b",
         r"|\bexited(?:\s+with)?\s*(?:code\s*)?0\b",
         r"|\bstatus\s*[:=]?\s*0\b",
-        r"|退出码\s*[:：=]?\s*0\b",
+        r"|退出码\s*[:：=]?\s*`?0\b",
         r"|\b(?:all\s+)?(?:tests?|checks?)\s+passed\b",
         r"|\b(?:build\s+succeeded|compiled\s+successfully|succeeded)\b",
         r"|\bpass(?:ed)?\b",
@@ -175,7 +179,7 @@ static FAIL_OUTCOME_RE: LazyLock<Regex> = LazyLock::new(|| {
         r"test\s+result:\s*failed\b",
         r"|\b[1-9]\d*\s+(?:failed|errors?|violations?)\b",
         r"|\bexit(?:\s+code)?\s*[:=]?\s*[1-9]\d*\b",
-        r"|退出码\s*[:：=]?\s*[1-9]\d*\b",
+        r"|退出码\s*[:：=]?\s*`?[1-9]\d*\b",
         r"|\berror\[E\d+\]",
         r"|(?<!0\s)(?<!no\s)(?<!without\s)\bfailed\b",
         r"|未通过|不通过|测试失败|编译失败|构建失败|检查失败|校验失败|执行失败",
@@ -199,11 +203,26 @@ struct TurnToolSignals {
     verified_cmds: Vec<String>,
 }
 
+/// Where a turn worked, to tell its changes from its notes and scratch files.
+#[derive(Clone, Copy)]
+struct Dirs<'a> { session: Option<&'a str>, worktree: Option<&'a str>, checks_only: bool }
+
+impl Dirs<'_> {
+    fn in_worktree<'p>(&self, path: &'p str) -> Option<&'p str> {
+        let dir = self.worktree.map(|w| w.trim().trim_end_matches('/')).filter(|w| !w.is_empty())?;
+        path.trim().strip_prefix(dir)?.strip_prefix('/')
+    }
+    fn is_change(&self, path: &str) -> bool {
+        let elsewhere = self.checks_only && self.worktree.is_some() && Path::new(path.trim()).is_absolute() && self.in_worktree(path).is_none();
+        !elsewhere && !is_session_delivery_path(path, self.session)
+    }
+}
+
 fn inspect_turn_events(
     root: &Path,
     session_id: &str,
     event_turn: u32,
-    session_dir: Option<&str>,
+    dirs: Dirs,
     repo_gates: &[String],
 ) -> TurnToolSignals {
     let mut out = TurnToolSignals::default();
@@ -247,10 +266,10 @@ fn inspect_turn_events(
                 }
             } else {
                 for p in paths {
-                    if !is_session_delivery_path(&p, session_dir) {
+                    if dirs.is_change(&p) {
                         out.code_changed = true;
                         last_edit_idx = Some(idx);
-                        push_unique(&mut out.edited_files, display_path(&p, session_dir), MAX_CHANGED_FILES);
+                        push_unique(&mut out.edited_files, dirs.in_worktree(&p).map_or_else(|| display_path(&p, dirs.session), |rel| clip(rel, 80)), MAX_CHANGED_FILES);
                     }
                 }
             }
@@ -566,6 +585,12 @@ mod tests {
         );
         assert!(failed.is_empty(), "failed test run must not count as verified: {failed:?}");
 
+        // Nothing skipped is no gap, and the exit code may be set as code.
+        let listed = extract_text_evidence(&[Some("- 执行 `npm run check`：\n  - 退出码：`0`\n  - 测试结果：`5 pass / 0 fail / 0 skipped`")], &[], MAX_EVIDENCE_ITEMS);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert!(extract_text_evidence(&[Some("- 执行 `npm run check`：\n  - 退出码：`1`")], &[], MAX_EVIDENCE_ITEMS).is_empty());
+        assert!(extract_text_evidence(&[Some("- `npm test` skipped, all passed before")], &[], MAX_EVIDENCE_ITEMS).is_empty());
+
         // Early exit once limit is filled.
         let many = (1..=8)
             .map(|i| format!("- 执行 `rcargo test case_{i}`：test result: ok. {i} passed; 0 failed"))
@@ -574,6 +599,15 @@ mod tests {
         let capped = extract_text_evidence(&[Some(&many)], &[], MAX_EVIDENCE_ITEMS);
         assert_eq!(capped.len(), MAX_EVIDENCE_ITEMS);
         assert!(capped.iter().all(|l| !l.contains("case_5")));
+    }
+
+    #[test]
+    fn a_scratch_script_of_a_checker_is_no_change() {
+        let dirs = |checks_only| Dirs { session: Some("/s/run"), worktree: Some("/w/shop/"), checks_only };
+        for (path, builder, checker) in [("/w/shop/web/app.js", true, true), ("web/app.js", true, true), ("/w/scratch/e2e.mjs", true, false), ("/w/shop-old/a.js", true, false), ("/s/run/DELIVERY.md", false, false)] {
+            assert_eq!((dirs(false).is_change(path), dirs(true).is_change(path)), (builder, checker), "{path}");
+        }
+        assert_eq!(dirs(false).in_worktree("/w/shop/web/app.js"), Some("web/app.js"));
     }
 
     #[test]

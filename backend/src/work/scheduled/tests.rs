@@ -63,7 +63,7 @@ fn a_change_keeps_the_rest_and_the_next_time_unless_the_time_changed() {
 fn the_tool_serves_registered_turns_and_a_scheduled_run_only_looks() {
     let tmp = root();
     let r = tmp.path();
-    let turn = |sid: &str, origin: &str| chat_turns::register(TurnBinding { session_id: sid.into(), run_id: "r1".into(), domain: "work".into(), todo_id: None, origin: origin.into() }, None);
+    let turn = |sid: &str, origin: &str| chat_turns::register(TurnBinding { session_id: sid.into(), run_id: "r1".into(), domain: "work".into(), todo_id: None, origin: origin.into(), crew: None }, None);
     let create = json!({"action": "create", "id": "st_mine", "prompt": "Check the build", "repeat": {"kind": "interval", "minutes": 60}});
     assert_eq!(run_tool(r, "forged", &create)["code"], "unknown_run");
     let owner = turn("s_sched_tool1", "console");
@@ -82,6 +82,11 @@ fn the_tool_serves_registered_turns_and_a_scheduled_run_only_looks() {
     }
     let seen = tool_api(r, &json!({"nonce": run.nonce, "action": "list"})).unwrap();
     assert!(seen.0 == 200 && seen.1["tasks"][0]["id"] == id && seen.1["now"].is_string(), "{seen:?}");
+    let lead_report = chat_turns::register(TurnBinding {
+        session_id: "s_sched_tool3".into(), run_id: "r1".into(), domain: "work".into(), todo_id: None, origin: crate::data::records::chat::FOLLOWUP_CHANNEL.into(),
+        crew: Some(crate::data::records::crew::CrewTurn { crew_id: "c1".into(), job_id: Some("j1".into()), auto: true, direct: false }),
+    }, None);
+    assert_eq!(run_tool(r, &lead_report.nonce, &json!({"action": "list"}))["code"], "unknown_run");
     assert_eq!(run_tool(r, &owner.nonce, &json!({"action": "delete", "id": id}))["ok"], true);
     assert!(store::list(r).unwrap().is_empty());
 }

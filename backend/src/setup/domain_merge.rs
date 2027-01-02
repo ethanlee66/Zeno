@@ -21,7 +21,7 @@ mod steps;
 pub use plan::{plan, references};
 use plan::{Dry, dry, in_flight, new_run};
 use steps::{
-    step_buckets, step_domains, step_events, step_hooks_bot, step_inbox, step_memory, step_memory_config, step_notes,
+    step_buckets, step_crews, step_domains, step_events, step_hooks_bot, step_inbox, step_memory, step_memory_config, step_notes,
     step_personas, step_repos, step_search_index, step_session_queues, step_session_workspaces, step_skills,
     step_snapshots, step_sources, step_state_dirs, step_state_records, step_todo_archives, step_todos, step_views,
 };
@@ -178,6 +178,7 @@ pub const STEPS: &[Step] = &[
     Step { id: "memory_config", run: step_memory_config, reference: true },
     Step { id: "notes", run: step_notes, reference: true },
     Step { id: "personas", run: step_personas, reference: true },
+    Step { id: "crews", run: step_crews, reference: true },
     Step { id: "skills", run: step_skills, reference: true },
     Step { id: "hooks_bot", run: step_hooks_bot, reference: true },
     Step { id: "repos", run: step_repos, reference: false },

@@ -1,14 +1,17 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { hideChildTopic, renameChildTopic, retryDispatch, stopDispatch } from "../../api";
 import { tr } from "../../i18n";
+import type { BotLook } from "../../logo/botLook";
 import type { ChatSessionSummary, ChildView, DomainId } from "../../types";
 import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { allChildren, isWorking } from "./childTopics";
 
-/** What the workspace shows instead of the chat: a child topic, or the session of a task from an old message. */
+/** What the workspace shows instead of the chat: a child topic, a crew's member, or the session of a task from an old message. */
 export type OpenTopic =
   | { kind: "child"; id: string }
+  /** A crew's member that got no work yet, so there is no child topic. */
+  | { kind: "member"; crewId: string; memberId: string }
   | { kind: "old"; domain: DomainId; proposalId: string; title: string };
 
 /** Child topics of every source topic, the one that is open, and what can be done with them. */
@@ -23,6 +26,7 @@ export function useChildTopics({ sessions, refreshSessions, onToast }: {
 
   const openChild = useCallback((id: string) => setOpen({ kind: "child", id }), []);
   const openOld = useCallback((domain: DomainId, proposalId: string, title: string) => setOpen({ kind: "old", domain, proposalId, title }), []);
+  const openMember = useCallback((crewId: string, memberId: string) => setOpen({ kind: "member", crewId, memberId }), []);
   const close = useCallback(() => setOpen(null), []);
 
   const run = useCallback(async (work: () => Promise<unknown>, failed: string, done?: string): Promise<boolean> => {
@@ -51,7 +55,7 @@ export function useChildTopics({ sessions, refreshSessions, onToast }: {
 
   return {
     open, openRef, children, byId, working: children.some((c) => isWorking(c.state)),
-    openChild, openOld, close, stop, retry, rename, remove,
+    openChild, openMember, openOld, close, stop, retry, rename, remove,
   };
 }
 
@@ -60,6 +64,8 @@ export type ChildTopics = ReturnType<typeof useChildTopics>;
 /** For the rows inside replies, which are memoized and must still follow the live list. */
 export interface TopicActions extends Pick<ChildTopics, "openChild" | "openOld" | "stop" | "retry"> {
   byId: ReadonlyMap<string, ChildView>;
+  /** The logo of a crew's member, by its child topic. */
+  memberLook: (childId: string, memberId: string) => BotLook;
   /** Shows the plan of a child topic above the message box. */
   viewPlan: (childId: string) => void;
 }

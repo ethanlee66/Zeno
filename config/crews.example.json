@@ -1,0 +1,19 @@
+{
+  "_comment": "Crews of Ask Zeno (docs/design/crews.md). Zeno writes config/crews.json (gitignored) itself; chat_session and child_id are its own. kind: build changes code, check only runs checks and ends with a verdict.",
+  "crews": [
+    {
+      "id": "shop",
+      "name": "Shop",
+      "workspace": "work",
+      "repo": "/path/to/shop",
+      "chat_session": "s_0123456789ab",
+      "logo": "",
+      "brief": "",
+      "members": [
+        { "id": "backend", "name": "Backend", "kind": "build", "duty": "backend/", "logo": "", "child_id": "" },
+        { "id": "frontend", "name": "Frontend", "kind": "build", "duty": "frontend/", "logo": "", "child_id": "" },
+        { "id": "tester", "name": "Tester", "kind": "check", "duty": "check commands and the real page", "logo": "", "child_id": "" }
+      ]
+    }
+  ]
+}

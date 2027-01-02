@@ -20,7 +20,7 @@ use crate::{
         records::{card::{ActionProposal, KIND_TASK_SESSION, valid_proposal_id}, scope::Scope}, session_queue,
         todo_card, todos::Todos,
     },
-    work::{dispatch_records::hooks, proposals::{self, Speaker}},
+    work::{crews, dispatch_records::hooks, proposals::{self, Speaker}},
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -138,6 +138,11 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
     if let Origin::Dispatch(id) = origin { body["dispatch_id"] = json!(id); }
     let body = &body;
     let active = scope.active(root);
+    // One member of a crew at a time works in the code they share.
+    let _place = match (origin == Origin::Owner && active.is_none()).then(|| crews::hold(root, scope)).transpose() {
+        Ok(place) => place.flatten(),
+        Err(why) => return Ok(crate::base::http::error_code(409, "crew_busy", why)),
+    };
     let with_queue = |(code, mut resp): Http| {
         if let Some(obj) = resp.as_object_mut() { obj.insert("queue".into(), json!(session_queue::load_queue(root, scope))); }
         (code, resp)

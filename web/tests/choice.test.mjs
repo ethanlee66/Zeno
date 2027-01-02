@@ -72,6 +72,8 @@ test("the open question is the latest one the owner has not written after", () =
   const report = [{ id: "r1", role: "subagent_report", content: "" }, { id: "a2", role: "assistant", content: "有结果了" }];
   assert.equal(latestQuestion([user, ask])?.id, "a1");
   assert.equal(latestQuestion([ask, ...report])?.id, "a1");
+  assert.equal(latestQuestion([ask, ...report], true), null);
+  assert.equal(latestQuestion([...report, ask], true)?.id, "a1");
   assert.equal(latestQuestion([ask, user]), null);
   assert.equal(latestQuestion([{ ...ask, status: "running" }]), null);
 });

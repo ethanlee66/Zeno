@@ -48,8 +48,9 @@ function OptionButton({ row, multi, checked, disabled, loading, onPick }: {
   );
 }
 
-/** The question (or plan) that waits for the owner, docked on top of the message box; that box takes the owner's own words. */
-export function QuestionPanel({ dock }: { dock: QuestionDock }) {
+/** The question (or plan) that waits for the owner, docked on top of the message box; that box takes the owner's own words.
+ *  In a flex column it gives way when the window is low, the text of the plan first, so that the message box stays in view. */
+export function QuestionPanel({ dock, className }: { dock: QuestionDock; className?: string }) {
   const tt = useT().ask, t = tt.choice, tp = tt.plan;
   const panelRef = useRef<HTMLElement>(null);
   const bodyId = useId();
@@ -90,9 +91,9 @@ export function QuestionPanel({ dock }: { dock: QuestionDock }) {
   const navBtn = "inline-flex size-6 items-center justify-center rounded-md text-ink-3 transition hover:bg-hover-2 hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none disabled:opacity-40";
 
   return (
-    <section ref={panelRef} aria-label={t.panelAria} className="mb-2 overflow-hidden rounded-xl border border-line-strong bg-surface">
+    <section ref={panelRef} aria-label={t.panelAria} className={cn("mb-2 flex min-h-0 flex-col overflow-hidden rounded-xl border border-line-strong bg-surface", className)}>
       <p role="status" className="sr-only">{title}</p>
-      <div className="flex items-start gap-2 px-3.5 py-2.5">
+      <div className="flex shrink-0 items-start gap-2 px-3.5 py-2.5">
         <Icon className="mt-0.5 h-4 w-4 shrink-0 text-accent-ink" aria-hidden="true" />
         <h3 className="min-w-0 flex-1 break-words text-sm font-semibold text-ink">{title}</h3>
         {dock.total > 1 && (
@@ -108,18 +109,18 @@ export function QuestionPanel({ dock }: { dock: QuestionDock }) {
           </button>
         </Tooltip>
       </div>
-      <div id={bodyId} hidden={collapsed} className="space-y-2 px-3.5 pb-3">
+      <div id={bodyId} hidden={collapsed} className="-mt-0.5 flex min-h-0 flex-col space-y-2 overflow-y-auto px-3.5 pt-0.5 pb-3 *:shrink-0">
         {isPlan && (
-          <div className="rounded-lg border border-line bg-page">
+          <div className={cn("flex flex-col rounded-lg border border-line bg-page", planOpen && "min-h-24 shrink!")}>
             <button
               type="button" aria-expanded={planOpen} disabled={!planText} onClick={() => setPlanOpen(!planOpen)}
-              className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-xs font-medium text-ink-2 transition hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none disabled:text-ink-3"
+              className="flex w-full shrink-0 items-center gap-2 rounded-lg px-3 py-1.5 text-left text-xs font-medium text-ink-2 transition hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none disabled:text-ink-3"
             >
               <span className="min-w-0 flex-1">{approval.loading ? tp.loading : !planText ? tp.empty : planOpen ? tp.hide : tp.show}</span>
               {planText && <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", planOpen && "rotate-180")} aria-hidden="true" />}
             </button>
-            <Collapsible open={planOpen && Boolean(planText)} mountOnFirstOpen>
-              <div tabIndex={0} role="region" aria-label={title} className="max-h-[40vh] overflow-y-auto border-t border-line px-3 py-2.5 focus-visible:outline-none">
+            <Collapsible open={planOpen && Boolean(planText)} mountOnFirstOpen className="min-h-0" innerClassName="flex flex-col">
+              <div tabIndex={0} role="region" aria-label={title} className="max-h-[40vh] min-h-0 overflow-y-auto border-t border-line px-3 py-2.5 focus-visible:outline-none">
                 <MarkdownBody markdown={planText ?? ""} className="text-sm leading-relaxed text-ink" />
               </div>
             </Collapsible>

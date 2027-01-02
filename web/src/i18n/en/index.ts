@@ -2,6 +2,7 @@ import type { Messages } from "../zh-CN";
 import ask from "./ask";
 import changes from "./changes";
 import common from "./common";
+import crews from "./crews";
 import errors from "./errors";
 import evolution from "./evolution";
 import memory from "./memory";
@@ -20,6 +21,6 @@ import verify from "./verify";
 import wechat from "./wechat";
 import worktrees from "./worktrees";
 
-const en = { ask, changes, common, errors, evolution, memory, misc, notes, onboarding, plugins, schedules, todos, tray, verify, settings, shell, sources, wechat, usage, worktrees } satisfies Messages;
+const en = { ask, changes, common, crews, errors, evolution, memory, misc, notes, onboarding, plugins, schedules, todos, tray, verify, settings, shell, sources, wechat, usage, worktrees } satisfies Messages;
 
 export default en;

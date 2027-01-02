@@ -153,10 +153,12 @@ fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch,
     // A follow-up turn's text is a server template, not the owner's words.
     let _turn = ctx.followup.is_none().then(|| crate::data::evidence::begin_chat_turn(root, &ctx.session_id, &ctx.domain, &ctx.origin_channel, &util::redact_secrets(&ctx.user_msg))
         .map_err(|e| events::log_warn(root, &format!("Ask Zeno: in-flight turn marker failed: {e}"))).ok()).flatten();
-    // Interactive owner turns may dispatch; the guard unregisters the turn however it ends.
-    let spawn = (launch.interactive && !launch.no_spawn).then(|| chat_turns::register(chat_turns::TurnBinding {
+    // Interactive owner turns may dispatch, and the report turn of a crew's lead to its members; the guard unregisters the
+    // turn however it ends.
+    let lead_report = ctx.followup.is_some() && ctx.crew.is_some();
+    let spawn = (launch.interactive && !launch.no_spawn || lead_report).then(|| chat_turns::register(chat_turns::TurnBinding {
         session_id: ctx.session_id.clone(), run_id: log.run_id.clone(), domain: ctx.domain.clone(),
-        todo_id: ctx.effective_todo_id.clone(), origin: launch.origin.clone(),
+        todo_id: ctx.effective_todo_id.clone(), origin: launch.origin.clone(), crew: ctx.crew.clone(),
     }, Some(log.clone() as Arc<dyn chat_permissions::ChatEventSink>)));
     let mut st = TurnState { cancelled: ctx.run_cancel.is_cancelled(), ..Default::default() };
     let ran = if st.cancelled { Ok(()) }
@@ -335,8 +337,8 @@ fn dispatch_turn(root: &Path, sid: &str, body: &Value, launch: Launch) -> Dispat
 
 /// Runs a report turn (`crate::ask::chat_followup`), like the queue dispatcher: a turn with origin / channel
 /// `subagents` that is not interactive (in review mode tool approvals are auto-denied), keeps the owner's chat
-/// permission mode, cannot dispatch, never auto-starts a card, and stores `turn.digest` as a [`ROLE_SUBAGENT_REPORT`]
-/// record instead of an owner message. `on_start` runs once the turn has started.
+/// permission mode, cannot dispatch (but for `turn.crew`), never auto-starts a card, and stores `turn.digest` as a
+/// [`ROLE_SUBAGENT_REPORT`] record instead of an owner message. `on_start` runs once the turn has started.
 pub(crate) fn dispatch_followup(root: &Path, sid: &str, turn: FollowupTurn, on_start: Box<dyn FnOnce() + Send>) -> Dispatched {
     let body = json!({"session_id": sid, "message": turn.message, "domain": turn.domain, "channel": FOLLOWUP_CHANNEL});
     dispatch_turn(root, sid, &body, Launch { origin: FOLLOWUP_CHANNEL.into(), no_spawn: true, followup: Some(turn), on_start: Some(on_start), ..Default::default() })
@@ -382,7 +384,7 @@ pub fn handoff_session(root: &Path, body: &Value) -> Result<Http> {
     // A report turn is Zeno's own text: there is no request of the owner to move.
     if flags.cancel.load(Ordering::Relaxed) || log.is_closed() || log.user["role"] == ROLE_SUBAGENT_REPORT { return no_run(); }
     let turn = crate::data::chat_turns::TurnBinding {
-        session_id: sid.clone(), run_id: log.run_id.clone(), domain: log.domain.clone(), todo_id: log.todo_id.clone(), origin: "handoff".into(),
+        session_id: sid.clone(), run_id: log.run_id.clone(), domain: log.domain.clone(), todo_id: log.todo_id.clone(), origin: "handoff".into(), crew: None,
     };
     if let Some(why) = crate::work::dispatch::hand_off_refusal(root, &turn) { return Ok(crate::base::http::error_code(409, "dispatch_refused", why)); }
     let steers: Vec<String> = { let slot = flags.steer(); log.outcome().delivered_steers.iter().filter_map(|id| slot.accepted.get(id).cloned()).collect() };

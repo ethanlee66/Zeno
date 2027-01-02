@@ -4,7 +4,7 @@ use super::Checks;
 use crate::{
     base::util::{clip_middle, redact_secrets},
     data::{
-        card_store, records::{card::{ActionProposal, CREATED_BY_TODO_ADE}, dispatch::{Dispatch, State}},
+        card_store, git_tools, records::{card::{ActionProposal, CREATED_BY_TODO_ADE}, crew::{Verdict, split_verdict}, dispatch::{Dispatch, State}},
         session_store::dispatch::Records, session_queue::SessionQueueView,
     },
     engines::{runners::managed_cli, task_session, verify::{evidence, git_snap}},
@@ -43,14 +43,42 @@ pub(crate) fn expect_turn(root: &Path, id: &str, pid: &str, turn: u32) {
             let d = store::dispatch(root, id)?;
             let c = store::child(root, &d.child_id)?;
             let p = card_store::read_proposal(root, &c.target.domain, pid).ok().flatten()?;
-            git_snap::proposal_changes(root, &p).fingerprint
+            Some(Before::of(root, &p, d.crew.is_some()))
         })
         .flatten();
     store::update(root, id, |d| {
         (d.proposal_id, d.turn) = (Some(pid.into()), Some(turn));
-        if before.is_some() { d.before_change_mark = before.clone(); }
+        if let Some(before) = before { before.note(d); }
         true
     });
+}
+
+/// A new session is about to start in the worktree that `owner` works in: what is there already is not its doing.
+pub(crate) fn expect_shared(root: &Path, id: &str, owner: &ActionProposal) {
+    let before = Before::of(root, owner, true);
+    store::update(root, id, |d| { before.note(d); true });
+}
+
+/// The code before a turn, so that earlier changes are not blamed on it.
+struct Before { mark: Option<String>, base: Option<String> }
+impl Before {
+    /// `shared`: others worked in the same place, so the turn is measured from the commit it starts at.
+    fn of(root: &Path, p: &ActionProposal, shared: bool) -> Self {
+        let dir = p.receipt.as_ref().and_then(|r| r.worktree_path.as_deref()).filter(|_| shared);
+        let base = dir.and_then(|d| git_tools::rev_parse(root, Path::new(d), "HEAD"));
+        Self { mark: git_snap::proposal_changes(root, &since(p, base.as_deref())).fingerprint, base }
+    }
+    fn note(self, d: &mut Dispatch) {
+        if self.mark.is_some() { d.before_change_mark = self.mark; }
+        if let Some(step) = &mut d.crew { step.base = self.base; }
+    }
+}
+
+/// `p` as if its worktree had been created at `base`.
+fn since(p: &ActionProposal, base: Option<&str>) -> ActionProposal {
+    let mut p = p.clone();
+    if let (Some(base), Some(r)) = (base, p.receipt.as_mut()) { (r.base_sha, r.attached_worktrees) = (Some(base.into()), vec![]); }
+    p
 }
 
 /// The turn has started (`p`: the session after the start).
@@ -98,6 +126,9 @@ pub(crate) fn still_queued(root: &Path, id: &str, item: Option<String>, why: &st
 /// The owner took it back out of the session's queue.
 pub(crate) fn on_recalled(root: &Path, id: &str) { end(root, id, State::Stopped, None); }
 
+/// The owner removed who was to do it.
+pub(crate) fn withdrawn(root: &Path, id: &str, why: &str) { end(root, id, State::Stopped, Some(why)); }
+
 /// Whether `p`'s current turn works on record `d`. A to-do's first session has no id before it is created, so the
 /// record being sent is told by its to-do and the time.
 pub(crate) fn matches(root: &Path, d: &Dispatch, p: &ActionProposal) -> bool {
@@ -132,14 +163,29 @@ pub(crate) fn on_harvested(root: &Path, p: &ActionProposal, text: Option<&str>) 
     let files: Vec<String> = r.delivery.as_ref().filter(|_| !plan).map(|d| d.files.iter().take(MAX_FILES).map(|f| f.name.clone()).collect()).unwrap_or_default();
     let next = managed_cli::read_messages(root, &r.session_id, 1).pop().and_then(|m| m.next).map(|n| n.text);
     let harvest_ctx = (state == State::Completed && open.iter().any(|d| !d.plan_only))
-        .then(|| evidence::HarvestContext::collect(root, p))
+        .then(|| evidence::HarvestContext::collect(root, &since(p, open.iter().find_map(|d| d.crew.as_ref()?.base.as_deref())), open.iter().any(|d| d.crew.as_ref().is_some_and(|c| c.check))))
         .flatten();
     for d in open {
         let note = delivery_note(p, &d).filter(|_| !plan);
-        let verification = harvest_ctx
+        let mut verification = harvest_ctx
             .as_ref()
             .and_then(|ctx| ctx.assess(d.plan_only, d.before_change_mark.as_deref(), &[note.as_deref(), last.as_deref()]));
-        let result = note.or_else(|| last.clone())
+        let (mut note, mut last, mut verdict) = (note, last.clone(), None);
+        if state == State::Completed && d.crew.as_ref().is_some_and(|c| c.check) {
+            // A checker changes nothing, so what it ran is asked for separately.
+            if let (Some(v), Some(ctx)) = (&mut verification, &harvest_ctx) && !v.code_changed {
+                v.evidence = ctx.evidence(&[note.as_deref(), last.as_deref()]);
+                v.verified = !v.evidence.is_empty();
+            }
+            let mut take = |text: &mut Option<String>| {
+                let Some((v, rest)) = text.as_deref().map(split_verdict) else { return };
+                if v != Verdict::Missing { verdict = verdict.or(Some(v)); *text = Some(rest); }
+            };
+            take(&mut last);
+            take(&mut note);
+            verdict = verdict.or(Some(Verdict::Missing));
+        }
+        let result = note.or(last)
             .map(|t| clip_middle(redact_secrets(&t).trim(), RESULT_MAX_CHARS))
             .filter(|t| !t.is_empty());
         store::update(root, &d.id, |d| {
@@ -147,6 +193,7 @@ pub(crate) fn on_harvested(root: &Path, p: &ActionProposal, text: Option<&str>) 
             (d.state, d.finished_at) = (state, Some(store::now()));
             (d.proposal_id, d.turn, d.runner_session_id) = (Some(p.id.clone()), Some(r.turn), Some(r.session_id.clone()));
             (d.result, d.files, d.next, d.verification) = (result, files.clone(), next.clone(), verification.clone());
+            if let Some(step) = &mut d.crew { step.verdict = verdict; }
             true
         });
     }
@@ -192,12 +239,13 @@ pub(crate) fn on_design_sent(root: &Path, p: &ActionProposal, turn: u32, approve
     };
     // When revising (`!approved`), the next turn is `plan_only` and `proposals::design::api_send` already recorded
     // `design_base`, so skip redundant git scanning here.
-    let before_change_mark = approved.then(|| git_snap::proposal_changes(root, p).fingerprint).flatten();
-    let next = Dispatch {
+    let before = approved.then(|| Before::of(root, p, old.crew.is_some()));
+    let mut next = Dispatch {
         message, plan_only: !approved, chat_session: child.parent_chat.clone(), run_id: old.run_id, index: old.index, new: old.new,
         state: State::Running, proposal_id: Some(p.id.clone()), turn: Some(r.turn), runner_session_id: Some(r.session_id.clone()),
-        sent_at: Some(store::now()), before_change_mark, ..Default::default()
+        sent_at: Some(store::now()), crew: old.crew.as_ref().map(|c| c.again()), ..Default::default()
     };
+    if let Some(before) = before { before.note(&mut next); }
     if let Err(e) = store::insert(root, &child.target, &child.title, next, Checks::default()) {
         crate::base::events::log_error(root, &format!("Dispatch: the turn after a plan could not be recorded (proposal_id={}): {}", p.id, crate::base::events::redact(&store::refusal_text(root, e), 160)));
     }

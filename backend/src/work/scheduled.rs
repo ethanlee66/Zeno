@@ -202,6 +202,7 @@ pub fn unknown_run(root: &Path) -> Value { refusal(error_code(400, "unknown_run"
 /// The whole answer of `zeno_schedule` for the registered turn `nonce`: `{ok, now, task | tasks}` or `{ok: false, code, error}`.
 pub fn run_tool(root: &Path, nonce: &str, args: &Value) -> Value {
     let Some(turn) = chat_turns::binding(nonce) else { return unknown_run(root) };
+    if turn.crew.as_ref().is_some_and(|c| c.auto) { return unknown_run(root); }
     let action = s(&args["action"]);
     let now = tz::home_clock(root, Utc::now());
     if action == "list" {

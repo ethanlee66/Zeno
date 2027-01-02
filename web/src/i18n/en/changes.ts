@@ -5,6 +5,7 @@ const files = (n: number) => (n === 1 ? "1 file" : `${n} files`);
 const changes: Messages["changes"] = {
   changes: "Changes",
   changed: (n) => `Changed ${files(n)}`,
+  changedOnBranch: (n) => `${files(n)} changed on the branch`,
   view: "View changes",
   openTip: "View in a new window",
   windowFailed: "The changes window did not open. Try again",

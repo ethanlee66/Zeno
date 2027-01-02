@@ -116,7 +116,10 @@ fn head_of(item: &Item) -> Head {
 
 struct WtPlan {
     repo: PathBuf, path: PathBuf, branch: Option<String>, head: String, needs_confirm: bool,
-    linked: Option<(String, String, String)>, delete_branch: bool, archive_ref: String,
+    linked: Option<(String, String, String)>,
+    /// `(domain, id)` of every session that worked there.
+    users: Vec<(String, String)>,
+    delete_branch: bool, archive_ref: String,
 }
 
 /// `refs/zeno/archive/<branch slug or detached-<sha8>>-<path hash8>` (only `[A-Za-z0-9_-]` in the slug).
@@ -183,7 +186,10 @@ fn plan_worktree(root: &Path, ctx: &Ctx, sc: &Scope, repo_path: &str, path: &str
     };
     let blockers = wt_blockers(&facts);
     if let Some(code) = blockers.iter().find(|c| !SOFT.contains(c)) { return Err(skip(code)); }
-    if let Some(r) = receipt && let Some(code) = session_blockers(root, &SessionRef::of(r), ctx.live).first() { return Err(skip(code)); }
+    let users = worktrees::users(&all, link.map(|(i, _)| i), &repo, &want);
+    if sc.domain.is_some() && users.iter().any(|r| !sc.domains.contains(&r.linked.domain)) { return Err(skip("out_of_scope")); }
+    if let Some(code) = worktrees::user_blockers(root, &users, ctx.live).first() { return Err(skip(code)); }
+    let users = users.into_iter().map(|r| (r.linked.domain.clone(), r.linked.proposal_id.clone())).collect();
     let branch = e.branch.clone();
     let delete_branch = branch.as_deref().is_some_and(|b| {
         !protected_branch(b, target.as_deref()) && main.branch.as_deref() != Some(b)
@@ -193,7 +199,7 @@ fn plan_worktree(root: &Path, ctx: &Ctx, sc: &Scope, repo_path: &str, path: &str
         archive_ref: archive_ref_name(branch.as_deref(), head, &want),
         repo, path: want, branch, head: head.to_string(), needs_confirm: !blockers.is_empty(),
         linked: receipt.map(|r| (r.linked.domain.clone(), r.linked.proposal_id.clone(), r.linked.title.clone())),
-        delete_branch,
+        users, delete_branch,
     })
 }
 
@@ -442,7 +448,7 @@ fn exec_worktree(root: &Path, ctx: &Ctx, sc: &Scope, out: &mut Outcome, (repo_pa
         None => format!("git -C {repo_q} worktree add {} {name}", sh_quote(&path_s)),
     });
     worktrees::forget_sizes(root, &[path_s]);
-    if let Some((d, pid, _)) = p.linked.as_ref() {
+    for (d, pid) in &p.users {
         let meta = crate::data::session_store::runner::meta(root, pid);
         if pid.starts_with("chat-") || matches!(&meta, Ok(Some(m)) if m.is_chat()) {
             crate::engines::runners::managed_cli::clear_chat_session_worktree(root, pid, Some(&p.path));

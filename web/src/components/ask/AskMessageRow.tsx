@@ -17,7 +17,7 @@ import { MarkdownBody } from "../MarkdownBody";
 import { useReplyImages, type ReplyImages } from "../ReplyPictures";
 import { Badge, Tooltip } from "../ui";
 import type { LogoSign } from "../../logo/logoLine";
-import { ZenoLogo } from "../ZenoLogo";
+import { SpeakerLogo } from "./crews/SpeakerLogo";
 import { HtmlViews } from "../html-view/HtmlViews";
 import { AgentProcessPanel } from "./AgentProcessPanel";
 import { BubbleFile, BubbleThumb } from "./AskComposerParts";
@@ -132,7 +132,7 @@ export function InteractiveZenoButton({ size, busy, label, className, glow, logo
   return (
     <button type="button" onClick={() => setPoke((n) => n + 1)} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} aria-label={label} className={className}>
       {glow && <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(circle,rgba(246,206,130,0.28)_0%,rgba(246,206,130,0)_72%)]" />}
-      <ZenoLogo size={size} busy={busy} hovered={hovered} pokeSignal={poke} className={logoClassName} />
+      <SpeakerLogo size={size} busy={busy} hovered={hovered} pokeSignal={poke} className={logoClassName} />
     </button>
   );
 }
@@ -142,7 +142,7 @@ function ZenoMessageRow({ compact, running = false, sign, as: Tag = "div", anima
 }) {
   return (
     <Tag className={`flex items-start ${compact ? "gap-2" : "gap-2.5 sm:gap-3"}`} style={animate ? { animation: "fade-up 280ms var(--ease-out-strong) both" } : undefined}>
-      <div className="shrink-0 pt-0.5"><ZenoLogo size={compact ? 24 : 28} animated={running} busy={running} sign={sign} trackCursor={false} /></div>
+      <div className="shrink-0 pt-0.5"><SpeakerLogo size={compact ? 24 : 28} animated={running} busy={running} sign={sign} trackCursor={false} /></div>
       <div className="min-w-0 flex-1">{children}</div>
     </Tag>
   );
@@ -242,6 +242,8 @@ export interface MessageItemProps {
   editDisabled: boolean;
   /** This message is open in the message box. */
   editing: boolean;
+  /** What the owner can do with the result of this reply. */
+  next?: ReactNode;
 }
 
 export const MessageItem = memo(function MessageItem({ selecting, selected, staggerOrder, ...props }: MessageItemProps) {
@@ -253,7 +255,7 @@ export const MessageItem = memo(function MessageItem({ selecting, selected, stag
   );
 });
 
-function MessageBody({ m, replyText, asking = false, canRetry, isCompact, chatPermissionMode, ctx, editDisabled, editing }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
+function MessageBody({ m, replyText, asking = false, canRetry, isCompact, chatPermissionMode, ctx, editDisabled, editing, next }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
   const tt = useT(), tc = tt.common, ta = tt.ask, t = ta.message;
   const isAsst = m.role === "assistant", running = m.status === "running";
   const parsed = useMemo(() => (isAsst ? extractChoice(m.content, running) : null), [isAsst, m.content, running]);
@@ -354,6 +356,7 @@ function MessageBody({ m, replyText, asking = false, canRetry, isCompact, chatPe
           </div>
         )}
         {!asking && choices.map((c, i) => <ChoiceCard key={i} choice={c} state={choiceStateOf(choices, i, replyText)} compact={isCompact} fold />)}
+        {next}
         {configuredSources.length > 0 && (
           <div className="space-y-2 pt-1">
             {configuredSources.map((target) => (

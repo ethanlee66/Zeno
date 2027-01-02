@@ -2,4 +2,5 @@
 
 pub mod chat;
 pub mod chat_followup;
+pub mod crew_talk;
 pub mod scheduled;

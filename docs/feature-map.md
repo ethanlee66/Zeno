@@ -85,6 +85,7 @@
 - **引擎与权限控制**：顶部 `EnginePicker` 切换聊天引擎、模型与推理强度（`EffortSlider`），并可配置对话权限模式。
 - **派活**：主人点名的事由 Zeno 用 `zeno_dispatch` 派出，有待办的进那条待办的会话，没有的新开子话题，不自动建待办。说得笼统时先列清单并附多选题；批量删除、装软件、改系统或线上配置先说明再问。飞书、Webhook 与汇报回合不能派活。
 - **汇报**：派出的活结束后回来源话题汇报，2 分钟内前后结束的合并，每条只报一次。主人自己在子话题里发起的轮次不汇报。来源话题已删除时汇报到主会话。
+- **小队（`web/src/components/ask/crews/`）**：话题列表最上面的「小队」一组，组长是一个话题，队员缩进在下面，做完也不折叠；没有小队时，入口是「新话题」旁的小队按钮。组长页和队员页都有「对话 / 资料」切换，资料改了才出现「保存」。新建组长选形象、名字、仓库，加队员只选形象和名字（`NewBotDialog`）；职责在队员的聊天里说（`MemberTalk`），或由组长用 `zeno_crew` 写入，都立即生效。组长回复里的派活行显示队员的形象和名字，没通过的步骤写「没通过」。最新一件活做完并通过后，组长最后一条回复下有「提 PR」和「看改动」；「提 PR」确认后，把一句固定的话经 `/api/sessions/send` 发给最后改代码的队员，推送仍由原有的放行规则判断。规则见 [crews.md](design/crews.md)。
 - **转到后台**：运行中回复顶栏的按钮，停下当前回复并立即转成派活；关联了未完成待办就进那条待办，否则新开子话题。
 - **选择题与方案面板（`QuestionPanel`）**：显示在输入框上方，可收起。单选点一下即发；多选（`zeno-choice` 的 `multi: true`）勾选后点「开始 N 条」；可以自己写或两样一起；数字键 1–9 在输入框没有焦点时有效；多个问题一次一个。子话题「等你定」时显示方案面板，选项固定为「批准，按方案做」「换个思路」「先放着」，打字写「批准」不算批准。
 - **富交互卡片（`AskMessageRow`）**：
@@ -104,6 +105,7 @@
 - **语音源码锚点**：`web/src/components/voice/VoiceControls.tsx`、`web/src/components/voice/useVoiceRecorder.ts`、`web/src/components/voice/dictation.ts`、`web/src/components/voice/microphone.ts`、`web/src/components/voice/voiceStore.ts`、`web/src/components/voice/voiceApi.ts`、`web/src/components/voice/dictationKeys.ts`、`web/src/components/voice/dictationShortcut.ts`、`backend/src/engines/voice/`、`desktop/native/zeno-speech/main.swift`、`mobile/src/voice/`。
 - **API 锚点**：
   - `GET /api/chat/sessions`：返回 `200`，列出当前会话摘要；每个话题带 `children`（子话题，字段见第 5 节）。
+  - `GET /api/crews`：返回 `200` 与 `crews`；`POST /api/crews/save` 新建（`{repo, workspace, name?, logo?}`，没有队员），`POST /api/crews/amend`（`{id, name?, logo?, brief?, members?: [{id?, name?, logo?, duty?, kind?}], remove?}`）加减队员，只改写明的字段，`POST /api/crews/delete`（`{id}`）删除。`GET /api/crews/talk?id=&member=` 返回和队员说过的话，`POST /api/crews/talk`（`{id, member, text}`）说一句：更新职责，是活就派出并返回 `child_id`；模型没答好返回 `502`（`crew_talk`），什么都不记。会话列表里，组长带 `crew`（其中 `delivery` 为可交付的那件活，没有时为 `null`），队员的子话题带 `member`。
   - `GET /api/chat/spawns?session_id=&run_id=`：返回 `200` 与 `children`，一次回复派出的活，按派发顺序；`state` 为派发的原始状态。
   - `POST /api/chat/dispatch`（`{nonce, items}`）：只供本机 `zeno-mcp` 调用，逐项返回 `results`；被拒绝的项 `state` 为 `refused` 并带 `reason`，工作区冲突时带 `candidates`。回合未登记或派活已暂停返回 `400`。
   - `POST /api/chat/handoff_session`（`{session_id}`）：转到后台，返回 `dispatch`；没有进行中的回复返回 `409`（`no_active_run`），不能派活返回 `409`（`dispatch_refused`）。

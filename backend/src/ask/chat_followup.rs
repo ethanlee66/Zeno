@@ -23,9 +23,10 @@
 //! `followup_at` is set on every reported record as soon as the turn has started; `reported` once the report landed. A
 //! follow-up turn that fails, or that a restart cut off (`followup_at` without `reported`, found at startup), falls
 //! back to a main-session notice (+ desktop notification). When the source topic is gone, its work is reported in the
-//! main session. A follow-up turn cannot dispatch.
+//! main session. A follow-up turn cannot dispatch, except that of a crew's lead, to its members ([`crew`]).
 //!
 //! `GET /api/chat/spawns?session_id=&run_id=` ([`spawns_api`]) lists a batch for the console.
+mod crew;
 pub mod queue;
 
 use crate::{
@@ -36,7 +37,7 @@ use crate::{
         session_store::{chat as store_chat, dispatch::Records},
     },
     engines::{runners, verify::evidence},
-    work::{dispatch::{self, views}, dispatch_records as store, proposals, sessions::settle},
+    work::{crews, dispatch::{self, views}, dispatch_records as store, proposals, sessions::settle},
     ask::chat::{self, ChatTicket, Dispatched},
 };
 use chrono::{DateTime, Utc};
@@ -180,7 +181,8 @@ fn readiness(batch: &[Dispatch], now: DateTime<Utc>) -> Option<std::result::Resu
     if ended.is_empty() { return None; }
     if ended.iter().all(owners_doing) { return (open == 0).then_some(Err(ended)); }
     let first = ended.iter().filter(|d| !owners_doing(d)).filter_map(|d| store::time(d.finished_at.as_deref()?)).min();
-    if open > 0 && first.is_some_and(|t| now - t < chrono::Duration::minutes(GATHER_MINUTES)) { return None; }
+    if crew::is_crew(batch) { if !crew::ready(batch, &ended) { return None; } }
+    else if open > 0 && first.is_some_and(|t| now - t < chrono::Duration::minutes(GATHER_MINUTES)) { return None; }
     // A message the owner took over is the owner's business now.
     ended.sort_by(|a, b| a.index.cmp(&b.index).then_with(|| a.id.cmp(&b.id)));
     Some(Ok(ended))
@@ -283,13 +285,16 @@ pub(crate) fn tick_at(root: &Path, now: DateTime<Utc>) {
         handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
     });
     for (p, snap) in probed {
-        if let Some(t) = runners::latest_assistant_text(&snap) {
+        // Before the first words of a turn, the newest text is the answer to the turn before.
+        let spoke = snap.messages.iter().rfind(|m| !m.text.trim().is_empty()).is_some_and(|m| m.role != "user");
+        if let Some(t) = runners::latest_assistant_text(&snap).filter(|_| spoke) {
             with_index(root, |i| i.latest.insert(p.id.clone(), clip(&crate::base::util::redact_secrets(&t), LATEST_TEXT_CHARS)));
         }
         // Terminal at the runner ⇒ harvested now, with the same hooks as the periodic harvest.
         settle::harvest_one_with_hooks(root, &p.domain, &p.id, Some(snap));
     }
     dispatch::queue::recover(root);
+    dispatch::queue::close_blocked(root);
     kick_ready(root, Some(now));
     background::run(root, |r| {
         dispatch::queue::drain_idle(r);
@@ -311,6 +316,7 @@ fn after_run(root: &Path, sid: &str) {
 /// A session has ended (`background::wake`), so a finished batch does not wait for the next tick. The report comes first:
 /// a start may take a minute (a new worktree).
 pub(crate) fn on_wake(root: &Path) {
+    if !crate::base::runtime::cancelled() && enabled(root) { dispatch::queue::close_blocked(root); }
     poke(root);
     dispatch::pump(root);
 }
@@ -418,7 +424,7 @@ fn settle(root: &Path, items: &[Dispatch]) {
 // ---------------------------------------------------------------------------
 
 fn state_label(loc: i18n::Locale, d: &Dispatch) -> String {
-    let base = prompts::text(loc, &format!("subagent.st.{}", d.state.as_str())).to_string();
+    let base = crew::verdict(loc, d).unwrap_or_else(|| prompts::text(loc, &format!("subagent.st.{}", d.state.as_str())).to_string());
     match &d.reason {
         Some(why) => format!("{base}{}", prompts::tr(loc, "subagent.reason", &[("why", &untrusted::line(why, 200))])),
         None => base,
@@ -482,15 +488,18 @@ fn verification_line(loc: i18n::Locale, v: Option<&Verification>) -> String {
     }
 }
 
-/// The engine-side template (`chat_subagent_followup`).
+/// The engine-side template (`chat_subagent_followup`, for a crew's steps `chat_crew_followup`).
 fn followup_message_with(root: &Path, sid: &str, ready: &Ready, verifications: &[Option<Verification>]) -> String {
     let loc = crate::base::runtime::locale(root);
     let none = prompts::text(loc, "subagent.no_files").to_string();
-    let request = original_request(root, sid, &ready.run_id).map(|t| untrusted::text(&clip(&t, REQUEST_MAX_CHARS)))
+    let first_run = crew::first_run(root, &ready.items);
+    let request = original_request(root, sid, first_run.as_deref().unwrap_or(&ready.run_id)).or_else(|| crew::asked(root, &ready.items)).map(|t| untrusted::text(&clip(&t, REQUEST_MAX_CHARS)))
         .unwrap_or_else(|| prompts::text(loc, "subagent.no_request").into());
     let children: Vec<String> = ready.items.iter().enumerate().map(|(idx, d)| {
         let item = views::spawn_item(root, d);
-        let verification = verification_line(loc, verifications.get(idx).and_then(Option::as_ref));
+        let verified = verifications.get(idx).and_then(Option::as_ref);
+        let mut verification = verification_line(loc, verified);
+        if verification.is_empty() && crew::unproven(d, verified) { verification = prompts::text(loc, "subagent.verify.check_missing").into(); }
         let checklist = views::session(root, d).map(|p| p.payload.acceptance).filter(|a| !a.is_empty())
             .or_else(|| d.new.as_ref().map(|n| n.acceptance.clone())).unwrap_or_default();
         let acceptance = if checklist.is_empty() { format!("  - {none}") }
@@ -501,6 +510,7 @@ fn followup_message_with(root: &Path, sid: &str, ready: &Ready, verifications: &
             None => prompts::text(loc, "subagent.no_delivery").to_string(),
         };
         let target = match item.todo_id.as_deref() {
+            _ if d.crew.is_some() => prompts::tr(loc, "subagent.target.member", &[("id", d.crew.as_ref().map_or("", |c| &c.member_id))]),
             Some(t) => prompts::tr(loc, "subagent.target.todo", &[("id", t), ("domain", &item.domain)]),
             None => prompts::tr(loc, "subagent.target.topic", &[("id", &d.child_id), ("domain", &item.domain)]),
         };
@@ -511,6 +521,8 @@ fn followup_message_with(root: &Path, sid: &str, ready: &Ready, verifications: &
         ])
     }).collect();
     let partial = if ready.still_open > 0 { prompts::tr(loc, "subagent.partial", &[("n", &ready.still_open.to_string())]) } else { String::new() };
+    // A crew deleted meanwhile has no one to send work to.
+    if crews::lead::report_turn(root, sid, &ready.items).is_some() { return prompts::render("chat_crew_followup", loc, &[("request", &request), ("children", &children.join("\n"))]); }
     prompts::render("chat_subagent_followup", loc, &[("request", &request), ("partial", &partial), ("children", &children.join("\n"))])
 }
 
@@ -526,7 +538,8 @@ fn digest_with(root: &Path, items: &[Dispatch], verifications: &[Option<Verifica
     let per = (DIGEST_MAX_CHARS / items.len().max(1)).clamp(80, 600);
     let lines: Vec<String> = items.iter().enumerate().map(|(idx, d)| {
         let title = untrusted::line(&views::spawn_item(root, d).title, 80);
-        let unverified = verifications.get(idx).and_then(Option::as_ref).is_some_and(|v| v.code_changed && !v.verified);
+        let verified = verifications.get(idx).and_then(Option::as_ref);
+        let unverified = verified.is_some_and(|v| v.code_changed && !v.verified) || crew::unproven(d, verified);
         let state = if unverified {
             format!("{}{}", state_label(loc, d), prompts::text(loc, "subagent.verify.unverified_tag"))
         } else {
@@ -568,6 +581,7 @@ fn build_turn(root: &Path, sid: &str, ready: &Ready) -> FollowupTurn {
         digest: digest_with(root, &ready.items, &verifications),
         spawns: ready.items.iter().map(|d| views::spawn_item(root, d)).collect(),
         extra_read_dirs,
+        crew: crews::lead::report_turn(root, sid, &ready.items),
     }
 }
 

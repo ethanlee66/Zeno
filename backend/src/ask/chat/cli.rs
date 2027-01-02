@@ -279,8 +279,8 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
             cli_permission_rules(ctx.loc, &run_cfg, sink.as_ref().and_then(|s| s.permission_url()).is_some()),
             prompts::text(ctx.loc, if can_dispatch { "chat.dispatch.on" } else { "chat.dispatch.off" }),
         ];
-        // A scheduled run may only look at the tasks.
-        if can_dispatch && !matches!(ctx.timing, Timing::Scheduled(_)) { rules.push(prompts::text(ctx.loc, "chat.schedule.on")); }
+        // A scheduled run may only look at the tasks; a crew lead's report turn cannot use zeno_schedule.
+        if can_dispatch && ctx.followup.is_none() && !matches!(ctx.timing, Timing::Scheduled(_)) { rules.push(prompts::text(ctx.loc, "chat.schedule.on")); }
         rules.join("\n")
     };
     st.engine_used = "local_cli".into();

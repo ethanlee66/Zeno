@@ -559,7 +559,7 @@ export function TodoWorkbenchPane({
         </motion.div>
       </div>
 
-      <div className="relative shrink-0">
+      <div className="relative flex min-h-0 flex-col">
         <AnimatePresence>
           {showScrollBottom && hasSessionTurns && !sharing && (
             <motion.div
@@ -582,9 +582,9 @@ export function TodoWorkbenchPane({
           )}
         </AnimatePresence>
         {sharing && <div className="px-6 pt-2 pb-4 sm:px-8"><div className="mx-auto max-w-[680px]"><ShareBar selection={share.selection} closePanel={closeResults} /></div></div>}
-        {!sharing && dock.step && <div className="px-6 sm:px-8"><div className="mx-auto max-w-[680px]"><QuestionPanel dock={dock} /></div></div>}
+        {!sharing && dock.step && <div className="flex min-h-0 flex-col px-6 sm:px-8"><QuestionPanel dock={dock} className="mx-auto w-full max-w-[680px]" /></div>}
         {/* Only hidden: it holds a recording that is still being transcribed. */}
-        <div className={sharing ? "hidden" : undefined}>
+        <div className={sharing ? "hidden" : "shrink-0"}>
           <SessionComposer
             ref={composerRef}
             domain={domain}

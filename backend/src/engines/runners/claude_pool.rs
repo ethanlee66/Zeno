@@ -1,7 +1,7 @@
 //! One resident `claude` stream-json process per session: follow-ups skip the ~4 s cold start, thinking summaries
 //! arrive live and a stop is a `control_request` interrupt. Idle processes end after [`IDLE_TTL`].
 use super::resident::{ChildIo, Steers, TurnStop, read_lines};
-use crate::{base::{runtime, util::{self, s}}, data::chat_runs::STEER_IDLE_CLOSE};
+use crate::{base::{runtime, util::{self, s}}, data::chat_runs::{STEER_IDLE_CLOSE, not_a_command}};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -158,7 +158,7 @@ pub fn with_thinking_summaries(mut settings: Value) -> Value {
     settings
 }
 
-fn user_message(text: &str) -> Value { json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}) }
+fn user_message(text: &str) -> Value { json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": not_a_command(text)}]}}) }
 
 /// Builds a stream-json user input line for Claude.
 pub fn user_message_line(prompt: &str) -> String { format!("{}\n", user_message(prompt)) }
@@ -353,6 +353,12 @@ for line in sys.stdin:
             cnt = boot_counter.to_string_lossy()
         );
         crate::base::testkit::write_exec_script(dir, "mock-claude-pool.py", &script)
+    }
+
+    #[test]
+    fn a_message_is_never_a_command_of_the_cli() {
+        let sent = |text: &str| s(&user_message(text)["message"]["content"][0]["text"]);
+        assert_eq!((sent("/clear"), sent("a /clear")), ("\n/clear".into(), "a /clear".into()));
     }
 
     #[test]

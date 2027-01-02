@@ -17,10 +17,11 @@ use crate::{
     },
     data::{
         chat_attachments::{self, StoredAttachment, reply_images}, chat_log::new_main_session,
-        chat_runs::{SteerMode, SteerSlot}, records::{chat::{ChatAttachment, NativeHandle}, task::SESSION_DIR},
+        chat_runs::{SteerMode, SteerSlot}, records::{chat::{ChatAttachment, NativeHandle}, crew::CrewTurn, task::SESSION_DIR},
         session_store::chat as store_chat, todos::Todos,
     },
     engines::{brain::{self, fast, providers}, task_models},
+    work::crews::lead,
 };
 use serde_json::{Value, json};
 use std::{collections::{HashMap, HashSet}, fs, path::Path, sync::atomic::Ordering, time::{Duration, Instant}};
@@ -81,6 +82,10 @@ pub(super) struct TurnCtx {
     pub(super) rewound: bool,
     /// A report turn (`crate::ask::chat_followup`): `user_msg` is its server-built template.
     pub(super) followup: Option<FollowupTurn>,
+    /// The topic leads a crew and this turn may send work to its members.
+    pub(super) crew: Option<CrewTurn>,
+    /// What the lead is told with every message ([`crate::work::crews::lead::block`]); empty elsewhere.
+    crew_block: String,
     // `_sess_lock` declared before `run_cancel` so the flock drops before the in-process claim.
     _sess_lock: Lock,
     pub(super) run_cancel: RunCancel,
@@ -328,7 +333,12 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
         },
     };
     let pref = pref.ok_or_else(|| TurnError::msg(format!("没有可用于对话的 AI 引擎：请在「设置 → AI 引擎」配置 Fast Brain，或安装并选择支持对话的本地 CLI（{}）", providers::CHAT_PROVIDERS.join(" / "))))?;
-    let ctx = build_system_context(root, &domain, effective_todo_id.as_deref(), &mem, crate::engines::runners::is_external(&pref.provider)).map_err(TurnError::msg)?;
+    let external = crate::engines::runners::is_external(&pref.provider);
+    let mut crew = match &followup { Some(f) => f.crew.clone(), None if from_owner && !is_main => lead::owner_turn(root, &session_id), None => None };
+    let crew_block = crew.as_ref().map(|c| lead::block(root, loc, c, external)).unwrap_or_default();
+    // An external runner has no way to call the tool.
+    if external && crew.take().is_some() && engine_notice.is_empty() { engine_notice = crate::base::i18n::t(root, "crew.external_lead", &[]); }
+    let ctx = build_system_context(root, &domain, effective_todo_id.as_deref(), &mem, external).map_err(TurnError::msg)?;
     let system = join_system_text(SystemParts {
         stable: ctx.stable, dynamic: ctx.dynamic, persona: persona_extra,
         main_context: main_context_block(loc, &session, history_scope.as_deref()),
@@ -351,7 +361,7 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
         started, loc, now_iso, domain, session_id, is_main, user_msg, attachments, origin_channel, is_external_channel,
         scoped_history: history_scope.is_some(), timing,
         effective_todo_id, session, system, convo_messages,
-        cfg, pref, engine_notice, persona_json, rewound: rewind.is_some(), followup, _sess_lock, run_cancel,
+        cfg, pref, engine_notice, persona_json, rewound: rewind.is_some(), followup, crew, crew_block, _sess_lock, run_cancel,
     })
 }
 
@@ -429,14 +439,16 @@ pub(super) fn engine_user_text(loc: Locale, user_msg: &str, atts: &[ChatAttachme
 
 pub(super) fn turn_metas(ctx: &TurnCtx) -> Vec<ChatAttachment> { ctx.attachments.iter().map(|a| a.meta.clone()).collect() }
 
-/// `engine_user_text` for this turn, framed with its [`Timing`].
+/// `engine_user_text` for this turn, framed with its [`Timing`] and any crew lead block.
 pub(super) fn engine_owner_text(root: &Path, ctx: &TurnCtx, extra: &[String]) -> String {
-    let text = engine_user_text(ctx.loc, &ctx.user_msg, &turn_metas(ctx), extra);
+    let mut text = engine_user_text(ctx.loc, &ctx.user_msg, &turn_metas(ctx), extra);
     match &ctx.timing {
-        Timing::Now => text,
-        Timing::Queued => format!("{}{text}", prompts::text(ctx.loc, "chat.queued_prefix")),
-        Timing::Scheduled(title) => format!("{}{text}", prompts::tr(ctx.loc, "chat.scheduled_prefix", &[("title", title), ("now", &tz::home_clock(root, chrono::Utc::now()))])),
+        Timing::Now => {}
+        Timing::Queued => text.insert_str(0, prompts::text(ctx.loc, "chat.queued_prefix")),
+        Timing::Scheduled(title) => text.insert_str(0, &prompts::tr(ctx.loc, "chat.scheduled_prefix", &[("title", title), ("now", &tz::home_clock(root, chrono::Utc::now()))])),
     }
+    if !ctx.crew_block.is_empty() { text.push_str(&format!("\n\n{}", ctx.crew_block)); }
+    text
 }
 
 /// Documents attached to user records inside this turn's history window (newest first, not already attached this

@@ -168,6 +168,8 @@ pub(crate) fn drain_next_under_dispatch_lock(root: &Path, scope: &Scope) -> Resu
     let Some(path) = queue_path(root, scope) else { return Ok(None) };
     loop {
         if !path.is_file() || scope.active(root).is_some() { return Ok(None); }
+        // Another member of the crew is at work: it waits until the code is free (`dispatch::queue::drain_idle`).
+        let Ok(_place) = crate::work::crews::hold(root, scope) else { return Ok(None) };
         let popped = {
             let _lock = queue_lock(root, scope)?;
             let mut q = read_stored(root, scope);
@@ -307,6 +309,10 @@ pub fn send_now_api(root: &Path, body: &Value) -> Result<Http> {
         }
         return Ok((200, json!({"ok": true, "mode": "steered", "queue": SessionQueueView::from(&q)})));
     }
+    let _place = match scope.active(root).is_none().then(|| crate::work::crews::hold(root, &scope)).transpose() {
+        Ok(place) => place,
+        Err(why) => return Ok(crate::base::http::error_code(409, "crew_busy", why)),
+    };
     let stopped = super::stop_active_turn(root, &scope);
     let (code, mut resp) = match item.dispatch_id() {
         Some(record) => dispatched::send_kept(root, &scope, record, &item.payload),

@@ -62,6 +62,20 @@ Zeno can do something at a later time or regularly: every day, on chosen weekday
 - Times are in the home time zone. If the chosen model is no longer available, the default one is used.
 - Only you can set tasks up, in the console or from a paired phone by telling Zeno; Feishu and webhook messages cannot. Tasks are stored in `state/scheduled_tasks.json`.
 
+## Crews
+
+A crew is a permanent team for one repository: a lead you talk to, and members that do the work. Start one with the crew button next to **New thread**: pick a look, a name and the repository (it must be a registered Git repository), and the lead's chat opens.
+
+- Add a member with **+** on the lead's row: a look and a name are enough. Or tell the lead, for example "add someone for the backend". Nobody is added unless you ask; one member is enough.
+- Say in the member's chat what it is responsible for. It notes that at once; to change it, just say so again. "You only test, don't change code" makes it a member that only checks.
+
+- Tell the lead what you want. It lines up the steps, and the members do them one after another on one shared branch.
+- If a check fails, the lead sends the work back to the member who can fix it, at most twice per member; then it asks you.
+- When the job is done the lead reports. **Open PR** asks the member that changed the code last to push the branch and open a PR, after you confirm; it never merges. **See changes** opens the diff. Nothing is pushed before you press the button or ask for it in that member's thread.
+- Click a member to follow its work, or to give it something to do directly; the lead reports that too. While another step of the job is running, wait for it to finish first.
+- **Profile** shows the look, name and duty of each member, and the lead's requirements for every job; you can edit them there too. Members are removed in the lead's profile.
+- Right-click the lead to rename or delete the crew. Deleting cancels the steps that have not started; the threads and sessions stay as ordinary ones.
+
 ## Models
 
 Ask Zeno and Todo sessions share one model picker and one default: **Settings → Runners → default models → Non-code tasks** (code tasks have their own row). New threads, child threads and to-do sessions start from the default; picking a model affects only that session, and **Follow default** switches it back. Background triage uses the model in Settings → AI engine instead.
