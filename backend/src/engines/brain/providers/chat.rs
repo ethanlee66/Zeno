@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     base::{runtime, util::{self, Result}},
-    data::records::chat::ChatPermissionMode,
+    data::{chat_runs::not_a_command, records::chat::ChatPermissionMode},
     engines::brain::{BrainConfig, scope_paths},
 };
 use serde_json::{Value, json};
@@ -109,7 +109,7 @@ fn claude_stream_user_stdin(prompt: &str, images: &[ChatImageFile]) -> Result<St
         let bytes = std::fs::read(&img.path).map_err(|e| format!("读取图片失败：{e}"))?;
         Ok(json!({"type": "image", "source": {"type": "base64", "media_type": img.mime, "data": crate::data::chat_attachments::encode_base64(&bytes)}}))
     }).collect::<Result<Vec<Value>>>()?;
-    content.push(json!({"type": "text", "text": prompt}));
+    content.push(json!({"type": "text", "text": not_a_command(prompt)}));
     Ok(format!("{}\n", json!({"type": "user", "message": {"role": "user", "content": content}})))
 }
 

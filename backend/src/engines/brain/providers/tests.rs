@@ -543,6 +543,8 @@ fn claude_images_switch_to_stream_json_input() {
     assert!(plain.args.iter().any(|a| a == "--replay-user-messages"));
     assert_eq!(serde_json::from_str::<Value>(plain.stdin.as_deref().unwrap().trim()).unwrap(),
         json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "hello"}]}}));
+    let command = build_chat_invocation(&chat_cfg("claude"), bin, &access, Some(Path::new("/tmp/m.json")), None, "/clear", &[]).unwrap();
+    assert!(command.stdin.unwrap().contains(r#""text":"\n/clear""#), "a message is never a command of the CLI");
 
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (dir.path().join("a.png"), dir.path().join("b.jpg"));

@@ -77,6 +77,10 @@ pub(crate) fn active_run_logs() -> Vec<Arc<RunLog>> {
     })
 }
 
+/// A message that begins with `/` starts on a new line: Claude Code would take it for one of its own commands, and
+/// `/clear` would empty the session behind Zeno's back. The model still loads a skill that is named like this.
+pub fn not_a_command(text: &str) -> String { if text.starts_with('/') { format!("\n{text}") } else { text.into() } }
+
 /// Silence after a `result` before a still-open steer stdin is closed anyway, so a missed close cannot hang the run.
 /// Closing never loses a steer already written: claude still answers everything queued on stdin before it exits.
 pub const STEER_IDLE_CLOSE: Duration = Duration::from_secs(2);
@@ -98,7 +102,7 @@ impl ClaudeSteerPipe {
     /// One stream-json user message on the live stdin; false = stdin already closed (nothing written).
     pub fn send(&self, id: &str, text: &str) -> bool {
         let mut st = self.state();
-        let line = format!("{}\n", json!({"type": "user", "uuid": id, "message": {"role": "user", "content": [{"type": "text", "text": text}]}}));
+        let line = format!("{}\n", json!({"type": "user", "uuid": id, "message": {"role": "user", "content": [{"type": "text", "text": not_a_command(text)}]}}));
         if !self.stdin.lock().write(&line) { return false; }
         st.written.push(id.into());
         true

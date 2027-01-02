@@ -1,7 +1,7 @@
 //! One resident `claude` stream-json process per session: follow-ups skip the ~4 s cold start, thinking summaries
 //! arrive live and a stop is a `control_request` interrupt. Idle processes end after [`IDLE_TTL`].
 use super::resident::{ChildIo, Steers, TurnStop, read_lines};
-use crate::{base::{runtime, util::{self, s}}, data::chat_runs::STEER_IDLE_CLOSE};
+use crate::{base::{runtime, util::{self, s}}, data::chat_runs::{STEER_IDLE_CLOSE, not_a_command}};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -157,10 +157,6 @@ pub fn with_thinking_summaries(mut settings: Value) -> Value {
     }
     settings
 }
-
-/// A message that begins with `/` starts on a new line: Claude Code would take it for one of its own commands, and
-/// `/clear` would empty the session behind Zeno's back. The model still loads a skill that is named like this.
-pub(super) fn not_a_command(text: &str) -> String { if text.starts_with('/') { format!("\n{text}") } else { text.into() } }
 
 fn user_message(text: &str) -> Value { json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": not_a_command(text)}]}}) }
 
