@@ -17,7 +17,7 @@ import { SessionComposer, SessionQueuedMessages, useAgentSession, useSessionShar
 import { Badge, Button, Skeleton } from "../ui";
 import { ZenoLogo } from "../ZenoLogo";
 import { ShareBar } from "./AskComposerParts";
-import { canRetryDispatch, childStatus, isWorking } from "./childTopics";
+import { canRetryDispatch, childStatus, dispatchStatus, isWorking } from "./childTopics";
 import { CrewTabs } from "./crews/CrewProfile";
 import { BotProvider, useBot } from "./crews/crewLooks";
 import type { CrewTab } from "./crews/useCrews";
@@ -73,14 +73,14 @@ function useStickToBottom() {
 /** An instruction that did not reach the session (yet): there is no turn to show it in. */
 function PendingDispatch({ dispatch }: { dispatch: DispatchView }) {
   const t = useT().ask.topics, { via = t.viaZeno } = useBot();
-  const failed = dispatch.state === "not_started" || dispatch.state === "failed";
+  const status = dispatchStatus(dispatch.state), failed = status === "failed", reason = dispatch.reason?.trim();
   return (
     <div className="flex flex-col items-end gap-1">
       <div className="bui-user-bubble">{dispatch.message}</div>
       {(!dispatch.own || dispatch.plan_only) && <span className="pr-1 text-xs text-ink-3">{[!dispatch.own && via, dispatch.plan_only && t.planOnly].filter(Boolean).join(" · ")}</span>}
       <span className={cn("inline-flex items-center gap-1.5 pr-1 text-xs", failed ? "text-red" : "text-ink-3")}>
-        {failed ? t.startFailed(dispatch.reason?.trim() || t.state.failed) : (
-          <><TopicDot status={dispatch.state === "sending" ? "running" : "queued"} />{t.state[dispatch.state === "sending" ? "running" : "queued"]}</>
+        {failed ? t.startFailed(reason || t.state.failed) : (
+          <><TopicDot status={status} />{[t.state[status], status === "stopped" && reason].filter(Boolean).join(" · ")}</>
         )}
       </span>
     </div>
@@ -154,8 +154,8 @@ function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, hi
       {sharing && <div className="shrink-0 px-4 pt-2 pb-4 sm:px-6"><div className={cn("mx-auto", WIDTH)}><ShareBar selection={share.selection} /></div></div>}
       {(todoId || session.hasBoundSession) && (
         // Only hidden: the message box holds a recording that is still being transcribed.
-        <div className={sharing ? "hidden" : "shrink-0"}>
-          {!sharing && dock.step && <div className="px-6 sm:px-8"><div className={cn("mx-auto", WIDTH)}><QuestionPanel dock={dock} /></div></div>}
+        <div className={sharing ? "hidden" : "flex min-h-0 flex-col"}>
+          {!sharing && dock.step && <div className="flex min-h-0 flex-col px-6 sm:px-8"><QuestionPanel dock={dock} className={cn("mx-auto w-full", WIDTH)} /></div>}
           <SessionComposer domain={domain} controller={controller} placeholder={placeholder ?? (session.effectiveRunning ? undefined : hint)} onToast={onToast} />
         </div>
       )}

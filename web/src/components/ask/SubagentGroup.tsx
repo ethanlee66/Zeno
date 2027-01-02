@@ -64,6 +64,8 @@ export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGrou
       const member = row?.member ?? s.member;
       return {
         id: s.dispatch_id, childId: s.child_id, domain: row?.domain ?? s.domain, title: member?.name || child?.title || row?.title || s.title, todo: Boolean(row?.todo_id ?? s.todo_id), row, member,
+        // Removed from its crew: nobody is left to do it.
+        removed: Boolean(member && child && !child.member),
         status: row ? member?.failed ? "failed" : dispatchStatus(row.state, child) : null,
       };
     });
@@ -135,7 +137,7 @@ export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGrou
       )}
       <Collapsible open={open}>
         <ul className="divide-y divide-stone-100 border-t border-stone-100">
-          {rows.map(({ id, childId, domain, title, todo, row, member, status }) => {
+          {rows.map(({ id, childId, domain, title, todo, row, member, removed, status }) => {
             const time = elapsed(row, status);
             const note = row?.reason?.trim() || row?.latest_text?.trim() || row?.message.trim();
             return (
@@ -150,7 +152,7 @@ export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGrou
                       <span className="min-w-0 truncate text-sm text-stone-800" title={title}>{title}</span>
                       {todo && <Badge tone="neutral">{t.todoMark}</Badge>}
                     </span>
-                    {note && <span className={cn("block truncate text-xs", row?.reason ? "text-rose-700" : "text-stone-500")} title={note}>{note}</span>}
+                    {note && <span className={cn("block truncate text-xs", row?.reason && status !== "stopped" ? "text-rose-700" : "text-stone-500")} title={note}>{note}</span>}
                   </span>
                   {!member && <Badge color={domains.colorOf(domain)}>{domains.shortOf(domain)}</Badge>}
                   {status ? <TopicStateText status={status} text={member?.failed ? tt.crews.notPassed : null} /> : <span className="shrink-0 text-xs text-stone-400">{live === null ? t.unknown : t.gone}</span>}
@@ -162,7 +164,7 @@ export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGrou
                 {row && isWorking(row.state) && (
                   <Button variant="danger-ghost" size="xs" loading={busy === id} disabled={busy !== null} onClick={() => void act(id, stop)} aria-label={`${t.stop} · ${title}`}>{t.stop}</Button>
                 )}
-                {row && canRetryDispatch(row.state) && !(byId.get(childId) && isWorking(byId.get(childId)!.state)) && (
+                {row && !removed && canRetryDispatch(row.state) && !(byId.get(childId) && isWorking(byId.get(childId)!.state)) && (
                   <Button variant="ghost" size="xs" loading={busy === id} disabled={busy !== null} onClick={() => void act(id, retry)} aria-label={`${t.retry} · ${title}`}>{t.retry}</Button>
                 )}
               </li>

@@ -7,7 +7,7 @@ use super::{
 use crate::{
     base::{http::{Http, error, error_code, error_tr}, i18n, util::{self, Result, s}},
     data::{
-        card_store, chat_log, chat_turns, records::{chat::MAIN_SESSION_ID, dispatch::{Child, Dispatch, State}},
+        card_store, chat_log, chat_turns, crews, records::{chat::MAIN_SESSION_ID, dispatch::{Child, Dispatch, State}},
         session_queue,
     },
     work::sessions::{self, dispatched::target_refusal},
@@ -82,6 +82,7 @@ pub fn retry_api(root: &Path, body: &Value) -> Result<Http> {
     let id = id_of(body);
     let Some(old) = store::dispatch(root, &id) else { return Ok(missing(root)) };
     if !old.state.retryable() { return Ok(error_tr(root, 409, "dispatch_not_retryable", &[])); }
+    if let Some(key) = old.crew.as_ref().and_then(|c| crews::gone(root, &c.crew_id, &c.member_id)) { return Ok(error_code(409, "dispatch_refused", i18n::t(root, key, &[]))); }
     let Some(child) = store::child(root, &old.child_id) else { return Ok(child_missing(root)) };
     let scope = queue::scope_of(root, &old);
     if scope.is_none() && old.new.is_none() { return Ok(child_missing(root)); }

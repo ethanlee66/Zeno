@@ -126,6 +126,9 @@ pub(crate) fn still_queued(root: &Path, id: &str, item: Option<String>, why: &st
 /// The owner took it back out of the session's queue.
 pub(crate) fn on_recalled(root: &Path, id: &str) { end(root, id, State::Stopped, None); }
 
+/// The owner removed who was to do it.
+pub(crate) fn withdrawn(root: &Path, id: &str, why: &str) { end(root, id, State::Stopped, Some(why)); }
+
 /// Whether `p`'s current turn works on record `d`. A to-do's first session has no id before it is created, so the
 /// record being sent is told by its to-do and the time.
 pub(crate) fn matches(root: &Path, d: &Dispatch, p: &ActionProposal) -> bool {

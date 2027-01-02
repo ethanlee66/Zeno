@@ -36,8 +36,7 @@ pub(crate) fn state_text(loc: Locale, d: &Dispatch) -> String {
 fn job_line(root: &Path, loc: Locale, crew: &Crew, id: &str) -> String {
     let job = of_job(root, id);
     let shown: Vec<String> = steps(&job).into_iter().map(|(n, d)| {
-        let member = d.crew.as_ref().map_or("", |c| crew.name_of(&c.member_id));
-        format!("{n} {member} {}", state_text(loc, d))
+        format!("{n} {} {}", super::name(root, d), state_text(loc, d))
     }).collect();
     let back: Vec<String> = crew.members.iter().filter_map(|m| { let n = auto_steps(job.iter(), &m.id); (n > 0).then(|| format!("{} {n}/{MAX_AUTO_STEPS}", m.name)) }).collect();
     let back = if back.is_empty() { String::new() } else { prompts::tr(loc, "crew.job.back", &[("list", &back.join(", "))]) };

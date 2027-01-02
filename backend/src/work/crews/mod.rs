@@ -24,8 +24,10 @@ use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 pub(crate) enum Gate {
     Go,
     Wait,
-    /// It never can: a step before it in the batch did not succeed, or the crew or its member is gone. Why, in the owner's language.
+    /// It never can: a step before it in the batch did not succeed. Why, in the owner's language.
     Never(String),
+    /// The owner removed the member, or deleted the crew. Which, in the owner's language.
+    Withdrawn(String),
 }
 
 /// `chat`: the lead's topic.
@@ -41,9 +43,11 @@ fn child_of(root: &Path, d: &Dispatch) -> Option<Child> { store::child(root, &d.
 fn session(root: &Path, d: &Dispatch) -> Option<ActionProposal> {
     card_store::read_proposal(root, &child_of(root, d)?.target.domain, d.proposal_id.as_deref()?).ok().flatten()
 }
-/// The name of a step's member.
-pub(crate) fn name(root: &Path, step: &CrewStep) -> String {
-    crews::get(root, &step.crew_id).map_or_else(|| step.member_id.clone(), |c| c.name_of(&step.member_id).to_string())
+/// The name of the member that step `d` is for; once it was removed, the one its topic keeps.
+pub(crate) fn name(root: &Path, d: &Dispatch) -> String {
+    let Some(step) = &d.crew else { return String::new() };
+    crews::get(root, &step.crew_id).and_then(|c| c.member(&step.member_id).map(|m| m.name.clone()))
+        .or_else(|| child_of(root, d).map(|c| c.title)).unwrap_or_else(|| step.member_id.clone())
 }
 
 /// The plan of `d` still waits for the owner: not answered, and nothing else was said in the session since.
@@ -81,7 +85,7 @@ fn sessions(root: &Path, crew: &str, records: &[Dispatch]) -> BTreeSet<(String, 
         if let Some(t) = store::child(root, &m.child_id).map(|c| c.target) && let Some(pid) = t.proposal_id { out.insert((t.domain, pid, m.name)); }
     }
     for d in records.iter().filter(|d| !d.reported) {
-        if let (Some(c), Some(pid), Some(step)) = (child_of(root, d), &d.proposal_id, &d.crew) { out.insert((c.target.domain, pid.clone(), name(root, step))); }
+        if let (Some(c), Some(pid)) = (child_of(root, d), &d.proposal_id) { out.insert((c.target.domain, pid.clone(), name(root, d))); }
     }
     out
 }
@@ -98,7 +102,7 @@ fn at_work(root: &Path, crew: &str, records: &[Dispatch], who: Asks) -> Option<S
         Asks::Session(pid, child) => d.proposal_id.as_deref() != Some(pid) && !(d.state == State::Queued && d.child_id == child),
     };
     let but = match who { Asks::Session(pid, _) => Some(pid), Asks::Record(_) => None };
-    if let Some(d) = records.iter().find(busy) { return d.crew.as_ref().map(|c| name(root, c)); }
+    if let Some(d) = records.iter().find(busy) { return Some(name(root, d)); }
     sessions(root, crew, records).into_iter().filter(|(_, pid, _)| Some(pid.as_str()) != but).find(|(domain, pid, _)| {
         card_store::read_proposal(root, domain, pid).ok().flatten().is_some_and(|p| p.is_running())
             // A step lets the owner's messages go first. Two sessions that wait for each other's would both wait for good.
@@ -119,13 +123,13 @@ fn blocks(root: &Path, d: &Dispatch) -> Option<String> {
         State::Failed | State::NotStarted => "failed",
         State::Waiting | State::Queued | State::Sending | State::Running => return None,
     };
-    Some(i18n::t(root, &format!("crew.blocked.{key}"), &[("member", &name(root, step))]))
+    Some(i18n::t(root, &format!("crew.blocked.{key}"), &[("member", &name(root, d))]))
 }
 
 /// Whether the waiting step `d` may start (design §4.2).
 pub(crate) fn gate(root: &Path, d: &Dispatch) -> Gate {
     let Some(step) = &d.crew else { return Gate::Go };
-    if let Some(key) = crews::gone(root, &step.crew_id, &step.member_id) { return Gate::Never(i18n::t(root, key, &[])); }
+    if let Some(key) = crews::gone(root, &step.crew_id, &step.member_id) { return Gate::Withdrawn(i18n::t(root, key, &[])); }
     let all = of_crew(root, &d.chat_session);
     let job = |id: &'_ str| { let id = id.to_string(); all.iter().filter(move |x| x.crew.as_ref().is_some_and(|c| c.job_id == id)) };
     let mut open = false;
@@ -145,7 +149,12 @@ pub(crate) fn close_blocked(root: &Path, open: &[Dispatch]) -> bool {
     for d in open.iter().filter(|d| d.state == State::Waiting) {
         // Someone is starting a turn there: what the records say may be half-way.
         let Some(_still) = d.crew.as_ref().and_then(|c| lock(root, &c.crew_id)) else { continue };
-        if let Gate::Never(why) = gate(root, d) { store::hooks::not_started(root, &d.id, &why); closed = true; }
+        match gate(root, d) {
+            Gate::Never(why) => store::hooks::not_started(root, &d.id, &why),
+            Gate::Withdrawn(why) => store::hooks::withdrawn(root, &d.id, &why),
+            Gate::Go | Gate::Wait => continue,
+        }
+        closed = true;
     }
     closed
 }
@@ -235,7 +244,7 @@ fn handoff(root: &Path, d: &Dispatch) -> Option<String> {
     let job = of_job(root, &step.job_id);
     let (_, last) = steps(&job).into_iter().rfind(|(n, x)| *n < step.step && x.result.is_some())?;
     let state = lead::state_text(loc, last);
-    Some(prompts::tr(loc, "crew.handoff", &[("member", &name(root, last.crew.as_ref()?)), ("state", &state), ("result", last.result.as_deref()?.trim())]))
+    Some(prompts::tr(loc, "crew.handoff", &[("member", &name(root, last)), ("state", &state), ("result", last.result.as_deref()?.trim())]))
 }
 
 /// Notes on a step about to start what was handed over to it ([`Dispatch::context`]).

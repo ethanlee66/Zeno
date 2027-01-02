@@ -603,7 +603,7 @@ export function AskZenoWorkspace({
               </div>
             </div>
 
-            <div className="relative shrink-0 bg-gradient-to-t from-surface via-surface to-surface/0 px-4 pt-2 pb-4 sm:px-6">
+            <div className="relative flex min-h-0 flex-col bg-gradient-to-t from-surface via-surface to-surface/0 px-4 pt-2 pb-4 sm:px-6">
               <AnimatePresence>
                 {showScrollBottom && !selecting && (
                   <motion.div
@@ -624,11 +624,11 @@ export function AskZenoWorkspace({
                   </motion.div>
                 )}
               </AnimatePresence>
-              <div className={`mx-auto ${threadMaxW}`}>
+              <div className={`mx-auto flex min-h-0 w-full flex-col ${threadMaxW}`}>
                 {selecting && <ShareBar selection={share} />}
                 {!selecting && !covered && <QuestionPanel dock={dock} />}
                 {/* Only hidden: it holds a recording that is still being transcribed. */}
-                <div className={selecting ? "hidden" : undefined}><ComposerBox variant="thread" {...composerShared} /></div>
+                <div className={selecting ? "hidden" : "shrink-0"}><ComposerBox variant="thread" {...composerShared} /></div>
               </div>
             </div>
           </>

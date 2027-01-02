@@ -370,8 +370,16 @@ fn the_steps_of_a_removed_member_never_start() {
     let ids = e.owner(&["backend", "tester"]);
     assert_eq!(crew_api::amend_api(r, &json!({"id": e.crew.id, "remove": ["tester"]})).unwrap().0, 200);
     e.tick();
-    assert_eq!(e.states(&ids), [State::Running, State::NotStarted]);
+    assert_eq!(e.states(&ids), [State::Running, State::Stopped], "taken back by the owner, not a failure");
     assert!(e.rec(&ids[1]).reason.unwrap().contains("已移除"));
+    assert_eq!(views::spawn_item(r, &e.rec(&ids[1])).member.unwrap().name, "测试", "not its id");
+    let (code, out) = api::retry_api(r, &json!({"id": ids[1]})).unwrap();
+    assert!(code == 409 && s(&out["error"]).contains("已移除"), "{out}");
+    // The lead is still told, together with what was done.
+    let server = e.model(vec![says("后端做好了，测试没有做")]);
+    e.work("backend", "好了", None);
+    server.join().unwrap();
+    assert!(ids.iter().all(|id| e.rec(id).reported));
 }
 
 #[test]
@@ -497,7 +505,7 @@ fn a_crew_is_made_from_a_registered_repository_and_shows_up_on_its_topics() {
     let lead = rows().into_iter().find(|x| x["id"] == json!(c.chat_session)).unwrap();
     assert!(lead.get("crew").is_none() && lead["children"].as_array().unwrap().iter().all(|x| x.get("member").is_none()));
     e.tick();
-    assert!(e.states(&ids) == [State::Running, State::NotStarted] && e.rec(&ids[1]).reason.unwrap().contains("已删除"));
+    assert!(e.states(&ids) == [State::Running, State::Stopped] && e.rec(&ids[1]).reason.unwrap().contains("已删除"));
     assert!(fs::read_dir(r.join("state/backups")).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("crews")));
     let other = crew_api::save_api(r, &json!({"repo": "other", "members": [{"id": "developer", "name": "开发"}]})).unwrap().1;
     dispatch::on_topic_deleted(r, &s(&other["crew"]["chat_session"]));

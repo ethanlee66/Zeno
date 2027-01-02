@@ -4,7 +4,7 @@ use crate::{
     base::i18n,
     data::{
         crews, next_input::{VIA_OWNER, authorizes_release},
-        records::{card::ActionProposal, crew::{Crew, MemberRef}, dispatch::{Dispatch, State}},
+        records::{card::ActionProposal, crew::MemberRef, dispatch::{Dispatch, State}},
     },
     engines::runners::managed_cli,
     work::dispatch_records::auto_steps,
@@ -16,21 +16,21 @@ use std::{collections::BTreeMap, path::Path, sync::LazyLock};
 /// The member a record is a step of.
 pub(crate) fn member_of(root: &Path, d: &Dispatch) -> Option<MemberRef> {
     let step = d.crew.as_ref()?;
-    Some(MemberRef { id: step.member_id.clone(), name: super::name(root, step), failed: failed(d) })
+    Some(MemberRef { id: step.member_id.clone(), name: super::name(root, d), failed: failed(d) })
 }
 
 fn failed(d: &Dispatch) -> bool { d.state == State::Completed && d.crew.as_ref().is_some_and(|c| !c.passed()) }
 
 /// A short note on the member's part of the newest job, and whether that did not pass; the row's state says the rest.
-fn note(root: &Path, crew: &Crew, all: &[Dispatch], member: &str) -> Option<(String, bool)> {
+fn note(root: &Path, all: &[Dispatch], member: &str) -> Option<(String, bool)> {
     let job_id = &all.last()?.crew.as_ref()?.job_id;
     let job = || all.iter().filter(|d| d.crew.as_ref().is_some_and(|c| c.job_id == *job_id));
     let steps = steps(job());
     let (n, mine) = steps.iter().rev().find(|(_, d)| d.crew.as_ref().is_some_and(|c| c.member_id == member))?;
     if mine.state == State::Waiting {
         let before = steps.range(..*n).map(|(_, d)| d).rfind(|d| d.run_id == mine.run_id && (!d.state.ended() || d.state == State::NeedsOwner));
-        let text = match before.and_then(|d| d.crew.as_ref()) {
-            Some(c) => i18n::t(root, "crew.note.after", &[("member", crew.name_of(&c.member_id))]),
+        let text = match before {
+            Some(d) => i18n::t(root, "crew.note.after", &[("member", &super::name(root, d))]),
             None => i18n::t(root, "crew.note.queued", &[]),
         };
         return Some((text, false));
@@ -80,7 +80,7 @@ pub(crate) fn annotate(root: &Path, rows: &mut [Value]) {
         let Some(children) = row["children"].as_array_mut() else { continue };
         for child in children {
             let Some(m) = crew.members.iter().find(|m| !m.child_id.is_empty() && child["id"] == m.child_id.as_str()) else { continue };
-            let (note, failed) = note(root, &crew, &all, &m.id).unzip();
+            let (note, failed) = note(root, &all, &m.id).unzip();
             child["member"] = json!({"id": m.id, "name": m.name, "kind": m.kind, "note": note, "failed": failed == Some(true)});
         }
     }
