@@ -5,7 +5,7 @@ use super::{
     retrieval::retrieval_block_capped, rewind, runs::DeliveredSteer,
     system_context::{cli_permission_rules, external_permission_rules}, tools::{audit_snapshot_diff, record_chat_usage, todo_snapshot},
     turn::{
-        TraceState, TurnCtx, TurnError, TurnState, deliver_steer, engine_owner_text,
+        Timing, TraceState, TurnCtx, TurnError, TurnState, deliver_steer, engine_owner_text,
         take_waiting_steers, upsert_tool_event, window_documents,
     },
     valid_session_id,
@@ -275,9 +275,13 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     let external = crate::engines::runners::is_external(&local_pref.provider);
     let can_dispatch = spawn.is_some() && chat_turns::url().is_some();
     let permission_rules = &if external { external_permission_rules(ctx.loc, run_cfg.chat_permission_mode).to_string() } else {
-        format!("{}\n{}",
+        let mut rules = vec![
             cli_permission_rules(ctx.loc, &run_cfg, sink.as_ref().and_then(|s| s.permission_url()).is_some()),
-            prompts::text(ctx.loc, if can_dispatch { "chat.dispatch.on" } else { "chat.dispatch.off" }))
+            prompts::text(ctx.loc, if can_dispatch { "chat.dispatch.on" } else { "chat.dispatch.off" }),
+        ];
+        // A scheduled run may only look at the tasks.
+        if can_dispatch && !matches!(ctx.timing, Timing::Scheduled(_)) { rules.push(prompts::text(ctx.loc, "chat.schedule.on")); }
+        rules.join("\n")
     };
     st.engine_used = "local_cli".into();
     st.model_used = if external {

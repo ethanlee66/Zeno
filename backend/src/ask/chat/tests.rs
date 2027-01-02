@@ -1995,7 +1995,7 @@ fn zh_prompt_snapshots() {
         cli_permission_rules(Locale::ZhCn, &brain::BrainConfig { provider: "claude".into(), ..cfg.clone() }, true),
         cli_permission_rules(Locale::ZhCn, &cfg, false),
     ];
-    let dispatch = ["chat.dispatch.on", "chat.dispatch.off"].map(|k| prompts::text(Locale::ZhCn, k));
+    let dispatch = ["chat.dispatch.on", "chat.dispatch.off", "chat.schedule.on"].map(|k| prompts::text(Locale::ZhCn, k));
     snap("chat_permission_rules", &perms.iter().chain(&dispatch).copied().collect::<Vec<_>>().join("\n=====\n"), None);
     let (sys, user) = compact_messages(Locale::ZhCn, Some("旧摘要"), "- 新记录");
     snap("chat_compact", &format!("{sys}\n=====\n{user}\n=====\n{}", compact_messages(Locale::ZhCn, None, "x").1), None);
@@ -2044,7 +2044,7 @@ fn en_prompts() {
     for (i, cfg) in [brain::BrainConfig { chat_permission_mode: ChatPermissionMode::FullAccess, ..Default::default() }, brain::BrainConfig { provider: "claude".into(), ..Default::default() }, brain::BrainConfig::default()].iter().enumerate() {
         en(&format!("perm{i}"), cli_permission_rules(loc, cfg, i == 1));
     }
-    for k in ["chat.dispatch.on", "chat.dispatch.off", "chat.perm.external.full", "chat.perm.external.sandbox", "chat.perm.external.read_only", "chat.scheduled_prefix"] { en(k, prompts::text(loc, k)); }
+    for k in ["chat.dispatch.on", "chat.dispatch.off", "chat.schedule.on", "chat.perm.external.full", "chat.perm.external.sandbox", "chat.perm.external.read_only", "chat.scheduled_prefix"] { en(k, prompts::text(loc, k)); }
     let (sys, user) = compact_messages(loc, None, "- x");
     en("compact", &format!("{sys}\n{user}"));
     let turn = cli_turn_prompt(loc, "SYS", "", "PERM", "", "O");
