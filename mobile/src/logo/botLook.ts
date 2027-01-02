@@ -1,10 +1,10 @@
 import { contrast, mix } from "./themeColors.ts";
 
-/** A bot of a crew is one line in its own colour. What it looks like is kept as one short text, see `encodeBot`. */
-export const BOT_SHAPES = ["bear", "plain", "cat", "sprout", "curl", "bunny"] as const;
+/** A bot of a crew is one line in its own colour here; the console gives it a soft 3D body. What it looks like is kept as one short text. */
+export const BOT_SHAPES = ["bear", "plain", "cat", "sprout", "curl", "bunny", "drop"] as const;
 export type BotShape = (typeof BOT_SHAPES)[number];
 /** The colours offered at once; any other comes from the palette. */
-export const BOT_COLORS = { amber: "#c97a12", cobalt: "#2f6fd6", rose: "#d64f79", emerald: "#16825c", violet: "#6f4fd0", teal: "#0f7f94" } as const;
+export const BOT_COLORS = { amber: "#f29a0c", cobalt: "#2f74f5", rose: "#ee5488", emerald: "#0fa371", violet: "#7c5cf0", teal: "#0aa2b8" } as const;
 
 export interface BotLook {
   shape: BotShape;
@@ -14,11 +14,9 @@ export interface BotLook {
   lead?: boolean;
 }
 
-export const encodeBot = ({ shape, color }: BotLook): string => `b1-${shape}-${color.slice(1).toLowerCase()}`;
-
-/** null: not a bot's look, or one of a later version. */
+/** `b1-<shape>-<rrggbb>`, and behind it what only the console draws: the material, other colours and a line of its own. null: not a bot's look, or one of a later version. */
 export function decodeBot(text: string): BotLook | null {
-  const [, shape, color] = /^b1-([a-z]+)-([0-9a-f]{6})$/.exec(text) ?? [];
+  const [, shape, color] = /^b1-([a-z]+)-([0-9a-f]{6})(?:-[a-z0-9-]+)?$/.exec(text) ?? [];
   const known = BOT_SHAPES.find((s) => s === shape);
   return known ? { shape: known, color: `#${color}` } : null;
 }

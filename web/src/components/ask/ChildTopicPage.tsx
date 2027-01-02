@@ -15,10 +15,9 @@ import { ChangesButton, ChangesRow } from "../changes/ChangesParts";
 import { useCodeChanges } from "../changes/useCodeChanges";
 import { SessionComposer, SessionQueuedMessages, useAgentSession, useSessionShare, ZenoSessionThread } from "../session";
 import { Badge, Button, Skeleton } from "../ui";
-import { BotFigure } from "../BotFigure";
 import { ShareBar } from "./AskComposerParts";
 import { canRetryDispatch, childStatus, dispatchStatus, isWorking } from "./childTopics";
-import { CrewTabs } from "./crews/CrewProfile";
+import { CrewTabs, EditableBot } from "./crews/CrewProfile";
 import { BotProvider, useBot } from "./crews/crewLooks";
 import type { CrewTab } from "./crews/useCrews";
 import { QuestionPanel } from "./QuestionPanel";
@@ -34,7 +33,7 @@ const MAX_CONCLUSION = 200;
 const WIDTH = "max-w-[680px]";
 const NO_REPOS: never[] = [];
 
-export interface MemberPage { name: string; kind: CrewMemberKind; look: BotLook; leadChat: string; tab: CrewTab; onTab: (tab: CrewTab) => void; profile: ReactNode;
+export interface MemberPage { name: string; kind: CrewMemberKind; look: BotLook; leadChat: string; tab: CrewTab; onTab: (tab: CrewTab) => void; onEdit: () => void; profile: ReactNode;
   /** Its chat while it has no topic. */
   firstTalk: ReactNode;
   /** What was said before its session, and since; `box`: to write to it when there is no session to write to. */
@@ -221,7 +220,7 @@ function ChildTopicView({ id, member, topics, sourceTitle, onOpenSource, onOpenT
     return (
       <PageFrame
         title={member?.name ?? child.title}
-        logo={member && <BotFigure size={32} look={member.look} />}
+        logo={member && <EditableBot look={member.look} name={member.name} onEdit={member.onEdit} />}
         meta={(
           <>
             {child.kind === "todo" && <Badge tone="neutral">{t.todoMark}</Badge>}
@@ -305,7 +304,7 @@ export function ChildTopicPage({ topic, ...rest }: ChildTopicPageProps) {
   if (topic.kind === "member") {
     const { member } = rest;
     return member && (
-      <PageFrame title={member.name} logo={<BotFigure size={32} look={member.look} />} back={<BackLink label={t.topics.from(rest.sourceTitle(member.leadChat))} onClick={() => rest.onOpenSource(member.leadChat)} />} actions={<CrewTabs tab={member.tab} onTab={member.onTab} />}>
+      <PageFrame title={member.name} logo={<EditableBot look={member.look} name={member.name} onEdit={member.onEdit} />} back={<BackLink label={t.topics.from(rest.sourceTitle(member.leadChat))} onClick={() => rest.onOpenSource(member.leadChat)} />} actions={<CrewTabs tab={member.tab} onTab={member.onTab} />}>
         {member.tab === "profile" ? member.profile : <MemberBot look={member.look}>{member.firstTalk}</MemberBot>}
       </PageFrame>
     );

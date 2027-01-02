@@ -41,9 +41,9 @@ test("an accent chosen before the two were one goes into the logo, once", () => 
     assert.equal(decodeLogo(kept.get("zeno.pref.logo")).tile, tile);
     return tile;
   };
-  const following = encodeLogo(DEFAULT_LOGO).replace(/^z3-/, "z2-").replace("-10-", "-1-").replace("ef4023", "accent");
+  const following = encodeLogo(DEFAULT_LOGO).replace(/^z3-/, "z2-").replace("-00-", "-1-").replace("ef4023", "accent");
   assert.equal(read("cobalt"), TILE_COLORS.cobalt);
   assert.equal(read("vermilion"), STANDARD_COLOR);
   assert.equal(read("emerald", following), TILE_COLORS.emerald);
-  assert.equal(read("charcoal", encodeLogo(LOGO_PRESETS.heart)), LOGO_PRESETS.heart.tile, "a colour the logo already had wins");
+  assert.equal(read("charcoal", encodeLogo(LOGO_PRESETS.note)), LOGO_PRESETS.note.tile, "a colour the logo already had wins");
 });

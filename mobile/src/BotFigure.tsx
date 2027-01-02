@@ -41,7 +41,7 @@ const Eyes = ({ places, color }: { places: string[]; color: string }) =>
     </G>
   ));
 
-/** A bot of a crew as the console draws it (`BotFigure.tsx`): one line that is its body. At rest nothing moves. */
+/** A bot of a crew as one line that is its body. At rest nothing moves. */
 export const BotFigure = memo(function BotFigure({
   look,
   size,

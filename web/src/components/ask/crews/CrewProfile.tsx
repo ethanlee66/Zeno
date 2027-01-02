@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ChevronRight, Plus, X } from "lucide-react";
 import type { CrewMember } from "../../../crewTypes";
 import { useT } from "../../../i18n";
+import { cn } from "../../../utils/cn";
 import type { ToastFn } from "../../../utils/useTodoActions";
 import { encodeBot, type BotLook } from "../../../logo/botLook";
 import { FieldError } from "../../FormBits";
@@ -11,7 +12,7 @@ import { FOCUS } from "../ChildTopicRows";
 import type { MemberPage } from "../ChildTopicPage";
 import { leadLook, memberLook } from "./crewLooks";
 import { DUTY_MAX, isComplete, MEMBERS_MAX, NAME_MAX, type CrewRow, type MemberPatch } from "./crewRows";
-import { LookPicker } from "./LookPicker";
+import { LOOK_DIALOG, LookPicker } from "./LookPicker";
 import { FirstTalk, TalkBox, TalkLines } from "./MemberTalk";
 import type { Crews, CrewTab } from "./useCrews";
 
@@ -23,11 +24,21 @@ export function CrewTabs({ tab, onTab }: { tab: CrewTab; onTab: (tab: CrewTab) =
   return <SegmentedControl<CrewTab> value={tab} onChange={onTab} options={[{ value: "talk", label: t.talk }, { value: "profile", label: t.profile }]} />;
 }
 
+/** A bot in the title bar of its page; a click changes its look. */
+export function EditableBot({ look, name, onEdit }: { look: BotLook; name: string; onEdit: () => void }) {
+  const t = useT().crews;
+  return (
+    <Tooltip content={t.edit}>
+      <button type="button" aria-label={t.editOf(name)} onClick={onEdit} className={cn("rounded-[28%] transition-transform hover:scale-110", FOCUS)}><BotFigure size={32} look={look} /></button>
+    </Tooltip>
+  );
+}
+
 /** The title bar of a lead's topic where the topic list is beside it; elsewhere the bar with the switcher has the tabs. */
 export function LeadHeader({ row, crews }: { row: CrewRow; crews: Crews }) {
   return (
     <header className="hidden shrink-0 items-center gap-2.5 border-b border-line bg-surface px-4 py-2 sm:px-6 md:flex">
-      <BotFigure size={32} look={leadLook(row.id, row.logo)} />
+      <EditableBot look={leadLook(row.id, row.logo)} name={row.name} onEdit={() => crews.list.onEdit(row)} />
       <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-ink" title={row.name}>{row.name}</h2>
       <CrewTabs tab={crews.tab} onTab={crews.setTab} />
     </header>
@@ -63,8 +74,8 @@ function LogoField({ look, onChange }: { look: BotLook; onChange: (logo: string)
         <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>{t.changeLogo}</Button>
       </div>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-sm p-5" aria-label={t.logo}>
-          <DialogTitle className="text-base font-semibold text-stone-900">{t.logo}</DialogTitle>
+        <DialogContent className={cn("max-h-[90vh] overflow-y-auto p-6", LOOK_DIALOG)} aria-label={t.logo}>
+          <DialogTitle className="mb-5 text-base font-semibold text-stone-900">{t.logo}</DialogTitle>
           <LookPicker look={look} onLook={(next) => onChange(encodeBot(next))} />
           <div className="mt-5 flex justify-end"><Button variant="primary" size="md" onClick={() => setOpen(false)}>{t.done}</Button></div>
         </DialogContent>
@@ -160,7 +171,7 @@ export function memberPage(crews: Crews, onToast: ToastFn): MemberPage | undefin
   const since = Date.parse(member.child?.created_at ?? ""), isEarlier = (at: string) => !(Date.parse(at) > since);
   const lines = talk.lines ?? [], later = lines.filter((l) => !isEarlier(l.at));
   return {
-    name: member.name, kind: member.kind, look: memberLook(member.id, member.logo), leadChat: page.row.lead.id, tab: crews.tab, onTab: crews.setTab,
+    name: member.name, kind: member.kind, look: memberLook(member.id, member.logo), leadChat: page.row.lead.id, tab: crews.tab, onTab: crews.setTab, onEdit: () => crews.list.onEdit(page.row, member),
     profile: <MemberProfile row={page.row} memberId={member.id} crews={crews} />,
     firstTalk: <FirstTalk talk={talk} name={member.name} duty={member.duty} onToast={onToast} />,
     before: <TalkLines lines={lines.filter((l) => isEarlier(l.at))} />,

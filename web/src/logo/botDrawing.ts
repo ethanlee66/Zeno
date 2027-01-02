@@ -1,44 +1,84 @@
-import { eyePlace } from "./logoEyes.ts";
-import type { LogoSign } from "./logoLine.ts";
-import { DEFAULT_LOGO } from "./logoStyle.ts";
+import { BOT_WHITE, memberTile, type BotLook, type BotShape } from "./botLook.ts";
+import { eyeGrowth, eyePlace } from "./logoEyes.ts";
+import { lineFur } from "./logoFur.ts";
+import { fixed, frontOf, outlineOf } from "./logoLine.ts";
+import { logoShades } from "./logoShades.ts";
+import { DEFAULT_LOGO, type Drawn } from "./logoStyle.ts";
+import { softBody, type SoftBody } from "./softBody.ts";
+import { crossingLine, FRONT_SHADE, glowingLine, SOFT_RADIUS, softBodyLayers, softFilter, tile } from "./softParts.ts";
+import { luminance, mix } from "./themeColors.ts";
 import { restingPose } from "./zenoLogoMotion.ts";
-import type { BotShape } from "./botLook.ts";
-
-/** The line of every bot, in the square `BOT_BOX` around the middle of its body. */
-export const BOT_BOX = "-36 -41 72 77";
 
 interface Figure {
-  /** How the line is written, from the end of the tail. */
-  line: string;
-  /** The body alone, where the line has more to it. */
-  body: string;
-  /** How far below the middle the eyes sit. */
-  eyes: number;
+  /** How far the top and the bottom of the body are from its middle, in the units of its picture. */
+  top: number; low: number;
+  /** The radius with which it fills a tile of 100. */
+  r: number;
+  /** Its outline, for a computer that cannot draw the picture. */
+  plain: string;
 }
-const TAIL = "M-34 30C-23 32-13 29-3 27", ROUND = "C-19 26-26 15-26 2C-26-13-15-23 0-23C15-23 26-13 26 2C26 16 15 27-3 27";
-const figure = (rest: string, eyes: number, body = `M-3 27${rest}`): Figure => ({ line: TAIL + rest, body: `${body}Z`, eyes });
-
-const CURLED = "C-19 26-26 15-26 2C-26-12-15-22-2-23C-8-30-3-39 6-38C14-37 14-27 7-27C3-27 3-32 7-32";
-export const BOT_FIGURES: Record<BotShape, Figure> = {
-  plain: figure(ROUND, 3),
-  bear: figure("C-21 26-28 12-25-4C-31-10-32-22-23-25C-16-27-11-22-10-19Q0-23 10-19C11-22 16-27 23-25C32-22 31-10 25-4C29 14 18 27-3 27", 4),
-  cat: figure("C-22 26-27 12-24-3L-25-29Q-24-34-20-31L-8-21Q0-23 8-21L20-31Q24-34 25-29L24-3C28 12 18 27-3 27", 4),
-  sprout: figure("C-19 27-25 16-25 5C-25-9-14-19 0-19C14-19 25-9 25 5C25 18 14 27-3 27M0-19C0-26-1-29-3-31C-9-40-20-39-22-35C-18-28-9-27-3-31C0-39 12-41 18-36C14-29 4-27-3-31", 6, "M-3 27C-19 27-25 16-25 5C-25-9-14-19 0-19C14-19 25-9 25 5C25 18 14 27-3 27"),
-  curl: figure(`${CURLED}M-2-23C15-23 26-12 26 2C26 16 15 27-3 27`, 4, "M-3 27C-19 26-26 15-26 2C-26-12-15-22-2-23C15-23 26-12 26 2C26 16 15 27-3 27"),
-  bunny: figure("C-20 27-24 17-23 6C-22-2-18-8-14-12C-20-22-20-38-12-38C-5-38-4-24-4-16Q0-17 4-16C4-24 7-38 14-37C21-36 19-21 14-12C19-8 23-1 23 7C23 19 14 27-3 27", 8),
+const ROUND = "M0 27C-18 27-27 15-27 2C-27-13-15-26 0-26C15-26 27-13 27 2C27 15 18 27 0 27Z";
+const figure = (top: number, r: number, more = "", low = 0.54): Figure => ({ top, low, r, plain: (more && `<path d="${more}"/>`) + `<path d="${ROUND}"/>` });
+const FIGURES: Record<BotShape, Figure> = {
+  plain: figure(0.55, 35),
+  bear: figure(0.68, 33, "M-17-12A10 10 0 1 1-17-32A10 10 0 1 1-17-12ZM17-12A10 10 0 1 1 17-32A10 10 0 1 1 17-12Z"),
+  cat: figure(0.8, 31.5, "M-25-4L-23-36L-5-22ZM25-4L23-36L5-22Z"),
+  bunny: figure(1.12, 26.5, "M-16-18C-26-34-22-52-15-52C-8-52-4-36-4-20ZM16-18C26-34 22-52 15-52C8-52 4-36 4-20Z"),
+  sprout: figure(1.02, 27.5, "M0-22C-18-22-22-36-20-44C-6-44 0-36 0-22ZM0-22C0-38 8-48 22-48C24-38 16-24 0-22Z"),
+  curl: figure(0.88, 30, "M-14-20C-6-32-8-42-10-44C2-44 12-34 12-20Z"),
+  drop: figure(0.84, 31, "M-24-6C-24-26-12-30-14-44C4-40 20-26 24-6Z", 0.64),
 };
 
-/** What the line is written as when it has something to say, and the small body that stands next to it. */
-export const BOT_SIGNS: Record<Exclude<LogoSign, "asleep">, { line: string; x: number; y: number; r: number }> = {
-  waiting: { line: "M-15-20C-17-41 17-42 17-22C17-11 0-12 0-1", x: 0, y: 20, r: 14 },
-  failed: { line: "M0-37L0-4", x: 0, y: 20, r: 14 },
-  done: { line: "M-32 5L-11 30L33-26", x: -5, y: -14, r: 16 },
+/** Bots look up to the right, as Zeno does at rest. */
+const LOOK = restingPose(DEFAULT_LOGO);
+const PLAIN = FIGURES.plain.r;
+/** A lead without a line of its own has that of the standard logo, a little thinner. */
+const LEAD: Drawn = { line: { ...DEFAULT_LOGO.line, widths: DEFAULT_LOGO.line.widths.map((w) => w * 0.9) }, bot: { x: 54.5, y: 49, r: PLAIN * 0.79 } };
+const MEMBER_PLACE = { x: 50, y: 51.5, r: PLAIN };
+/** The line of a lead and where its body stands. */
+export const drawnOf = (look: BotLook): Drawn => look.drawn ?? LEAD;
+
+/** The colours of a bot's tile and body. */
+const colorsOf = ({ color, lead, skin = BOT_WHITE.skin }: BotLook, night: boolean) => {
+  const { tile: full } = logoShades({ ...DEFAULT_LOGO, tile: color });
+  return lead ? { skin, ground: [full.start, full.mid, full.end] as [string, string, string] } : { skin: color, ground: memberTile(color, night) };
 };
 
-const { yaw, pitch, roll } = restingPose(DEFAULT_LOGO);
-const fixed = (v: number) => Math.round(v * 100) / 100;
-/** Zeno's own two slanted eyes, on a body of `grow` times the usual size at `x` `y`. */
-export const botEyes = (x: number, y: number, grow = 0.92): string[] => ([-1, 1] as const).map((side) => {
-  const e = eyePlace(side, { yaw, pitch, roll }), k = grow / 0.92;
-  return `translate(${fixed(x + e.x * k)} ${fixed(y + e.y * k)}) rotate(${fixed(e.tilt)}) scale(${fixed(e.wide * grow)} ${fixed(grow)})`;
-});
+/** The body of a bot as a picture; null: this computer cannot draw it. */
+export function botBody(look: BotLook, detail: "fine" | "coarse", night: boolean): SoftBody | null {
+  const { skin, ground } = colorsOf(look, night);
+  return softBody({ shape: look.shape, material: look.material, skin, tile: ground[1] }, detail);
+}
+
+/** The line of a lead as SVG text: what lies behind its body and what passes in front of it. */
+function leadLine({ color, material, ink = BOT_WHITE.ink }: BotLook, { line }: Drawn, id: string, detail: "fine" | "coarse"): { behind: string; before: string } {
+  const all = [Float64Array.from(line.points, (p) => p[0]), Float64Array.from(line.points, (p) => p[1]), Float64Array.from(line.widths)] as const;
+  const step = detail === "fine" ? 1 : 2;
+  const hairs = (part: readonly [Float64Array, Float64Array, Float64Array]) => (material === "fur" && detail === "fine" ? `<path d="${lineFur(...part)}" fill="${ink}"/>` : "");
+  const behind = glowingLine(id, ink, mix(ink, color, 0.25), detail, outlineOf(...all, step)) + hairs(all);
+  if (!line.front) return { behind, before: "" };
+  const part = frontOf(line.front, ...all), shade = frontOf(line.front, ...all, (line.front[1] - line.front[0]) * FRONT_SHADE);
+  return { behind, before: crossingLine(id, ink, mix(color, "#000000", 0.62), detail, outlineOf(...part, step), outlineOf(...shade, 2)) + hairs(part) };
+}
+
+/** What goes inside `<svg viewBox="0 0 100 100">`. `id` must be the bot's own on the page; `picture` is that of `botBody`. */
+export function botMarkup(look: BotLook, id: string, detail: "fine" | "coarse", night: boolean, picture: string | null): string {
+  const { skin, ground } = colorsOf(look, night), { top, low, r: full, plain } = FIGURES[look.shape], lead = Boolean(look.lead);
+  const place = look.drawn?.bot ?? (lead ? LEAD.bot : MEMBER_PLACE);
+  const r = place.r * (full / PLAIN), y = place.y + ((top - low) / 2) * (r / 0.575);
+  const body = softBodyLayers(id, picture, {
+    shadow: mix(look.color, "#000000", 0.66), deep: lead || night ? 0.62 : 0.42, low, plain,
+    skin: [mix(skin, "#ffffff", 0.5), skin, mix(skin, "#000000", 0.08), mix(skin, "#000000", 0.18)],
+  });
+  const eye = luminance(skin) > 0.3 ? "#17161a" : "#fffaf0", big = eyeGrowth(r, detail), down = look.shape === "drop" ? 6 : 0;
+  const eyes = ([-1, 1] as const).map((side) => {
+    const at = eyePlace(side, LOOK);
+    return `<rect x="-4.4" y="-9.5" width="8.8" height="19" rx="4.4" fill="${eye}" transform="translate(${fixed(at.x)} ${fixed(at.y + down)}) rotate(${fixed(at.tilt)}) scale(${fixed(at.wide * big)} ${fixed(big)})"/>`;
+  }).join("");
+  const line = lead ? leadLine(look, drawnOf(look), id, detail) : { behind: "", before: "" };
+  return tile(
+    id, ground, body.defs + (lead && detail === "fine" ? softFilter(id) : ""),
+    `${line.behind}<g transform="translate(${fixed(place.x)} ${fixed(y)}) scale(${fixed(r / SOFT_RADIUS)})">${body.layers}${eyes}</g>${line.before}`,
+    lead || night ? undefined : [look.color, 0.2],
+  );
+}

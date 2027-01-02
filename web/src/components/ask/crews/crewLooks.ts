@@ -12,7 +12,7 @@ function lookOf(id: string, text: string, lead: boolean): BotLook {
   let look = kept.get(key);
   if (!look) {
     const n = [...id].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7);
-    look = { ...(decodeBot(text) ?? { shape: BOT_SHAPES[n % BOT_SHAPES.length]!, color: COLORS[Math.floor(n / BOT_SHAPES.length) % COLORS.length]! }), lead };
+    look = { ...(decodeBot(text) ?? { shape: BOT_SHAPES[n % BOT_SHAPES.length]!, color: COLORS[Math.floor(n / BOT_SHAPES.length) % COLORS.length]!, material: "smooth" }), lead };
     kept.set(key, look);
   }
   return look;
@@ -27,7 +27,7 @@ export function freshLook(others: BotLook[], lead: boolean): BotLook {
   /** Another with both the same counts for more than any number with only the colour. */
   const weight = (o: BotLook) => (o.shape === shape ? others.length + 1 : 1);
   const color = least(COLORS, (c) => others.filter((o) => o.color === c).reduce((sum, o) => sum + weight(o), 0));
-  return { shape, color, lead };
+  return { shape, color, material: "smooth", lead };
 }
 export const leadLooks = (crews: Pick<CrewRow, "id" | "logo">[]): BotLook[] => crews.map((c) => leadLook(c.id, c.logo));
 

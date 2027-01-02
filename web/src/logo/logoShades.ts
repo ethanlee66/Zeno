@@ -36,17 +36,6 @@ function tileShades(mid: string, mecha: boolean): typeof STANDARD_TILE {
   };
 }
 
-export interface MetalShades {
-  hi: string; upper: string; midBand: string; band: string; bounce: string; edge: string;
-  bevelHi: string; bevelLo: string;
-  inkHi: string; inkMid: string; inkBand: string; inkBounce: string;
-}
-
-export interface SlimeShades {
-  core: string; mid: string; rim: string; edge: string;
-  caustic: string; causticTile: string; stroke: string; inkRim: string;
-}
-
 export interface MechaShades {
   shellHi: string; shellMid: string; shellDeep: string; shellRim: string;
   faceHi: string; faceMid: string; faceWarm: string; faceBounce: string;
@@ -61,17 +50,13 @@ export interface LogoShades {
   ink: [string, string];
   /** From the lit side of the body to its edge, at 0, 0.5, 0.8 and 1. */
   skin: [string, string, string, string];
-  /** Hairs: below the body, in the shade and in the light. */
-  under: string; shade: string; light: string; eye: string;
-  metal: MetalShades;
-  slime: SlimeShades;
+  eye: string;
   mecha: MechaShades;
 }
 
 export function logoShades({ tile: color, ink, skin, material }: LogoStyle): LogoShades {
   // On a dark body the eyes are light.
-  const tile = tileShades(color, material === "mecha"), dark = luminance(skin) < 0.18, paleSkin = luminance(skin) > 0.72;
-  const darkInk = luminance(ink) < 0.18, veryDarkTile = luminance(color) < 0.04;
+  const tile = tileShades(color, material === "mecha"), dark = luminance(skin) < 0.18, veryDarkTile = luminance(color) < 0.04;
 
   // Iron Man hot-rod candy crimson on dark/pale tiles, sleek titanium on red tiles or Mark-II silver skin.
   let shellBase = "#d6221b";
@@ -80,39 +65,12 @@ export function logoShades({ tile: color, ink, skin, material }: LogoStyle): Log
   else if (!veryDarkTile && !isPale(color)) shellBase = mix(color, "#101420", 0.25);
 
   const isCrimson = colorDist(shellBase, "#d6221b") < 0.25;
-  const upperMetal = dark ? mix(skin, WHITE, 0.24) : paleSkin ? mix(skin, "#cfd6e2", 0.32) : mix(skin, WHITE, 0.28);
-  const bandMetal = metalShade(skin, dark ? 0.82 : paleSkin ? 0.64 : 0.68);
 
   return {
     tile, pale: isPale(color), dark,
     ink: [mix(ink, WHITE, 0.12), mix(ink, tile.mid, luminance(ink) > 0.9 ? 0.12 : 0.06)],
     skin: [mix(skin, WHITE, dark ? 0.2 : 0.7), skin, mix(skin, tile.shadow, 0.08), mix(skin, tile.mid, 0.2)],
-    under: mix(skin, tile.shadow, dark ? 0.4 : 0.18), shade: mix(skin, tile.shadow, dark ? 0.45 : 0.24), light: mix(skin, WHITE, dark ? 0.22 : 0.8),
     eye: dark ? "#fff4d8" : "#17161a",
-    metal: {
-      hi: mix(skin, WHITE, dark ? 0.56 : 0.86),
-      upper: upperMetal,
-      midBand: mix(upperMetal, bandMetal, 0.24),
-      band: bandMetal,
-      bounce: mix(mix(skin, tile.mid, dark ? 0.52 : 0.42), WHITE, dark ? 0.34 : 0.44),
-      edge: metalShade(skin, dark ? 0.58 : 0.42),
-      bevelHi: mix(skin, WHITE, 0.88),
-      bevelLo: metalShade(skin, 0.75),
-      inkHi: mix(ink, WHITE, darkInk ? 0.52 : 0.85),
-      inkMid: darkInk ? mix(ink, "#6a7284", 0.32) : mix(ink, "#b9c2d1", 0.34),
-      inkBand: metalShade(ink, darkInk ? 0.82 : 0.56),
-      inkBounce: mix(ink, tile.glow, 0.55),
-    },
-    slime: {
-      core: mix(skin, WHITE, dark ? 0.26 : 0.58),
-      mid: skin,
-      rim: dark ? mix(skin, tile.mid, 0.32) : mix(skin, tile.mid, paleSkin ? 0.24 : 0.14),
-      edge: mix(skin, tile.shadow, dark ? 0.48 : 0.24),
-      caustic: dark ? mix(tile.glow, skin, 0.35) : mix(skin, WHITE, 0.62),
-      causticTile: mix(skin, tile.glow, 0.42),
-      stroke: mix(skin, WHITE, dark ? 0.35 : 0.68),
-      inkRim: mix(ink, tile.mid, 0.28),
-    },
     mecha: {
       shellHi: isCrimson ? "#ff6859" : mix(shellBase, WHITE, 0.56),
       shellMid: shellBase,

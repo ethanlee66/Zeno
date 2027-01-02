@@ -16,7 +16,7 @@ import { mix } from "./logo/themeColors.ts";
 import { useTheme } from "./theme";
 import { useMarkMotion, type EyeValues, type HeadValues } from "./useMarkMotion";
 
-/** The owner's Zeno as the console draws it (`web/src/logo/logoDrawing.ts`), in layers that move without JS. */
+/** The owner's Zeno in layers that move without JS. The line, the eyes and the colours are the console's; its soft 3D body is not here yet. */
 
 const TILE =
   "M50 0 C76 0,86 0,93 7 C100 14,100 24,100 50 C100 76,100 86,93 93 C86 100,76 100,50 100 C24 100,14 100,7 93 C0 86,0 76,0 50 C0 24,0 14,7 7 C14 0,24 0,50 0 Z";
