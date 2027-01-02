@@ -5,51 +5,16 @@ import { changeCrew, createCrew } from "../../../crewsApi";
 import type { Crew } from "../../../crewTypes";
 import { isSingleSpace, useDomains } from "../../../domains";
 import { useT } from "../../../i18n";
-import { encodeLogo, LOGO_PRESETS, PRESET_KEYS, TILE_COLORS, type LogoStyle } from "../../../logo/logoStyle";
+import { encodeBot } from "../../../logo/botLook";
 import type { DomainId, DomainRepo } from "../../../types";
-import { cn } from "../../../utils/cn";
 import { errMsg } from "../../../utils/common";
 import { usePolling } from "../../../utils/usePolling";
 import type { ToastFn } from "../../../utils/useTodoActions";
 import { FieldError } from "../../FormBits";
-import { Swatches } from "../../settings/LogoEditor";
 import { Button, Dialog, DialogContent, DialogTitle, Input, Select, Skeleton } from "../../ui";
-import { ZenoLogo } from "../../ZenoLogo";
-import { FOCUS } from "../ChildTopicRows";
-import { freshLeadLook, freshMemberLook, memberLook } from "./crewLooks";
+import { freshLook, leadLook, leadLooks, memberLook } from "./crewLooks";
 import { NAME_MAX, type CrewRow } from "./crewRows";
-
-/** What makes a bot: how it looks and what it is called. */
-function LookAndName({ look, onLook, name, onName, placeholder, disabled }: {
-  look: LogoStyle; onLook: (next: LogoStyle) => void; name: string; onName: (next: string) => void; placeholder: string; disabled: boolean;
-}) {
-  const tt = useT(), t = tt.crews, tl = tt.settings.general.logo;
-  /** A colour that is still being dragged. */
-  const [trial, setTrial] = useState<string | null>(null);
-  return (
-    <>
-      <div className="flex justify-center py-5"><ZenoLogo size={96} look={trial ? { ...look, tile: trial } : look} /></div>
-      <div role="radiogroup" aria-label={tl.presetsLabel} className="flex justify-between">
-        {PRESET_KEYS.map((key) => (
-          <button
-            key={key} type="button" role="radio" aria-checked={look.line === LOGO_PRESETS[key].line} aria-label={tl.presets[key]} disabled={disabled}
-            onClick={() => onLook({ ...LOGO_PRESETS[key], tile: look.tile })}
-            className={cn("rounded-xl p-1.5 transition-colors hover:bg-pill", look.line === LOGO_PRESETS[key].line && "bg-pill", FOCUS)}
-          >
-            <ZenoLogo size={36} look={{ ...LOGO_PRESETS[key], tile: look.tile }} animated={false} trackCursor={false} />
-          </button>
-        ))}
-      </div>
-      <div className="mt-4 flex justify-center">
-        <Swatches
-          label={tl.tile} bare colors={TILE_COLORS} value={look.tile} onPreview={setTrial}
-          onPick={(tile) => { setTrial(null); onLook({ ...look, tile }); }}
-        />
-      </div>
-      <Input value={name} maxLength={NAME_MAX} disabled={disabled} autoFocus aria-label={t.name} placeholder={placeholder} onChange={(e) => onName(e.target.value)} className="mt-5" />
-    </>
-  );
-}
+import { LookPicker } from "./LookPicker";
 
 interface Choice { key: string; workspace: DomainId; repo: DomainRepo }
 
@@ -76,7 +41,7 @@ export function NewBotDialog({ crew, rows, onClose, onLead, onMember, onToast }:
   crew: CrewRow | null; rows: CrewRow[]; onClose: () => void; onLead: (crew: Crew) => void; onMember: (crew: Crew, memberId: string) => void; onToast: ToastFn;
 }) {
   const t = useT().crews, domains = useDomains();
-  const [look, setLook] = useState(() => (crew ? freshMemberLook(crew.members.map((m) => memberLook(m.id, m.logo))) : freshLeadLook(rows)));
+  const [look, setLook] = useState(() => freshLook(crew ? [leadLook(crew.id, crew.logo), ...crew.members.map((m) => memberLook(m.id, m.logo))] : leadLooks(rows), !crew));
   const [name, setName] = useState("");
   const [picked, setPicked] = useState("");
   const [busy, setBusy] = useState(false);
@@ -88,7 +53,7 @@ export function NewBotDialog({ crew, rows, onClose, onLead, onMember, onToast }:
     if (!ready || busy) return;
     setBusy(true);
     try {
-      const bot = { name: name.trim(), logo: encodeLogo(look) };
+      const bot = { name: name.trim(), logo: encodeBot(look) };
       if (crew) {
         const res = await changeCrew(crew.id, { members: [bot] });
         onMember(res.crew, res.added[0]!);
@@ -108,7 +73,8 @@ export function NewBotDialog({ crew, rows, onClose, onLead, onMember, onToast }:
       <DialogContent className="max-h-[90vh] max-w-sm overflow-y-auto p-5" aria-label={title}>
         <form onSubmit={(e) => { e.preventDefault(); void create(); }}>
           <DialogTitle className="text-base font-semibold text-stone-900">{title}</DialogTitle>
-          <LookAndName look={look} onLook={setLook} name={name} onName={setName} placeholder={choice && !crew ? choice.repo.name : t.name} disabled={busy} />
+          <LookPicker look={look} onLook={setLook} disabled={busy} />
+          <Input value={name} maxLength={NAME_MAX} disabled={busy} autoFocus aria-label={t.name} placeholder={choice && !crew ? choice.repo.name : t.name} onChange={(e) => setName(e.target.value)} className="mt-5" />
           {!crew && (
             <div className="mt-2.5 min-h-8">
               {choices === null && !failed && <Skeleton className="h-8 w-full" />}

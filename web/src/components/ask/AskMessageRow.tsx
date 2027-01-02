@@ -17,8 +17,7 @@ import { MarkdownBody } from "../MarkdownBody";
 import { useReplyImages, type ReplyImages } from "../ReplyPictures";
 import { Badge, Tooltip } from "../ui";
 import type { LogoSign } from "../../logo/logoLine";
-import { ZenoLogo } from "../ZenoLogo";
-import { useBot } from "./crews/crewLooks";
+import { SpeakerLogo } from "./crews/SpeakerLogo";
 import { HtmlViews } from "../html-view/HtmlViews";
 import { AgentProcessPanel } from "./AgentProcessPanel";
 import { BubbleFile, BubbleThumb } from "./AskComposerParts";
@@ -128,13 +127,12 @@ function RunCost({ m }: { m: AskMessage }) {
 export function InteractiveZenoButton({ size, busy, label, className, glow, logoClassName }: {
   size: number; busy: boolean; label: string; className: string; glow?: boolean; logoClassName?: string;
 }) {
-  const { look } = useBot();
   const [hovered, setHovered] = useState(false);
   const [poke, setPoke] = useState(0);
   return (
     <button type="button" onClick={() => setPoke((n) => n + 1)} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} aria-label={label} className={className}>
       {glow && <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-full bg-[radial-gradient(circle,rgba(246,206,130,0.28)_0%,rgba(246,206,130,0)_72%)]" />}
-      <ZenoLogo size={size} look={look} busy={busy} hovered={hovered} pokeSignal={poke} className={logoClassName} />
+      <SpeakerLogo size={size} busy={busy} hovered={hovered} pokeSignal={poke} className={logoClassName} />
     </button>
   );
 }
@@ -142,10 +140,9 @@ export function InteractiveZenoButton({ size, busy, label, className, glow, logo
 function ZenoMessageRow({ compact, running = false, sign, as: Tag = "div", animate = false, children }: {
   compact: boolean; running?: boolean; sign?: LogoSign; as?: "div" | "article"; animate?: boolean; children: ReactNode;
 }) {
-  const { look } = useBot();
   return (
     <Tag className={`flex items-start ${compact ? "gap-2" : "gap-2.5 sm:gap-3"}`} style={animate ? { animation: "fade-up 280ms var(--ease-out-strong) both" } : undefined}>
-      <div className="shrink-0 pt-0.5"><ZenoLogo size={compact ? 24 : 28} look={look} animated={running} busy={running} sign={sign} trackCursor={false} /></div>
+      <div className="shrink-0 pt-0.5"><SpeakerLogo size={compact ? 24 : 28} animated={running} busy={running} sign={sign} trackCursor={false} /></div>
       <div className="min-w-0 flex-1">{children}</div>
     </Tag>
   );

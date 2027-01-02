@@ -3,7 +3,7 @@ import { Mail, MailOpen, Pencil, Plus, Trash2, UserRoundPlus, UsersRound } from 
 import { useT } from "../../../i18n";
 import type { ChatSessionSummary, ChildView } from "../../../types";
 import { cn } from "../../../utils/cn";
-import { ZenoLogo } from "../../ZenoLogo";
+import { BotFigure } from "../../BotFigure";
 import { Button, ContextMenu, Tooltip } from "../../ui";
 import { FOCUS } from "../ChildTopicRows";
 import { RenameInput } from "../RenameInput";
@@ -51,7 +51,7 @@ function MemberItem({ member, selected, compact, onOpen }: { member: MemberRow; 
         type="button" aria-current={selected ? "page" : undefined} onClick={onOpen}
         className={cn("flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg pr-1.5 pl-6 text-left", FOCUS)}
       >
-        <ZenoLogo size={22} look={memberLook(member.id, member.logo)} animated={false} trackCursor={false} />
+        <BotFigure size={26} look={memberLook(member.id, member.logo)} className="-mx-0.5" />
         <span className="min-w-0 flex-1 truncate text-sm" title={member.child?.reason ? `${member.name}\n${member.child.reason}` : member.name}>{member.name}</span>
         {mark && text && <TopicStateText status={mark.status} text={text} />}
       </button>
@@ -95,7 +95,7 @@ export function CrewList({ crews, activeId, isNewDraft, streaming, unreadIds, to
               type="button" aria-current={selected ? "page" : undefined} onClick={() => crews.onOpenLead(row)}
               className={cn("flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg pr-1.5 pl-2 text-left", FOCUS)}
             >
-              <ZenoLogo size={22} look={leadLook(row.id, row.logo)} animated={false} trackCursor={false} />
+              <BotFigure size={26} look={leadLook(row.id, row.logo)} className="-mx-0.5" />
               <span className="min-w-0 flex-1 truncate text-sm" title={row.name}>{row.name}</span>
               {lead.pending_permission ? <span className="shrink-0 text-xs font-medium text-amber-800">{ts.waitingPermission}</span>
                 : mark === "needs_owner" ? <TopicStateText status={mark} />

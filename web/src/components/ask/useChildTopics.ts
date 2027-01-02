@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { hideChildTopic, renameChildTopic, retryDispatch, stopDispatch } from "../../api";
 import { tr } from "../../i18n";
-import type { LogoStyle } from "../../logo/logoStyle";
+import type { BotLook } from "../../logo/botLook";
 import type { ChatSessionSummary, ChildView, DomainId } from "../../types";
 import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
@@ -65,7 +65,7 @@ export type ChildTopics = ReturnType<typeof useChildTopics>;
 export interface TopicActions extends Pick<ChildTopics, "openChild" | "openOld" | "stop" | "retry"> {
   byId: ReadonlyMap<string, ChildView>;
   /** The logo of a crew's member, by its child topic. */
-  memberLook: (childId: string, memberId: string) => LogoStyle;
+  memberLook: (childId: string, memberId: string) => BotLook;
   /** Shows the plan of a child topic above the message box. */
   viewPlan: (childId: string) => void;
 }

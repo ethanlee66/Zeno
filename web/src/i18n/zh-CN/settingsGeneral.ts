@@ -15,7 +15,7 @@ const settingsGeneral = {
     tile: "主题色",
     ink: "线",
     skin: "身体",
-    colors: { ink: "墨", emerald: "翡翠绿", cobalt: "钴蓝", paper: "宣纸", white: "白", vermilion: "朱红", cream: "奶油", gold: "香槟金", coal: "炭黑" },
+    colors: { ink: "墨", emerald: "翡翠绿", cobalt: "钴蓝", paper: "宣纸", white: "白", vermilion: "朱红", cream: "奶油", gold: "香槟金", coal: "炭黑", amber: "琥珀", rose: "玫红", violet: "紫罗兰", teal: "湖蓝" },
     ownColor: "自己调颜色",
     materialLabel: "材质",
     materials: { fur: "绒毛", smooth: "光滑", metal: "金属", slime: "史莱姆", mecha: "机甲" },

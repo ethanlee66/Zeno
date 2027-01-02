@@ -55,12 +55,12 @@
     "workspace": "work",
     "repo": "/path/to/shop",
     "chat_session": "s_0123456789",
-    "logo": "",
+    "logo": "b1-bear-c97a12",
     "brief": "",
     "members": [
-      { "id": "backend", "name": "后端", "kind": "build", "duty": "backend/", "logo": "", "child_id": "" },
-      { "id": "frontend", "name": "前端", "kind": "build", "duty": "frontend/", "logo": "", "child_id": "" },
-      { "id": "tester", "name": "测试", "kind": "check", "duty": "检查命令与真页面验收", "logo": "", "child_id": "" }
+      { "id": "backend", "name": "后端", "kind": "build", "duty": "backend/", "logo": "b1-plain-2f6fd6", "child_id": "" },
+      { "id": "frontend", "name": "前端", "kind": "build", "duty": "frontend/", "logo": "b1-cat-d64f79", "child_id": "" },
+      { "id": "tester", "name": "测试", "kind": "check", "duty": "检查命令与真页面验收", "logo": "b1-sprout-16825c", "child_id": "" }
     ]
   }]
 }
@@ -206,7 +206,7 @@ worktree、分支和基准提交取自这件活里最早一个有回执的会话
 ```
 
 - 「小队」组在列表最上面，平时也不折叠；组长不在下面按天的分组里重复出现。
-- 队员的形象用现有 `ZenoLogo` 的 `look`，列表里一律静止，不增加常驻动画。
+- 每个 bot 是一条线画成的小东西（`BotFigure`），形状和颜色自己选：组长实心，队员空心；Zeno 自己仍是方块图标。`logo` 存成 `b1-<形状>-<rrggbb>`，没选就由后端挑一个队里没用过的。对话里，干活时反复画这条线，等你回答时变成「?」，失败变成「!」，做完闪一下「✓」；列表里和其余时候一律静止。
 - 状态沿用 `TopicStateText`；「返工 1」「没通过」「等前端」由服务端给短注 `note`，不新增 `state` 取值，旧手机端仍能显示。
 - 新建组长：「小队」旁的「+」，选形象、名字、仓库，直接进入它的聊天；名字不填就用仓库名。
 - 加队员：组长那一行的「+」（没有队员时是一整行「加队员」），只选形象和名字，直接进入它的聊天，第一句说它负责什么。不设角色模板，也没有「改代码 / 只检查」的选项。

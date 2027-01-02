@@ -7,7 +7,7 @@ import type { SpawnItem, SpawnRow } from "../../types";
 import { cn } from "../../utils/cn";
 import { usePolling } from "../../utils/usePolling";
 import { Badge, Button, Collapsible } from "../ui";
-import { ZenoLogo } from "../ZenoLogo";
+import { BotFigure } from "../BotFigure";
 import { canRetryDispatch, dispatchStatus, isWorking, type TopicStatus } from "./childTopics";
 import { isDispatchItem, type LegacyRow } from "./legacyRows";
 import { TopicDot, TopicStateText } from "./TopicStatus";
@@ -146,7 +146,7 @@ export function SubagentGroup({ spawns, runId, sessionId, onSync }: SubagentGrou
                   type="button" onClick={() => openChild(childId)} aria-label={t.open(title)}
                   className="flex min-w-0 flex-1 items-center gap-2 rounded-lg py-0.5 text-left focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
                 >
-                  {member ? <ZenoLogo size={22} look={memberLook(childId, member.id)} animated={false} trackCursor={false} /> : <TopicDot status={status ?? "queued"} />}
+                  {member ? <BotFigure size={26} look={memberLook(childId, member.id)} /> : <TopicDot status={status ?? "queued"} />}
                   <span className="min-w-0 flex-1">
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span className="min-w-0 truncate text-sm text-stone-800" title={title}>{title}</span>
@@ -205,7 +205,7 @@ export function SubagentReport({ spawns, digest, clock, hint }: { spawns: SpawnI
                 onClick={() => { if (s.child_id) openChild(s.child_id); else if (s.proposal_id) openOld(s.domain, s.proposal_id, s.title); }}
                 className="flex w-full min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-stone-100/80 disabled:hover:bg-transparent"
               >
-                {s.member ? <ZenoLogo size={20} look={memberLook(s.child_id ?? "", s.member.id)} animated={false} trackCursor={false} /> : <TopicDot status={s.state ? dispatchStatus(s.state) : "queued"} />}
+                {s.member ? <BotFigure size={24} look={memberLook(s.child_id ?? "", s.member.id)} /> : <TopicDot status={s.state ? dispatchStatus(s.state) : "queued"} />}
                 <span className="min-w-0 flex-1 truncate text-sm text-stone-700" title={s.title}>{s.title}</span>
                 {!s.member && <Badge color={domains.colorOf(s.domain)}>{domains.shortOf(s.domain)}</Badge>}
                 {s.state ? <TopicStateText status={s.member?.failed ? "failed" : dispatchStatus(s.state)} text={s.member?.failed ? tt.crews.notPassed : null} /> : <span className="shrink-0 text-xs text-stone-500">{t.reportPending}</span>}

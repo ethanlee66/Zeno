@@ -1,36 +1,38 @@
 import { createContext, useContext } from "react";
-import { decodeLogo, LOGO_PRESETS, TILE_COLORS, type LogoStyle } from "../../../logo/logoStyle";
+import { BOT_COLORS, BOT_SHAPES, decodeBot, type BotLook } from "../../../logo/botLook";
 import type { CrewRow } from "./crewRows";
 
-const DEFAULTS: Record<string, LogoStyle> = { backend: LOGO_PRESETS.surf, frontend: LOGO_PRESETS.heart, tester: LOGO_PRESETS.sprout };
-const OTHERS = [LOGO_PRESETS.swing, LOGO_PRESETS.surf, LOGO_PRESETS.heart, LOGO_PRESETS.sprout, LOGO_PRESETS.mecha];
-const LEADS = [TILE_COLORS.ink, "#b8741a", "#0e7490", "#7c4a2d", "#7b3f6b"].map((tile): LogoStyle => ({ ...LOGO_PRESETS.crescent, tile }));
+const COLORS = Object.values(BOT_COLORS);
 
-/** A logo is drawn anew for every new object, so the same text always gives the same one. */
-const decoded = new Map<string, LogoStyle | null>();
-function lookOf(text: string): LogoStyle | null {
-  if (!text) return null;
-  let look = decoded.get(text);
-  if (look === undefined) decoded.set(text, look = decodeLogo(text));
+/** The same text always gives the same object, so what is drawn with it does not change for nothing. */
+const kept = new Map<string, BotLook>();
+/** What was chosen, or a shape and a colour that go with the id. */
+function lookOf(id: string, text: string, lead: boolean): BotLook {
+  const key = `${lead}|${id}|${text}`;
+  let look = kept.get(key);
+  if (!look) {
+    const n = [...id].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7);
+    look = { ...(decodeBot(text) ?? { shape: BOT_SHAPES[n % BOT_SHAPES.length]!, color: COLORS[Math.floor(n / BOT_SHAPES.length) % COLORS.length]! }), lead };
+    kept.set(key, look);
+  }
   return look;
 }
+export const memberLook = (id: string, logo = ""): BotLook => lookOf(id, logo, false);
+export const leadLook = (id: string, logo = ""): BotLook => lookOf(id, logo, true);
 
-/** The same one of `list` for the same id. */
-const pick = <T,>(list: readonly T[], id: string): T => list[[...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 0) % list.length]!;
-
-/** A member's logo; until it gets one, a preset that goes with its id. */
-export function memberLook(id: string, logo = ""): LogoStyle {
-  return lookOf(logo) ?? DEFAULTS[id] ?? pick(OTHERS, id);
+/** One to start a new bot from: the shape and the colour the others have least. The backend does the same for a bot made without a look (`crews/looks.rs`). */
+export function freshLook(others: BotLook[], lead: boolean): BotLook {
+  const least = <T,>(list: readonly T[], count: (one: T) => number) => list.reduce((best, one) => (count(one) < count(best) ? one : best));
+  const shape = least(BOT_SHAPES, (s) => others.filter((o) => o.shape === s).length);
+  /** Another with both the same counts for more than any number with only the colour. */
+  const weight = (o: BotLook) => (o.shape === shape ? others.length + 1 : 1);
+  const color = least(COLORS, (c) => others.filter((o) => o.color === c).reduce((sum, o) => sum + weight(o), 0));
+  return { shape, color, lead };
 }
-/** The lead's logo; until it gets one, Zeno's shape in a colour that goes with the crew's id, never Zeno's own. */
-export const leadLook = (id: string, logo = ""): LogoStyle => lookOf(logo) ?? pick(LEADS, id);
-
-/** One the others do not have yet, to start a new one from. */
-export const freshMemberLook = (others: LogoStyle[]): LogoStyle => OTHERS.find((o) => !others.some((x) => x.line === o.line)) ?? OTHERS[others.length % OTHERS.length]!;
-export const freshLeadLook = (crews: Pick<CrewRow, "id" | "logo">[]): LogoStyle => LEADS.find((o) => !crews.some((c) => leadLook(c.id, c.logo).tile === o.tile)) ?? LEADS[crews.length % LEADS.length]!;
+export const leadLooks = (crews: Pick<CrewRow, "id" | "logo">[]): BotLook[] => crews.map((c) => leadLook(c.id, c.logo));
 
 /** Who answers in the thread below, when that is not Zeno itself. `via`: who wrote the messages the owner did not; `own`: those that were the owner's after all. */
-export interface Bot { look?: LogoStyle; via?: string; own?: string[] }
+export interface Bot { look?: BotLook; via?: string; own?: string[] }
 const BotContext = createContext<Bot>({});
 export const BotProvider = BotContext.Provider;
 export const useBot = (): Bot => useContext(BotContext);

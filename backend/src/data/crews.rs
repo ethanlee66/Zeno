@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
 
+mod looks;
 pub mod talk;
 
 pub const FILE: &str = "config/crews.json";
@@ -176,6 +177,7 @@ fn save_locked(root: &Path, body: &Value) -> Result<std::result::Result<Crew, Ht
     if let Some(raw) = body["members"].as_array() {
         match members_of(raw, &crew.members) { Ok(m) => crew.members = m, Err(key) => return refuse(key) }
     }
+    looks::fill(&mut crew, &crews);
     // The topic first: a crew never points at a session that is not there.
     title_lead(root, &crew, at.map(|at| crews[at].name.as_str()))?;
     backup(root)?;
