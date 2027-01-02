@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.11.6] - 2027-01-03
+
 ### Added
 
 - **Scheduled tasks**: Zeno can do something at a later time or regularly (every day, on chosen weekdays, monthly, at an interval, or once). Tell it in a chat, or use the new **Scheduled tasks** page in the sidebar. Each task has its own chat where every result is added, with a notification; what was missed while the computer slept or Zeno was closed runs once when it is back.
