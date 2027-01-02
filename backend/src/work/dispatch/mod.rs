@@ -195,11 +195,11 @@ pub(crate) fn unreported(root: &Path, p: &ActionProposal) -> Option<(String, Str
     (started && !done && !chat_session.is_empty() && store::records(root, Records::OfSession(&p.id)).is_empty()).then_some((chat_session, run_id))
 }
 
-/// A chat topic was deleted: its children move to the main session, which also hears about what is still running.
-/// A crew it led is none any more.
+/// A chat topic was deleted: its finished children leave the list with it, the others move to the main session, which
+/// also hears how they end. A crew it led is none any more.
 pub fn on_topic_deleted(root: &Path, session: &str) {
     crews::on_topic_deleted(root, session);
-    store::reparent(root, session, MAIN_SESSION_ID);
+    store::reparent(root, session, MAIN_SESSION_ID, &views::finished_under(root, session));
 }
 
 #[cfg(test)]

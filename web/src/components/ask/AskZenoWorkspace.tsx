@@ -290,15 +290,20 @@ export function AskZenoWorkspace({
     requestAnimationFrame(() => composerRef.current?.focus());
   }, [createNewSession, isNewDraft, messages.length, topics.close]);
   const handleDeleteSession = useCallback(async (s: ChatSessionSummary) => {
-    const unfinished = (s.children ?? []).filter((c) => isUnfinished(c.state)).length;
+    const finished = (s.children ?? []).filter((c) => !isUnfinished(c.state)), unfinished = (s.children?.length ?? 0) - finished.length;
     const ok = await confirm({
       title: t.sessions.deleteConfirmTitle,
-      description: `${t.sessions.deleteConfirmDesc(Boolean(s.running))}${unfinished ? ` ${t.sessions.deleteChildrenDesc(unfinished)}` : ""}`,
+      description: [
+        t.sessions.deleteConfirmDesc(Boolean(s.running)),
+        finished.length > 0 && t.sessions.deleteFinishedChildrenDesc(finished.length),
+        unfinished > 0 && t.sessions.deleteChildrenDesc(unfinished),
+      ].filter(Boolean).join(" "),
       confirmText: tt.common.delete, cancelText: tt.common.cancel, tone: "danger",
     });
-    if (!ok) return;
-    void deleteSession(s.id);
-  }, [confirm, deleteSession, t.sessions, tt.common.cancel, tt.common.delete]);
+    if (!ok || !(await deleteSession(s.id))) return;
+    const open = topics.openRef.current;
+    if (open?.kind === "child" && finished.some((c) => c.id === open.id)) topics.close();
+  }, [confirm, deleteSession, topics.close, topics.openRef, t.sessions, tt.common.cancel, tt.common.delete]);
   const resumeQueued = () => { nearBottomRef.current = true; void resumeQueue(); };
   const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
   const dropHandlers = selecting || covered ? {} : {

@@ -169,11 +169,14 @@ pub(crate) fn insert(root: &Path, target: &Target, title: &str, mut d: Dispatch,
     }).unwrap_or_else(|e| Err(Refused::Failed(e)))
 }
 
-/// Moves the children of a deleted topic, and every report still owed to it, to `to`.
-pub(crate) fn reparent(root: &Path, from: &str, to: &str) {
+/// Moves the children of a deleted topic, and every report still owed to it, to `to`; those in `finished` are hidden, unless they
+/// were sent new work meanwhile.
+pub(crate) fn reparent(root: &Path, from: &str, to: &str, finished: &HashSet<String>) {
     or_none(root, db::write(root, |c| {
+        let open: HashSet<String> = rows::records_on(c, Records::Open)?.into_iter().map(|d| d.child_id).collect();
         for mut child in rows::children_on(c)?.into_iter().filter(|x| x.parent_chat == from) {
             child.parent_chat = to.into();
+            if finished.contains(&child.id) && !open.contains(&child.id) { child.hidden_at.get_or_insert_with(now); }
             rows::put_child_on(c, &child)?;
         }
         for mut d in rows::records_on(c, Records::Unreported)?.into_iter().filter(|d| d.chat_session == from) {

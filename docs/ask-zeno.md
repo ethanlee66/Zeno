@@ -40,7 +40,7 @@ Work that needs hands goes to a session of its own: code changes, bulk changes t
 
 Zeno never starts work on its own: each hand-out follows from something you said. Child threads cannot hand out further work. Feishu and webhook conversations cannot hand out work either; Zeno notes a to-do instead, and you start it in the console or on the phone.
 
-**In the thread list**, child threads stand under the thread they came from. The arrow on the thread opens and folds them; once all of them are finished and seen, they fold by themselves. Zeno puts a to-do under the thread that last sent it work. **Remove from list** hides a child thread but keeps its session. If you delete a thread, its child threads move under **Ask Zeno** and report there.
+**In the thread list**, child threads stand under the thread they came from. The arrow on the thread opens and folds them; once all of them are finished and seen, they fold by themselves. Zeno puts a to-do under the thread that last sent it work. **Remove from list** hides a child thread but keeps its session. If you delete a thread, its finished child threads leave the list with it; those still running or waiting for you move under **Ask Zeno** and report there.
 
 **On a child thread's page** you can follow the work, write to it, **Stop** it, **Retry** after a failure, **Open to-do**, or **Save as to-do** if it has none. Messages that Zeno wrote are marked "Sent by Zeno".
 
